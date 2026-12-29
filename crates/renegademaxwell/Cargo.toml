@@ -1,0 +1,7 @@
+[package]
+name = "renegademaxwell"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+renegadelog.workspace = true

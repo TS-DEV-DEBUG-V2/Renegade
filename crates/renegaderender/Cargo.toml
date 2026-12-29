@@ -1,0 +1,13 @@
+[package]
+name = "renegaderender"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+renegadelog.workspace = true
+pollster = { workspace = true }
+renegademaxwell = { workspace = true }
+wgpu = { workspace = true }
+
+[dev-dependencies]
+pollster = { workspace = true }

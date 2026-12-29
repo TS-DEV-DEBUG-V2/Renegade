@@ -1,0 +1,97 @@
+# Architecture
+
+How Renegade is put together, and why. Paths are relative to `crates/`.
+
+```mermaid
+flowchart TB
+    subgraph window thread
+      app[app.rs: events, window] --> ui[ui: launcher and menu]
+      app --> present[Presenter]
+    end
+    subgraph console thread
+      launch[launch.rs] --> kernel[renegadekernel]
+      kernel --> cpu[renegadecpu]
+      kernel --> maxwell[renegademaxwell]
+    end
+    subgraph renderer thread
+      render[GpuRenderer]
+    end
+    maxwell -- draws, uploads --> render
+    render -- finished picture --> present
+    app -- buttons, touches --> kernel
+```
+
+## Threads
+
+| Thread | Work |
+| --- | --- |
+| Window | Events, launcher, menu, showing pictures. Sleeps when nothing changes |
+| `console` | Everything of the guest: CPU, kernel, services, GPU commands, sound mixing |
+| `renderer` | Turns draws into WebGPU work |
+| `gamepads` | Waits for gamepads |
+
+The guest can be one picture ahead of the renderer, and the renderer one ahead of the GPU. More would be faster on paper, but
+games would feel slow to react.
+
+## CPU: `renegadecpu`
+
+- **`mem.rs`** The guest's address space of 39 bits, in pages of 4 KiB with their permissions. Where the host allows it, guest
+  memory also appears in a window at its guest addresses, so compiled code reaches it without a page table walk. Pages can be
+  *watched*: they are write-protected on the host, and the first write tells that a texture has to be read again.
+- **`decode.rs`** Turns ARM64 into a form that the interpreter and the JIT share.
+- **`interp.rs`** The interpreter. It defines what is right.
+- **`jit/`** Compiles one block at a time into an arena of executable memory. `emit.rs` has the common instructions,
+  `vector.rs` floating point and vectors, `asm.rs` a small assembler. What has no fast path calls the interpreter for that
+  instruction. `fault.rs` catches host faults of memory accesses and goes on at a slow path.
+
+## Kernel: `renegadekernel`
+
+One process with its threads. Supervisor calls are in `svc.rs`, waiting and waking in `sync.rs`. Guest threads are switched by
+Renegade, not by the host, so runs are repeatable, and only one runs at a time.
+
+Services are in `services/`. A message arrives in thread-local memory, `ipc.rs` takes it apart, and a Rust function answers.
+To add one:
+
+1. Write a type that implements `Service`, or use `Simple` for a few commands.
+2. Add its name in `services/mod.rs`.
+3. Add names of commands in `names.rs`, for the log.
+
+Unknown commands return an error and are logged once, which is the best list of what is missing.
+
+## GPU: `renegademaxwell`
+
+Knows the hardware, but draws nothing itself.
+
+- **`lib.rs`** reads command lists and hands methods to the engines
+- **`macros.rs`** runs the small programs that games upload
+- **`three_d.rs`** reads registers when something is drawn, and describes it as a `Draw`
+- **`two_d.rs`, `copy.rs`, `inline.rs`** copy and convert
+- **`shader.rs`** translates shaders to WGSL. Branches become a loop over blocks, registers become variables
+- **`tiling.rs`, `astc.rs`** decode memory layouts and textures
+- **`render.rs`** is the interface to whoever really draws
+
+## Drawing: `renegaderender`
+
+`GpuRenderer` implements that interface with wgpu. Draws with the same targets are collected into one pass. `AheadRenderer`
+hands everything to another thread, and only answers itself what the guest must know at once. `Presenter` shows a finished
+picture in the window.
+
+A finished picture is copied to a texture of its own, so that the game can already draw on the original again. It never goes
+through the memory of the CPU, except for screenshots.
+
+## Loading: `renegadeloader`
+
+NRO, NSO and NPDM, and the packages NSP, XCI and NCA. Game data stays on disk and is read when it is asked for. All input is
+untrusted. Encrypted content is recognised and refused.
+
+## The program: `renegade`
+
+- **`main.rs`** options, and runs without a window for tests
+- **`app.rs`** the window. The launcher and games share it, and the same GPU device
+- **`launch.rs`** starts programs, goes from one homebrew program to the next, and measures speed
+- **`input.rs`** keyboards and gamepads
+- **`data.rs`, `settings.rs`** what is kept for the user
+- **`ui/`** `shell.rs` is the launcher, `menu.rs` the menu in games, `controls.rs` the page for keys, `theme.rs` colors and
+  buttons, `scene.rs` the light behind it, `mark.rs` the logo
+
+The light is only drawn anew while it moves, and the interface only when something changes.

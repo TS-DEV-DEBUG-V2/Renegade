@@ -1,0 +1,27 @@
+# Credits
+
+**TS (pls @) / NotTS** (me! the creator of this wonderful project)
+
+## Studied for this project
+
+- **SwitchRecomp by MZ Labs** - <https://github.com/Dekopon-dev/SwitchRECOMP-Tool/>, AGPL-3.0 with additional
+  terms. Its runtime is a study reference for how Horizon OS and the Maxwell GPU behave. Renegade is a separate
+  implementation in Rust and does not contain its code.
+- **Switchbrew** - <https://switchbrew.org>. Documentation of Horizon OS, its services and file formats.
+- **NVIDIA open-gpu-doc** - <https://github.com/NVIDIA/open-gpu-doc>. Classes and registers of the GPU.
+- **Mesa** - <https://mesa3d.org>. Encodings of Maxwell shader instructions.
+- **Khronos Data Format Specification** - <https://registry.khronos.org/DataFormat/>. ASTC and other texture formats.
+
+## Built with
+
+wgpu, egui, winit, gilrs, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their
+licenses.
+
+Claude by Anthropic helped to write the code and this documentation.
+
+## Tested with
+
+FlappyBirdNX, Super Haxagon, hbmenu, ftpd, ftpd-classic, ftpsrv, NX-Shell, Checkpoint, Moonlight, pNES and DevilutionX.
+Thank you to everyone who writes homebrew.
+
+Balatro is by LocalThunk and published by Playstack. The copy used for testing was dumped from the developer's own console.

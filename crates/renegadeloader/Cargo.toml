@@ -1,0 +1,4 @@
+[package]
+name = "renegadeloader"
+version.workspace = true
+edition.workspace = true

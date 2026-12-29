@@ -1,0 +1,8 @@
+[package]
+name = "renegadecpu"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# Counts what compiled code hands to the interpreter.
+profile = []

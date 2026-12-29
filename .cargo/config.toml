@@ -1,0 +1,7 @@
+[build]
+target-dir = "target"
+
+# Use the linker that ships with Rust. An older MinGW on PATH (TDM-GCC 10) makes executables Windows rejects.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+rustflags = ["-C", "link-self-contained=yes"]

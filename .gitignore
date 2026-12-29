@@ -1,0 +1,17 @@
+/target
+# game data never belongs in the repository
+/games
+*.nso
+*.nro
+*.nca
+*.nsp
+*.xci
+*.keys
+/homebrew
+# saves, settings and pictures of early versions
+/user
+/screenshots
+# recordings and logs
+*.wav
+*.log
+__pycache__/

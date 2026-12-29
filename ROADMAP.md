@@ -1,0 +1,46 @@
+# Road to Super Mario Bros. Wonder
+
+Renegade gets there in small steps. Each ends with something that can be run and checked. Homebrew is the test target until plenty of it works, and
+only then Wonder.
+
+## Done
+
+- Guest memory, NSO, NRO and NPDM loading
+- ARM64 integer instructions: interpreter and x86-64 JIT
+- Kernel: threads, locks, condition variables, events, address arbitration, heap and memory queries
+- Floating point and vector instructions, with native fast paths in the JIT for the common ones
+- Memory access without page table walks, where the host can map guest memory at its guest addresses
+- IPC and the services that the homebrew menu uses, files on the SD card, controllers, touch
+- Display, the GPU driver, command lists, the copy engine and a WebGPU window
+- hbmenu 3.6.1 draws its menu and starts other programs, at about 20 frames per second
+- The 3D engine: macros, clears and draws through WebGPU, with blending, depth, stencil, several color targets, instances,
+  mipmaps, and the common texture formats including ASTC
+- Shaders from Maxwell to WGSL, with branches, whole numbers and differences between pixels, for the instructions that the
+  programs below use
+- Sound: `audout` and `audren` with voices, filters and mixes, played on Windows or saved to a file
+- Network: sockets and names of the host, off unless `--network` turns it on
+- Games as folders with `exefs` and `romfs`, or NSP, XCI and NCA files, if they are already decrypted. Only tried with a
+  small test title so far
+- A colored log in the terminal, and a font with the console's buttons
+- FlappyBirdNX and Super Haxagon can be played. ftpd transfers files. Moonlight, Checkpoint, NX-Shell, pNES, DevilutionX,
+  ftpd-classic and ftpsrv show their menus or messages
+- Balatro starts, plays its intro and reaches its menu, mostly at 60 frames per second
+- One program with a launcher, a menu over the game, gamepads, touchscreens, and keys that can be chosen
+- Guest graphics on a thread of their own, shown without leaving the GPU
+
+## Next
+
+1. **More homebrew**: run more programs, and fix what breaks.
+2. **Speed of drawing with the CPU**: hot blocks compiled into longer traces that keep guest registers in host ones.
+   hbmenu draws this way, and gets 13 to 20 frames per second.
+3. **GPU**: 3D, cube and array textures, and the compute engine. Shaders and
+   pipelines should be built in the background.
+4. **Shaders**: the rest of the instructions, and the geometry and tessellation stages.
+   Check: Wonder's first frames.
+5. **Services**: `ssl`, sound effects, Opus, sound on Linux, and what else Wonder asks for.
+6. **Speed**: the guest's cores on several host cores, vector registers kept in host registers.
+
+## Other hosts
+
+- NCE on ARM64 hosts.
+- Web: a wasm JIT, only once the project is stable.

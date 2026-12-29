@@ -1,0 +1,874 @@
+// ==================================================================================================
+//
+//   Renegade Switch Emulator © 2026 TS-DEV-DEBUG-V2
+//   License: AGPL-v3.0
+//
+//   File:    crates/renegademaxwell/src/three_d.rs
+//   Part of: renegademaxwell - the guest's GPU: command engines, textures and shader translation
+//
+//   This file is part of Renegade, an emulator for the Nintendo Switch that is written in Rust and
+//   runs on Windows and Linux. All of the console's system software is recreated at a high level,
+//   guest code is compiled while it runs, and all graphics go through WebGPU.
+//
+//   Renegade is free software: you can redistribute it and/or modify it under the terms of version 3
+//   of the GNU Affero General Public License, as published by the Free Software Foundation. If you
+//   let others use a changed version, also over a network, you have to offer them its source code
+//   under the same license.
+//
+//   Renegade is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+//   even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//   Affero General Public License for more details: <https://www.gnu.org/licenses/agpl-3.0.html>.
+//
+//   Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of
+//   Nintendo, and it does not decrypt anything. Only use games that you dumped from your own console.
+//   Renegade is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.
+//
+//   SPDX-License-Identifier: AGPL-3.0-only
+//
+// ==================================================================================================
+
+//! The 3D engine: reads its registers and guest memory, and tells the renderer what to draw.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::buffer::Buffer;
+use crate::render::*;
+use crate::shader::{self, Binding, Program, Shader, Stage};
+use crate::tiling::Layout;
+use crate::{address, Host, Registers};
+
+const STAGES: usize = 5;
+const CONSTANT_BUFFERS: usize = 18;
+
+struct Compiled {
+    code: Vec<u8>,
+    /// With a number of its own. `None` if it cannot be translated.
+    shader: Option<(usize, Rc<Shader>)>,
+}
+
+#[derive(Default)]
+pub struct ThreeD {
+    /// Address and size of the constant buffers of each stage.
+    constants: [[(u64, u32); CONSTANT_BUFFERS]; STAGES],
+    /// Programs by address and stage.
+    shaders: HashMap<(u64, bool), Compiled>,
+    /// How many shaders were translated.
+    translated: usize,
+    programs: HashMap<(usize, usize), Arc<Program>>,
+    /// When textures were last looked at, and the hash of what they held.
+    textures: HashMap<TextureKey, (u64, u64)>,
+    /// Goes up when textures may have changed.
+    pub epoch: u64,
+    /// Which instance of a draw this is.
+    instance: u32,
+    reported: HashSet<String>,
+}
+
+fn float(r: &Registers, at: usize) -> f32 {
+    f32::from_bits(r[at])
+}
+
+/// Low and high half.
+fn halves(v: u32) -> (u32, u32) {
+    (v & 0xffff, v >> 16)
+}
+
+impl ThreeD {
+    fn report(&mut self, what: String) {
+        if !self.reported.contains(&what) {
+            renegadelog::warn!(Gpu, "Cannot draw something: {what}");
+            self.reported.insert(what);
+        }
+    }
+
+    /// Starts a draw, which is another instance of the last one or has nothing to do with it.
+    pub fn begin(&mut self, value: u32) {
+        let (next, same) = (value >> 26 & 1 != 0, value >> 27 & 1 != 0);
+        self.instance = match (next, same) {
+            (true, _) => self.instance.wrapping_add(1),
+            (_, true) => self.instance,
+            _ => 0,
+        };
+    }
+
+    /// Binds a constant buffer to a stage.
+    pub fn bind_constants(&mut self, r: &Registers, stage: usize, value: u32) {
+        let index = (value >> 4 & 0x1f) as usize;
+        if let Some(slot) = self.constants.get_mut(stage).and_then(|s| s.get_mut(index)) {
+            *slot = if value & 1 != 0 { (address(r, 0x8e1), r[0x8e0] & 0x1_ffff) } else { (0, 0) };
+        }
+    }
+
+    pub fn clear(&mut self, r: &Registers, host: &mut dyn Host, value: u32) {
+        let index = (value >> 6 & 15) as usize;
+        let mask = value >> 2 & 15;
+        // Without color this is still what the depth buffer is used with.
+        let target = match target(r, host, index) {
+            Ok(target) => target,
+            Err(what) => return self.report(what),
+        };
+        let both = depth_buffer(r, host);
+        let has = depth_parts(r);
+        let depth = both.filter(|_| value & 1 != 0 && has.0);
+        let stencil = both.filter(|_| value & 2 != 0 && has.1);
+        let size = match (&target, &depth.or(stencil)) {
+            _ if mask == 0 && depth.is_none() && stencil.is_none() => return,
+            (Some(t), _) => [t.width, t.height],
+            (None, Some((_, size))) => *size,
+            _ => return,
+        };
+        let mut area = [0, 0, size[0], size[1]];
+        // Clears can keep to the scissor.
+        if r[0x43e] >> 8 & 1 != 0 {
+            area = intersect(area, scissor(r));
+        }
+        let clear = Clear {
+            target,
+            color: std::array::from_fn(|i| float(r, 0x360 + i)),
+            mask,
+            depth: depth.map(|(at, size)| (at, size, float(r, 0x364))),
+            stencil: stencil.map(|(at, size)| (at, size, r[0x368] as u8)),
+            area,
+        };
+        if area[2] == 0 || area[3] == 0 {
+            return;
+        }
+        if let Some(renderer) = host.renderer() {
+            renderer.clear(clear);
+        }
+    }
+
+    pub fn draw(&mut self, r: &Registers, host: &mut dyn Host, indexed: bool) {
+        if host.renderer().is_none() {
+            return;
+        }
+        if let Err(what) = self.try_draw(r, host, indexed) {
+            self.report(what);
+        }
+    }
+
+    fn try_draw(&mut self, r: &Registers, host: &mut dyn Host, indexed: bool) -> Result<(), String> {
+        // Which target each output of the shader goes to.
+        let order: Vec<usize> = (0..(r[0x487] & 15).min(8)).map(|i| (r[0x487] >> (4 + i * 3) & 7) as usize).collect();
+        let targets = order.iter().map(|&i| target(r, host, i)).collect::<Result<Vec<_>, _>>()?;
+        let buffer = depth_buffer(r, host);
+        let mut sizes = targets.iter().flatten().map(|t| [t.width, t.height]);
+        let Some(size) = sizes.next().or(buffer.map(|(_, size)| size)) else {
+            return Err("a draw without anything to draw on".into());
+        };
+        if sizes.any(|s| s != size) {
+            return Err("a draw to targets of different sizes".into());
+        }
+        let area = intersect(intersect([0, 0, size[0], size[1]], scissor(r)), viewport_area(r));
+        let mut vertices = if indexed { indices(r, host)? } else { (r[0x35d]..r[0x35d] + r[0x35e]).collect() };
+        if area[2] == 0 || area[3] == 0 || vertices.is_empty() {
+            return Ok(());
+        }
+        if let Some(sub) = [0x800, 0x820, 0x830, 0x840].iter().position(|&s| r[s] & 1 != 0 && s != 0x820) {
+            return Err(format!("a program with an additional stage ({sub})"));
+        }
+        let restart = (r[0x591] & 1 != 0 && indexed).then_some(r[0x592]);
+        let (topology, list) = assemble(r[0x586] & 0xffff, &vertices, restart)?;
+        vertices.clear();
+
+        let vertex = self.shader(r, host, Stage::Vertex, 0x810)?;
+        let fragment = self.shader(r, host, Stage::Fragment, 0x850)?;
+        let program = self.programs.entry((vertex.0, fragment.0));
+        let program = program.or_insert_with(|| Arc::new(shader::link(&vertex.1, &fragment.1))).clone();
+
+        // Vertices are renumbered from the first one that is used.
+        let first = list.iter().copied().min().unwrap_or(0);
+        let last = list.iter().copied().max().unwrap_or(0);
+        const MOST_VERTICES: u32 = 1 << 22;
+        if last - first >= MOST_VERTICES {
+            return Err("too many vertices".into());
+        }
+        let indices: Vec<u32> = list.iter().map(|i| i - first).collect();
+        let base = if indexed { r[0x50d] } else { 0 };
+        let numbers = first.wrapping_add(base)..last.wrapping_add(base).wrapping_add(1);
+        let instance = [self.instance, r[0x50e]];
+        let ids = [numbers.start, self.instance.wrapping_add(r[0x50e])];
+        let vertices = fetch(r, host, &program.attributes, numbers, instance)?;
+
+        let mut constants = vec![setup(r, size, ids)];
+        let mut textures = Vec::new();
+        for binding in &program.bindings {
+            match *binding {
+                Binding::Constants { stage, buffer, size } => {
+                    constants.push(self.read_constants(host, stage, buffer, 0, size as usize));
+                }
+                Binding::Texture { stage, handle } => {
+                    let data = self.read_constants(host, stage, r[0x982] & 0x1f, handle * 4, 4);
+                    let handle = u32::from_le_bytes(data[..4].try_into().unwrap());
+                    let (texture, sampler, sources) = self.texture(r, host, handle)?;
+                    sources.iter().for_each(|s| constants[0].extend_from_slice(&s.to_le_bytes()));
+                    textures.push((texture, sampler));
+                }
+            }
+        }
+
+        let color = |&index: &usize| {
+            let mask = r[0x680 + if r[0x3e4] & 1 != 0 { 0 } else { index }];
+            let mask = (0..4).map(|i| (mask >> (i * 4) & 1) << i).sum();
+            Ok(ColorState { blend: blend(r, index)?, mask })
+        };
+        let state = State {
+            topology,
+            colors: order.iter().map(color).collect::<Result<_, String>>()?,
+            cull: match (r[0x646] & 1, r[0x648]) {
+                (0, _) => None,
+                (_, 0x404) => Some(Cull::Front),
+                (_, 0x405) => Some(Cull::Back),
+                _ => return Ok(()),
+            },
+            // Surfaces that start at the bottom turn triangles around.
+            front_is_clockwise: (r[0x647] == 0x900) != (r[0x4eb] & 0x10 != 0),
+        };
+        let has = depth_parts(r);
+        let stencil = stencil(r)?.filter(|_| has.1);
+        let tested = r[0x4b3] & 1 != 0 && has.0;
+        let depth = match buffer {
+            Some((at, _)) if tested || stencil.is_some() => Some(Depth {
+                at,
+                compare: if tested { comparison(r[0x4c3])? } else { Compare::Always },
+                write: tested && r[0x4ba] & 1 != 0,
+                stencil,
+            }),
+            _ => None,
+        };
+        let blend_constant = std::array::from_fn(|i| float(r, 0x4c7 + i));
+        let draw =
+            Draw { program, state, targets, size, depth, area, blend_constant, constants, textures, vertices, indices };
+        if let Some(renderer) = host.renderer() {
+            renderer.draw(draw);
+        }
+        Ok(())
+    }
+
+    /// Part of a constant buffer. What is not there is zero.
+    fn read_constants(&self, host: &dyn Host, stage: Stage, buffer: u32, from: u32, size: usize) -> Vec<u8> {
+        let stage = if stage == Stage::Vertex { 0 } else { 4 };
+        let mut data = vec![0; size];
+        if let Some(&(at, length)) = self.constants[stage].get(buffer as usize) {
+            let size = size.min(length.saturating_sub(from) as usize);
+            if size != 0 && !host.read(at + from as u64, &mut data[..size]) {
+                data.fill(0);
+            }
+        }
+        data
+    }
+
+    fn shader(&mut self, r: &Registers, host: &dyn Host, stage: Stage, at: usize) -> Result<(usize, Rc<Shader>), String> {
+        const UNTRANSLATED: &str = "a shader that could not be translated";
+        if r[at] & 1 == 0 {
+            return Err(format!("a program without a {stage:?} stage"));
+        }
+        let from = address(r, 0x582).wrapping_add(r[at + 1] as u64);
+        let key = (from, stage == Stage::Vertex);
+        if let Some(known) = self.shaders.get(&key) {
+            let mut code = Buffer::new(known.code.len());
+            if host.read(from, &mut code) && code[..] == known.code[..] {
+                return known.shader.clone().ok_or_else(|| UNTRANSLATED.into());
+            }
+        }
+        const PIECE: usize = 0x100;
+        const MOST: usize = 0x1_0000;
+        let mut code = Vec::new();
+        while code.len() < MOST {
+            let mut piece = [0; PIECE];
+            if !host.read(from + code.len() as u64, &mut piece) {
+                break;
+            }
+            code.extend_from_slice(&piece);
+        }
+        let shader = match shader::translate(stage, &code) {
+            Ok(shader) => {
+                code.truncate(shader.size);
+                self.translated += 1;
+                renegadelog::counts::SHADERS.add(1);
+                renegadelog::info!(Shader, "Translated shader {}, {stage:?}, {} bytes", self.translated, shader.size);
+                Some((self.translated, Rc::new(shader)))
+            }
+            Err(error) => {
+                code.truncate(PIECE);
+                self.report(format!("a {stage:?} shader: {error}"));
+                None
+            }
+        };
+        self.shaders.insert(key, Compiled { code, shader: shader.clone() });
+        shader.ok_or_else(|| UNTRANSLATED.into())
+    }
+
+    /// Finds the texture and sampler of a handle, and where each component comes from.
+    fn texture(
+        &mut self,
+        r: &Registers,
+        host: &mut dyn Host,
+        handle: u32,
+    ) -> Result<(TextureKey, Sampler, [u32; 4]), String> {
+        let (image, sampler) = (handle & 0xf_ffff, handle >> 20);
+        let words = |at: u64| {
+            let mut data = [0; 32];
+            let known = host.read(at, &mut data);
+            let words: [u32; 8] = std::array::from_fn(|i| u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap()));
+            known.then_some(words).ok_or("a texture without a description")
+        };
+        let t = words(address(r, 0x55d) + image as u64 * 32)?;
+        let s = words(address(r, 0x557) + sampler as u64 * 32)?;
+        // An empty place in the table reads as zero everywhere. Programs leave such textures in shaders that do not use them.
+        if t[0] & 0x7f == 0 {
+            let key = TextureKey { at: 0, width: 1, height: 1, format: Format::Rgba8, levels: 1 };
+            if self.textures.insert(key, (0, 0)).is_none() {
+                if let Some(renderer) = host.renderer() {
+                    renderer.upload(key, &[0; 4]);
+                }
+            }
+            let sampler =
+                Sampler { wrap: [Wrap::Clamp; 2], linear_magnify: false, linear_minify: false, linear_levels: None };
+            return Ok((key, sampler, [0; 4]));
+        }
+        let types = [t[0] >> 7 & 7, t[0] >> 10 & 7, t[0] >> 13 & 7, t[0] >> 16 & 7];
+        const NORMALIZED: u32 = 2;
+        const FLOAT: u32 = 7;
+        let srgb = t[4] >> 22 & 1 != 0;
+        let astc = match t[0] & 0x7f {
+            0x40 => Some((4, 4)),
+            0x41 => Some((5, 5)),
+            0x42 => Some((6, 6)),
+            0x44 => Some((8, 8)),
+            0x45 => Some((10, 10)),
+            0x46 => Some((12, 12)),
+            0x50 => Some((5, 4)),
+            0x51 => Some((6, 5)),
+            0x52 => Some((8, 6)),
+            0x53 => Some((10, 8)),
+            0x54 => Some((12, 10)),
+            0x55 => Some((8, 5)),
+            0x56 => Some((10, 5)),
+            0x57 => Some((10, 6)),
+            _ => None,
+        };
+        let format = match (t[0] & 0x7f, types[0]) {
+            // Decoded before the renderer sees them.
+            _ if astc.is_some() && srgb => Format::Rgba8Srgb,
+            _ if astc.is_some() => Format::Rgba8,
+            (0x08, NORMALIZED) if srgb => Format::Rgba8Srgb,
+            (0x08, NORMALIZED) => Format::Rgba8,
+            (0x03, FLOAT) => Format::Rgba16Float,
+            (0x09, NORMALIZED) => Format::Rgb10A2,
+            (0x18, NORMALIZED) => Format::Rg8,
+            (0x1d, NORMALIZED) => Format::R8,
+            (0x24, NORMALIZED) if !srgb => Format::Bc1,
+            (0x25, NORMALIZED) if !srgb => Format::Bc2,
+            (0x26, NORMALIZED) if !srgb => Format::Bc3,
+            (format, kind) => return Err(format!("a texture of format {format:#x} with numbers of type {kind}")),
+        };
+        let sources = std::array::from_fn(|i| t[0] >> (19 + i * 3) & 7);
+        /// Flat, and flat without smaller sizes.
+        const FLAT: u32 = 1;
+        const SINGLE: u32 = 7;
+        let kind = t[4] >> 23 & 15;
+        if !matches!(kind, FLAT | SINGLE) || t[5] >> 31 == 0 {
+            return Err(format!("a texture of kind {kind}"));
+        }
+        let (width, height) = ((t[4] & 0xffff) + 1, (t[5] & 0xffff) + 1);
+        let at = (t[2] as u64 & 0xffff) << 32 | t[1] as u64;
+        const MOST_LEVELS: u32 = 14;
+        let levels = ((t[3] >> 28) + 1).min(width.max(height).ilog2() + 1).min(MOST_LEVELS);
+        let tiled = matches!(t[2] >> 21 & 7, 3 | 4);
+        let levels = if tiled && kind == FLAT { levels } else { 1 };
+        let key = TextureKey { at: host.locate(at).ok_or("a texture that is not mapped")?, width, height, format, levels };
+        let wrap = |v: u32| match v & 7 {
+            0 => Wrap::Repeat,
+            1 => Wrap::Mirror,
+            _ => Wrap::Clamp,
+        };
+        let sampler = Sampler {
+            wrap: [wrap(s[0]), wrap(s[0] >> 3)],
+            linear_magnify: s[1] & 3 == 2,
+            linear_minify: s[1] >> 4 & 3 == 2,
+            linear_levels: match s[1] >> 6 & 3 {
+                2 => Some(false),
+                3 => Some(true),
+                _ => None,
+            },
+        };
+
+        let drawn = host.renderer().is_some_and(|renderer| renderer.has_target(key.at));
+        let fresh = self.textures.get(&key).is_some_and(|&(epoch, _)| epoch == self.epoch);
+        if !drawn && !fresh {
+            let block = astc.map_or((format.block(), format.block()), |(w, h): (usize, usize)| (w as u32, h as u32));
+            // Bytes in a row, and how many rows.
+            let sizes = |level: u32| {
+                let (columns, rows) = ((width >> level).max(1).div_ceil(block.0), (height >> level).max(1).div_ceil(block.1));
+                ((columns * if astc.is_some() { 16 } else { format.bytes() }) as usize, rows as usize)
+            };
+            let pitch = (t[3] as usize & 0xffff) << 5;
+            // Where each level starts, and how it is laid out.
+            let mut layouts = Vec::new();
+            let mut raw = 0;
+            match t[2] >> 21 & 7 {
+                3 | 4 => {
+                    let mut block_height = t[3] >> 3 & 7;
+                    for level in 0..levels {
+                        let (row, rows) = sizes(level);
+                        // Small levels use smaller blocks.
+                        while block_height > 0 && rows <= 4 << block_height {
+                            block_height -= 1;
+                        }
+                        let first = if level == 0 { t[3] >> 3 & 7 } else { block_height };
+                        let layout = Layout::new(row, rows, 1, first, 0).ok_or("a texture of a bad size")?;
+                        layouts.push((raw, layout));
+                        raw += layout.size();
+                    }
+                }
+                1 | 2 => raw = pitch * sizes(0).1,
+                kind => return Err(format!("a texture with layout {kind}")),
+            }
+            if self.textures.contains_key(&key) && host.unchanged(at, raw) {
+                let hash = self.textures[&key].1;
+                self.textures.insert(key, (self.epoch, hash));
+                return Ok((key, sampler, sources));
+            }
+            // Before reading, so that nothing gets lost in between.
+            host.watch(at, raw);
+            let mut data = Buffer::new(raw);
+            if !host.read(at, &mut data) {
+                return Err("a texture that is not mapped".into());
+            }
+            let mut hasher = DefaultHasher::new();
+            data.hash(&mut hasher);
+            let hash = hasher.finish();
+            let changed = self.textures.insert(key, (self.epoch, hash)).is_none_or(|(_, old)| old != hash);
+            if changed {
+                let mut all = Vec::new();
+                for level in 0..levels {
+                    let (row, rows) = sizes(level);
+                    let mut pixels = Buffer::new(row * rows);
+                    for (y, line) in pixels.chunks_exact_mut(row).enumerate() {
+                        match layouts.get(level as usize) {
+                            Some((start, layout)) => layout.read_line(&data[*start..], 0, 0, y, 0, line),
+                            None => {
+                                line.copy_from_slice(data.get(y * pitch..y * pitch + row).ok_or("a texture of a bad size")?)
+                            }
+                        }
+                    }
+                    let size = |side: u32| (side >> level).max(1) as usize;
+                    match astc {
+                        Some(b) => all.extend(crate::astc::decode(&pixels, size(width), size(height), b, srgb)),
+                        None => all.extend_from_slice(&pixels),
+                    }
+                }
+                if let Some(renderer) = host.renderer() {
+                    renderer.upload(key, &all);
+                }
+            }
+        }
+        Ok((key, sampler, sources))
+    }
+}
+
+fn intersect(a: Area, b: Area) -> Area {
+    let (x, y) = (a[0].max(b[0]), a[1].max(b[1]));
+    let right = (a[0] + a[2]).min(b[0].saturating_add(b[2]));
+    let bottom = (a[1] + a[3]).min(b[1].saturating_add(b[3]));
+    [x, y, right.saturating_sub(x), bottom.saturating_sub(y)]
+}
+
+fn scissor(r: &Registers) -> Area {
+    if r[0x380] & 1 == 0 {
+        return [0, 0, u32::MAX, u32::MAX];
+    }
+    let ((left, right), (top, bottom)) = (halves(r[0x381]), halves(r[0x382]));
+    let (top, bottom) = match clip_height(r) {
+        Some(height) => (height.saturating_sub(bottom), height.saturating_sub(top)),
+        None => (top, bottom),
+    };
+    [left, top, right.saturating_sub(left), bottom.saturating_sub(top)]
+}
+
+/// The height from which lines are counted, if they are counted from the bottom.
+fn clip_height(r: &Registers) -> Option<u32> {
+    (r[0x4eb] & 1 != 0).then_some(r[0x3fe] >> 16)
+}
+
+/// The viewport's scale and center from top to bottom.
+fn vertical(r: &Registers) -> (f32, f32) {
+    let (scale, center) = (float(r, 0x281), float(r, 0x284));
+    clip_height(r).map_or((scale, center), |height| (-scale, height as f32 - center))
+}
+
+/// What the viewport covers, as far as whole pixels go.
+fn viewport_area(r: &Registers) -> Area {
+    let side = |scale: f32, center: f32| {
+        let (from, to) = ((center - scale.abs()).floor().max(0.0), (center + scale.abs()).ceil().max(0.0));
+        (from as u32, (to - from).max(0.0) as u32)
+    };
+    let (down, middle) = vertical(r);
+    let (x, y) = (side(float(r, 0x280), float(r, 0x283)), side(down, middle));
+    [x.0, y.0, x.1, y.1]
+}
+
+/// Scale and offset that take clip space through the guest's viewport to clip space for the whole target.
+/// The numbers of the first vertex and the instance follow.
+fn setup(r: &Registers, [width, height]: [u32; 2], [vertex, instance]: [u32; 2]) -> Vec<u8> {
+    let (w, h) = (width as f32 / 2.0, height as f32 / 2.0);
+    let (down, middle) = vertical(r);
+    let scale = [float(r, 0x280) / w, -down / h, float(r, 0x282), 0.0];
+    let offset = [float(r, 0x283) / w - 1.0, 1.0 - middle / h, float(r, 0x285), 0.0];
+    let floats = scale.iter().chain(&offset).map(|v| v.to_bits());
+    floats.chain([vertex, instance, 0, 0]).flat_map(|v| v.to_le_bytes()).collect()
+}
+
+fn target(r: &Registers, host: &dyn Host, index: usize) -> Result<Option<Target>, String> {
+    let r = &r[0x200 + index.min(7) * 0x10..];
+    let format = match r[4] {
+        0 => return Ok(None),
+        0xca => Format::Rgba16Float,
+        0xcf | 0xe6 => Format::Bgra8,
+        0xd0 => Format::Bgra8Srgb,
+        0xd1 => Format::Rgb10A2,
+        0xd5 | 0xf9 => Format::Rgba8,
+        0xd6 | 0xfa => Format::Rgba8Srgb,
+        0xea => Format::Rg8,
+        0xf3 => Format::R8,
+        format => return Err(format!("a color target of format {format:#x}")),
+    };
+    let Some(at) = host.locate(address(r, 0)) else { return Err("a color target that is not mapped".into()) };
+    // Lines that follow each other in memory give their width in bytes.
+    let width = if r[5] >> 12 & 1 != 0 { r[2] / format.bytes() } else { r[2] };
+    const MOST: u32 = 8192;
+    if !(1..=MOST).contains(&width) || !(1..=MOST).contains(&r[3]) {
+        return Err("a color target of a bad size".into());
+    }
+    Ok(Some(Target { at, width, height: r[3], format }))
+}
+
+/// Whether the depth buffer has a depth, and a stencil.
+fn depth_parts(r: &Registers) -> (bool, bool) {
+    match r[0x3fa] {
+        // 16, 24 and 32 bits of depth alone.
+        0x13 | 0x15 | 0x0a => (true, false),
+        0x17 => (false, true),
+        _ => (true, true),
+    }
+}
+
+/// Address and size.
+fn depth_buffer(r: &Registers, host: &dyn Host) -> Option<(u64, [u32; 2])> {
+    let at = host.locate(address(r, 0x3f8))?;
+    let size = [r[0x48a], r[0x48b]];
+    (r[0x54e] & 1 != 0 && size.iter().all(|s| (1..=8192).contains(s))).then_some((at, size))
+}
+
+fn indices(r: &Registers, host: &dyn Host) -> Result<Vec<u32>, String> {
+    let (first, count) = (r[0x5f7] as u64, r[0x5f8] as usize);
+    let size = 1usize << r[0x5f6].min(2);
+    const MOST: usize = 1 << 24;
+    if count > MOST {
+        return Err("too many indices".into());
+    }
+    let mut data = vec![0; count * size];
+    if count != 0 && !host.read(address(r, 0x5f2) + first * size as u64, &mut data) {
+        return Err("indices that are not mapped".into());
+    }
+    let word = |c: &[u8]| c.iter().rev().fold(0, |v, &b| v << 8 | b as u32);
+    Ok(data.chunks_exact(size).map(word).collect())
+}
+
+/// Turns every kind of primitive into lists of points, lines or triangles.
+fn assemble(kind: u32, vertices: &[u32], restart: Option<u32>) -> Result<(Topology, Vec<u32>), String> {
+    let mut out = Vec::with_capacity(vertices.len() * 3);
+    let topology = match kind {
+        0 => Topology::Points,
+        1..=3 => Topology::Lines,
+        4..=9 => Topology::Triangles,
+        _ => return Err(format!("primitives of kind {kind}")),
+    };
+    for v in vertices.split(|&v| Some(v) == restart) {
+        match kind {
+            0 => out.extend_from_slice(v),
+            1 => out.extend_from_slice(&v[..v.len() / 2 * 2]),
+            2 | 3 => {
+                v.windows(2).for_each(|w| out.extend_from_slice(w));
+                if let (2, [first, .., last]) = (kind, v) {
+                    out.extend_from_slice(&[*last, *first]);
+                }
+            }
+            4 => out.extend_from_slice(&v[..v.len() / 3 * 3]),
+            5 => {
+                for (i, w) in v.windows(3).enumerate() {
+                    // Every second triangle is the other way around.
+                    out.extend_from_slice(&if i % 2 == 0 { [w[0], w[1], w[2]] } else { [w[1], w[0], w[2]] });
+                }
+            }
+            6 | 9 => {
+                for w in v.get(1..).unwrap_or(&[]).windows(2) {
+                    out.extend_from_slice(&[v[0], w[0], w[1]]);
+                }
+            }
+            7 => v.chunks_exact(4).for_each(|q| out.extend_from_slice(&[q[0], q[1], q[2], q[0], q[2], q[3]])),
+            _ => {
+                for q in v.windows(4).step_by(2) {
+                    out.extend_from_slice(&[q[0], q[1], q[3], q[0], q[3], q[2]]);
+                }
+            }
+        }
+    }
+    Ok((topology, out))
+}
+
+/// Reads vertices and unpacks each attribute to 4 words. An instance has its number and what to add to it.
+fn fetch(
+    r: &Registers,
+    host: &dyn Host,
+    attributes: &[u32],
+    numbers: Range<u32>,
+    [instance, first]: [u32; 2],
+) -> Result<Vec<u8>, String> {
+    let count = numbers.len();
+    let stride_out = attributes.len() * 16;
+    let mut out = vec![0; count * stride_out];
+    let mut buffers: HashMap<usize, (Vec<u8>, usize)> = HashMap::new();
+    for (slot, &attribute) in attributes.iter().enumerate() {
+        let a = r[0x458 + attribute as usize];
+        let (buffer, offset) = ((a & 0x1f) as usize, (a >> 7 & 0x3fff) as usize);
+        let array = &r[0x700 + buffer * 4..];
+        if array[0] >> 12 & 1 == 0 || a >> 6 & 1 != 0 || a >> 21 & 0x3f == 0 {
+            for v in out.chunks_exact_mut(stride_out) {
+                put_words(&mut v[slot * 16..], [0, 0, 0, 1f32.to_bits()]);
+            }
+            continue;
+        }
+        let layout = VertexFormat::new(a >> 21 & 0x3f, a >> 27 & 7)
+            .ok_or_else(|| format!("a vertex format ({:#x}, {})", a >> 21 & 0x3f, a >> 27 & 7))?;
+        let default = [0, 0, 0, if layout.is_integer() { 1 } else { 1f32.to_bits() }];
+        // The same for all vertices, and new only after some instances.
+        let instanced = r[0x620 + buffer] & 1 != 0;
+        let stride = (array[0] & 0xfff) as usize;
+        let start = if instanced { first + instance.checked_div(array[3]).unwrap_or(0) } else { numbers.start };
+        let (stride, count) = if instanced { (0, 1) } else { (stride, count) };
+        let (data, _) = buffers.entry(buffer).or_insert_with(|| {
+            let start = address(array, 1) + start as u64 * (array[0] & 0xfff) as u64;
+            // The limit is the last byte.
+            let end = address(r, 0x7c0 + buffer * 2) + 1;
+            let mut data = vec![0; end.saturating_sub(start).min((count * stride + 0x1000) as u64) as usize];
+            if !data.is_empty() && !host.read(start, &mut data) {
+                data.clear();
+            }
+            (data, stride)
+        });
+        for (i, v) in out.chunks_exact_mut(stride_out).enumerate() {
+            let from = i * stride + offset;
+            // What is past the end is zero.
+            let words = match data.get(from..from + layout.size()) {
+                Some(bytes) => layout.unpack(bytes, a >> 31 != 0, default),
+                None => default,
+            };
+            put_words(&mut v[slot * 16..], words);
+        }
+    }
+    Ok(out)
+}
+
+fn put_words(out: &mut [u8], words: [u32; 4]) {
+    for (to, word) in out.chunks_exact_mut(4).zip(words) {
+        to.copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+/// How an attribute is packed.
+struct VertexFormat {
+    /// Bits of each component.
+    bits: &'static [u32],
+    kind: u32,
+}
+
+impl VertexFormat {
+    fn new(size: u32, kind: u32) -> Option<VertexFormat> {
+        let bits: &[u32] = match size {
+            0x01 => &[32; 4],
+            0x02 => &[32; 3],
+            0x04 => &[32; 2],
+            0x12 => &[32],
+            0x03 => &[16; 4],
+            0x05 => &[16; 3],
+            0x0f => &[16; 2],
+            0x1b => &[16],
+            0x0a => &[8; 4],
+            0x13 => &[8; 3],
+            0x18 => &[8; 2],
+            0x1d => &[8],
+            0x30 => &[10, 10, 10, 2],
+            _ => return None,
+        };
+        let known = (1..=6).contains(&kind) && bits[0] <= 32 || kind == 7 && matches!(bits[0], 16 | 32);
+        known.then_some(VertexFormat { bits, kind })
+    }
+
+    fn is_integer(&self) -> bool {
+        matches!(self.kind, 3 | 4)
+    }
+
+    fn size(&self) -> usize {
+        self.bits.iter().sum::<u32>() as usize / 8
+    }
+
+    fn unpack(&self, bytes: &[u8], reversed: bool, default: [u32; 4]) -> [u32; 4] {
+        let mut all = [0; 16];
+        all[..bytes.len()].copy_from_slice(bytes);
+        let mut all = u128::from_le_bytes(all);
+        let mut out = default;
+        for (out, &bits) in out.iter_mut().zip(self.bits) {
+            let most = ((1u64 << bits) - 1) as u32;
+            let v = all as u32 & most;
+            all >>= bits;
+            let signed = ((v << (32 - bits)) as i32) >> (32 - bits);
+            *out = match self.kind {
+                1 => (signed as f32 / (most >> 1) as f32).max(-1.0).to_bits(),
+                2 => (v as f32 / most as f32).to_bits(),
+                3 => signed as u32,
+                4 => v,
+                5 => (v as f32).to_bits(),
+                6 => (signed as f32).to_bits(),
+                _ if bits == 16 => half(v).to_bits(),
+                _ => v,
+            };
+        }
+        if reversed {
+            out.swap(0, 2);
+        }
+        out
+    }
+}
+
+/// A float of 16 bits.
+fn half(v: u32) -> f32 {
+    let (exponent, fraction) = (v >> 10 & 31, v & 0x3ff);
+    let size = match exponent {
+        0 => fraction as f32 / (1u32 << 24) as f32,
+        31 => f32::from_bits(0x7f80_0000 | fraction << 13),
+        _ => f32::from_bits((exponent + 112) << 23 | fraction << 13),
+    };
+    if v >> 15 & 1 != 0 { -size } else { size }
+}
+
+fn comparison(v: u32) -> Result<Compare, String> {
+    // Numbered as in OpenGL or as in Direct3D.
+    let index = match v {
+        0x200..=0x207 => v - 0x200,
+        1..=8 => v - 1,
+        _ => return Err(format!("comparison {v:#x}")),
+    };
+    use Compare::*;
+    Ok([Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always][index as usize])
+}
+
+fn operation(v: u32) -> Result<Operation, String> {
+    Ok(match v {
+        1 | 0x8006 => Operation::Add,
+        2 | 0x800a => Operation::Subtract,
+        3 | 0x800b => Operation::ReverseSubtract,
+        4 | 0x8007 => Operation::Min,
+        5 | 0x8008 => Operation::Max,
+        _ => return Err(format!("blending with operation {v:#x}")),
+    })
+}
+
+fn factor(v: u32) -> Result<Factor, String> {
+    Ok(match v {
+        0x01 | 0x4000 => Factor::Zero,
+        0x02 | 0x4001 => Factor::One,
+        0x03 | 0x4300 => Factor::Source,
+        0x04 | 0x4301 => Factor::OneMinusSource,
+        0x05 | 0x4302 => Factor::SourceAlpha,
+        0x06 | 0x4303 => Factor::OneMinusSourceAlpha,
+        0x07 | 0x4304 => Factor::TargetAlpha,
+        0x08 | 0x4305 => Factor::OneMinusTargetAlpha,
+        0x09 | 0x4306 => Factor::Target,
+        0x0a | 0x4307 => Factor::OneMinusTarget,
+        0x0b | 0x4308 => Factor::SourceAlphaSaturated,
+        0x61 | 0xc001 => Factor::Constant,
+        0x62 | 0xc002 => Factor::OneMinusConstant,
+        _ => return Err(format!("blending with factor {v:#x}")),
+    })
+}
+
+fn stencil_operation(v: u32) -> Result<StencilOperation, String> {
+    use StencilOperation::*;
+    Ok(match v {
+        1 | 0x1e00 => Keep,
+        0 | 2 => Zero,
+        3 | 0x1e01 => Replace,
+        4 | 0x1e02 => Increment,
+        5 | 0x1e03 => Decrement,
+        6 | 0x150a => Invert,
+        7 | 0x8507 => IncrementWrap,
+        8 | 0x8508 => DecrementWrap,
+        _ => return Err(format!("stencil operation {v:#x}")),
+    })
+}
+
+fn stencil(r: &Registers) -> Result<Option<Stencil>, String> {
+    if r[0x4e0] & 1 == 0 {
+        return Ok(None);
+    }
+    let face = |at: usize| {
+        Ok::<_, String>(StencilFace {
+            fail: stencil_operation(r[at])?,
+            depth_fail: stencil_operation(r[at + 1])?,
+            pass: stencil_operation(r[at + 2])?,
+            compare: comparison(r[at + 3])?,
+        })
+    };
+    let front = face(0x4e1)?;
+    let back = if r[0x565] & 1 != 0 { face(0x566)? } else { front };
+    // The host has these only once for both sides.
+    let [reference, read_mask, write_mask] = [0x4e5, 0x4e6, 0x4e7].map(|i| r[i] as u8);
+    Ok(Some(Stencil { front, back, read_mask, write_mask, reference }))
+}
+
+fn blend(r: &Registers, index: usize) -> Result<Option<(BlendPart, BlendPart)>, String> {
+    if r[0x4d8 + index] & 1 == 0 {
+        return Ok(None);
+    }
+    // One setting for all targets, or one for each.
+    let [separate, op, src, dst, op_a, src_a, dst_a] = if r[0x4b9] & 1 == 0 {
+        [0x4cf, 0x4d0, 0x4d1, 0x4d2, 0x4d3, 0x4d4, 0x4d6].map(|i| r[i])
+    } else {
+        std::array::from_fn(|i| r[0x780 + index * 8 + i])
+    };
+    let color = (operation(op)?, factor(src)?, factor(dst)?);
+    let alpha = if separate & 1 != 0 { (operation(op_a)?, factor(src_a)?, factor(dst_a)?) } else { color };
+    Ok(Some((color, alpha)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primitives_become_lists() {
+        let v = [0, 1, 2, 3];
+        assert_eq!(assemble(5, &v, None).unwrap().1, [0, 1, 2, 2, 1, 3]);
+        assert_eq!(assemble(6, &v, None).unwrap().1, [0, 1, 2, 0, 2, 3]);
+        assert_eq!(assemble(7, &v, None).unwrap().1, [0, 1, 2, 0, 2, 3]);
+        assert_eq!(assemble(2, &v, None).unwrap().1, [0, 1, 1, 2, 2, 3, 3, 0]);
+        assert_eq!(assemble(3, &[0, 1, 9, 2, 3], Some(9)).unwrap().1, [0, 1, 2, 3]);
+        assert_eq!(assemble(6, &[], None).unwrap().1, []);
+    }
+
+    #[test]
+    fn attributes_unpack() {
+        let one = 1f32.to_bits();
+        let f = VertexFormat::new(0x0a, 2).unwrap();
+        assert_eq!(f.unpack(&[255, 0, 255, 0], false, [0, 0, 0, one]), [one, 0, one, 0]);
+        let f = VertexFormat::new(0x18, 1).unwrap();
+        assert_eq!(f.unpack(&[0x7f, 0x81], false, [0, 0, 0, one]), [one, (-1f32).to_bits(), 0, one]);
+        assert_eq!([0x3c00, 0xc000, 0x3555].map(half), [1.0, -2.0, 0.333_251_95]);
+    }
+}

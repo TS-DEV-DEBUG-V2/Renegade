@@ -1,0 +1,34 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.95.0-x86_64-pc-windows-gnu --profile minimal && rustup default 1.95.0-x86_64-pc-windows-gnu
+      - run: sh tools/release.sh
+      - name: Pack
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          name=renegade-$version-windows-x86_64
+          cd target/dist
+          7z a "$name.zip" "$name"
+          sha256sum "$name.zip" > "$name.zip.sha256"
+          cat "$name.zip.sha256"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          gh release create "$GITHUB_REF_NAME" target/dist/renegade-$version-windows-x86_64.zip* \
+            --title "Renegade $version" --notes-file "docs/releases/$GITHUB_REF_NAME.md" --verify-tag

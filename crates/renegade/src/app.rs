@@ -1,0 +1,883 @@
+// ==================================================================================================
+//
+//   Renegade Switch Emulator © 2026 TS-DEV-DEBUG-V2
+//   License: AGPL-v3.0
+//
+//   File:    crates/renegade/src/app.rs
+//   Part of: renegade - the program itself: launcher, window, controllers, sound and menus
+//
+//   This file is part of Renegade, an emulator for the Nintendo Switch that is written in Rust and
+//   runs on Windows and Linux. All of the console's system software is recreated at a high level,
+//   guest code is compiled while it runs, and all graphics go through WebGPU.
+//
+//   Renegade is free software: you can redistribute it and/or modify it under the terms of version 3
+//   of the GNU Affero General Public License, as published by the Free Software Foundation. If you
+//   let others use a changed version, also over a network, you have to offer them its source code
+//   under the same license.
+//
+//   Renegade is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+//   even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//   Affero General Public License for more details: <https://www.gnu.org/licenses/agpl-3.0.html>.
+//
+//   Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of
+//   Nintendo, and it does not decrypt anything. Only use games that you dumped from your own console.
+//   Renegade is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.
+//
+//   SPDX-License-Identifier: AGPL-3.0-only
+//
+// ==================================================================================================
+
+//! The one window: the launcher, and the program that runs, with its menu. The console has a thread of its own.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gilrs::Button;
+use renegadekernel::{Controller, End, EngineKind, Frame, Touch, SCREEN};
+use renegaderender::{texture_of, wgpu, Gpu, Presenter};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
+
+use crate::input::{Control, Pads};
+use crate::launch::{describe, fetch, report, Launcher, Monitor, Speed};
+use crate::library::{self, Program};
+use crate::settings::Saved;
+use crate::sound::{Sound, VOLUME};
+use crate::ui::controls::Held;
+use crate::ui::logo::{self, Logo};
+use crate::ui::menu::{show_speed, Menu, Message, Wish};
+use crate::ui::scene::Scene;
+use crate::ui::shell::{Action, Page, Shell};
+use crate::ui::Gui;
+use crate::{data, png};
+
+/// How often the console looks at the controller and hands over frames.
+const SLICE: Duration = Duration::from_millis(4);
+
+/// What to run at once, instead of showing the library.
+pub struct Direct {
+    pub path: PathBuf,
+    pub card: Option<PathBuf>,
+}
+
+pub struct Options {
+    pub direct: Option<Direct>,
+    pub engine: EngineKind,
+    pub sound: Option<Sound>,
+}
+
+/// What comes from other threads. Games are numbered, as an old one can still tell something.
+enum Event {
+    Frame(u32),
+    Ended(u32, Result<(End, String), String>),
+    /// A gamepad changed, and maybe this button was pressed.
+    Pad(Option<Button>),
+    Found(Vec<Program>),
+    Folder(PathBuf),
+}
+
+/// What the console and the window exchange.
+#[derive(Default)]
+struct Link {
+    frame: Mutex<Option<Frame>>,
+    controller: Mutex<Controller>,
+    speed: Mutex<Speed>,
+    paused: AtomicBool,
+    restart: AtomicBool,
+    quit: AtomicBool,
+}
+
+struct Game {
+    number: u32,
+    link: Arc<Link>,
+    path: PathBuf,
+    title: String,
+    start: Instant,
+    /// The last picture, for saving it.
+    frame: Option<Frame>,
+    has_menu: bool,
+}
+
+/// Shows the window until it closes. Fails if a program that was asked for did not end well.
+pub fn run(saved: Saved, options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    let events = EventLoop::<Event>::with_user_event().build()?;
+    let gpu = pollster::block_on(Gpu::open()).ok_or("There is no usable GPU")?;
+    let mut app = App {
+        proxy: events.create_proxy(),
+        gpu,
+        saved,
+        options,
+        screen: None,
+        game: None,
+        games: 0,
+        pads: Pads::default(),
+        keys: Vec::new(),
+        touches: Vec::new(),
+        leaving: None,
+        mouse: PhysicalPosition::default(),
+        error: None,
+    };
+    events.run_app(&mut app)?;
+    app.saved.save();
+    match app.error {
+        Some(error) => Err(error.into()),
+        None => Ok(()),
+    }
+}
+
+fn run_console(
+    mut launcher: Launcher,
+    link: &Link,
+    shown_new: impl Fn(),
+) -> Result<(End, String), Box<dyn std::error::Error>> {
+    let mut p = launcher.first()?;
+    let mut shown = 0;
+    let mut monitor = Monitor::default();
+    loop {
+        if link.quit.load(Ordering::Relaxed) {
+            monitor.finish();
+            return Ok((End::Exited, String::new()));
+        }
+        if link.restart.swap(false, Ordering::Relaxed) {
+            renegadelog::info!(App, "Restarting");
+            launcher.go_home();
+            (p, shown) = (launcher.first()?, 0);
+        }
+        if link.paused.load(Ordering::Relaxed) {
+            std::thread::sleep(SLICE);
+            monitor.pause();
+            continue;
+        }
+        p.set_controller(*link.controller.lock().unwrap());
+        let end = p.run(SLICE);
+        monitor.update(&mut p);
+        *link.speed.lock().unwrap() = monitor.speed;
+        let (frame, count) = p.frame();
+        if count != shown {
+            shown = count;
+            *link.frame.lock().unwrap() = Some(frame.clone());
+            shown_new();
+        }
+        if end != End::TimedOut {
+            match launcher.after(&p, &end)? {
+                Some(next) => (p, shown) = (next, 0),
+                None => {
+                    report(&p, &end);
+                    monitor.finish();
+                    return Ok((end.clone(), describe(&p, &end)));
+                }
+            }
+        }
+    }
+}
+
+struct Screen {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    /// A new size that the surface does not have yet.
+    resized: bool,
+    presenter: Presenter,
+    /// The light behind the launcher, and the texture that it is drawn on when it moves.
+    scene: Scene,
+    backdrop: Option<wgpu::Texture>,
+    blit: Presenter,
+    last: Instant,
+    gui: Gui,
+    logo: Logo,
+    shell: Shell,
+    menu: Menu,
+    message: Message,
+}
+
+impl Screen {
+    fn new(window: Window, gpu: &Gpu, animated: bool) -> Result<Screen, String> {
+        let window = Arc::new(window);
+        // The same device as the guest's, so that its pictures never leave the GPU.
+        let surface = gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .ok_or("the graphics adapter cannot draw in this window")?;
+        config.format = config.format.remove_srgb_suffix();
+        surface.configure(&gpu.device, &config);
+        let gui = Gui::new(&gpu.device, config.format, &window);
+        let logo = Logo::new(&gui.context);
+        let mut scene = Scene::new(&gpu.device, config.format);
+        scene.state().stir();
+        Ok(Screen {
+            presenter: Presenter::new(&gpu.device, config.format),
+            blit: Presenter::new(&gpu.device, config.format),
+            scene,
+            backdrop: None,
+            last: Instant::now(),
+            shell: Shell::new(animated),
+            menu: Menu::default(),
+            message: Message::default(),
+            window,
+            surface,
+            config,
+            resized: false,
+            gui,
+            logo,
+        })
+    }
+
+    fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
+        let most = gpu.device.limits().max_texture_dimension_2d;
+        // Minimised windows have no size.
+        if width != 0 && height != 0 {
+            (self.config.width, self.config.height) = (width.min(most), height.min(most));
+            // Many sizes come while someone drags, and only the one that is drawn matters.
+            self.resized = true;
+            self.window.request_redraw();
+        }
+    }
+
+    fn target(&mut self, gpu: &Gpu) -> Option<wgpu::SurfaceTexture> {
+        if std::mem::take(&mut self.resized) {
+            self.surface.configure(&gpu.device, &self.config);
+        }
+        match self.surface.get_current_texture() {
+            Ok(target) => Some(target),
+            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                let size = self.window.inner_size();
+                self.resize(gpu, size.width, size.height);
+                None
+            }
+            Err(error) => {
+                renegadelog::debug!(Display, "The window gave no picture to draw on: {error}");
+                None
+            }
+        }
+    }
+
+    /// The light behind the launcher, which only is drawn anew if it moved.
+    fn draw_backdrop(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, animated: bool) {
+        let size = [self.config.width, self.config.height];
+        let passed = self.last.elapsed().as_secs_f32();
+        self.last = Instant::now();
+        let reveal = self.shell.reveal();
+        let state = self.scene.state();
+        let moves = state.step(passed, animated) || state.reveal != reveal;
+        state.reveal = reveal;
+        let fits = self.backdrop.as_ref().is_some_and(|b| [b.width(), b.height()] == size);
+        if moves || !fits || state.take_change() {
+            if !fits {
+                self.backdrop = Some(gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("backdrop"),
+                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.config.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                }));
+            }
+            let backdrop = self.backdrop.as_ref().expect("just made");
+            self.scene.draw(&gpu.device, encoder, &backdrop.create_view(&Default::default()), size);
+            self.blit.set_texture(&gpu.device, backdrop, [0, 0, size[0], size[1]], [false; 2]);
+        }
+        self.blit.draw(encoder, view, (size[0], size[1]));
+        if moves {
+            self.window.request_redraw();
+        }
+    }
+}
+
+struct App {
+    proxy: EventLoopProxy<Event>,
+    gpu: Gpu,
+    saved: Saved,
+    options: Options,
+    screen: Option<Screen>,
+    game: Option<Game>,
+    /// How many were started.
+    games: u32,
+    pads: Pads,
+    /// Keys that are held.
+    keys: Vec<KeyCode>,
+    /// Fingers on the window, and the mouse as one of them.
+    touches: Vec<(u64, PhysicalPosition<f64>)>,
+    /// Since when the button for going back is held, where buttons are tried out.
+    leaving: Option<Instant>,
+    mouse: PhysicalPosition<f64>,
+    error: Option<String>,
+}
+
+const MOUSE: u64 = u64::MAX;
+
+impl App {
+    fn redraw(&self) {
+        if let Some(screen) = &self.screen {
+            screen.window.request_redraw();
+        }
+    }
+
+    fn scan(&mut self) {
+        let (proxy, folders) = (self.proxy.clone(), self.saved.settings.folders.clone());
+        if let Some(screen) = &mut self.screen {
+            screen.shell.scanning();
+        }
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let found = library::scan(&folders);
+            let took = start.elapsed().as_millis();
+            renegadelog::info!(App, "Found {} programs in {} folders, in {took} ms", found.len(), folders.len());
+            // This only fails when the window is already gone.
+            let _ = proxy.send_event(Event::Found(found));
+        });
+    }
+
+    fn play(&mut self, path: PathBuf, card: Option<PathBuf>) {
+        if self.game.is_some() {
+            return;
+        }
+        self.games += 1;
+        let number = self.games;
+        let title = library::name_of(&path);
+        let settings = &self.saved.settings;
+        VOLUME.store(settings.volume, Ordering::Relaxed);
+        let sound = self.options.sound.clone().or_else(Sound::host);
+        let (engine, network, gpu) = (self.options.engine, settings.network.access(), self.gpu.clone());
+        let link = Arc::new(Link::default());
+        let (console, proxy, at) = (link.clone(), self.proxy.clone(), path.clone());
+        let started = std::thread::Builder::new().name("console".into()).spawn(move || {
+            let frame = || drop(proxy.send_event(Event::Frame(number)));
+            let end = Launcher::new(at, card, engine, sound, network, Some(gpu));
+            let end = end.and_then(|launcher| run_console(launcher, &console, frame)).map_err(|e| e.to_string());
+            let _ = proxy.send_event(Event::Ended(number, end));
+        });
+        if let Err(error) = started {
+            renegadelog::error!(App, "The game cannot start: {error}");
+            return;
+        }
+        self.game = Some(Game { number, link, path, title: title.clone(), start: Instant::now(), frame: None, has_menu: false });
+        if let Some(screen) = &mut self.screen {
+            screen.scene.state().stir();
+            screen.window.set_title(&format!("{title} - Renegade"));
+            if self.saved.settings.fullscreen {
+                screen.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+        }
+        self.redraw();
+    }
+
+    fn ended(&mut self, events: &ActiveEventLoop, end: Result<(End, String), String>) {
+        let Some(game) = self.game.take() else { return };
+        self.saved.add_time(game.path, game.start.elapsed());
+        self.saved.save();
+        let problem = match end {
+            Ok((End::Exited, _)) => None,
+            Ok((_, text)) | Err(text) => Some(text),
+        };
+        if let Some(text) = &problem {
+            renegadelog::error!(App, "Stopped: {text}");
+        }
+        if self.options.direct.is_some() {
+            self.error = problem;
+            return events.exit();
+        }
+        self.keys.clear();
+        self.touches.clear();
+        if let Some(screen) = &mut self.screen {
+            screen.presenter.clear();
+            screen.shell.loaded();
+            screen.shell.sort(&self.saved);
+            screen.scene.state().light(screen.shell.color());
+            screen.window.set_title("Renegade");
+            if let Some(text) = problem {
+                screen.message.tell(format!("{} stopped: {text}", game.title));
+            }
+        }
+        self.redraw();
+    }
+
+    fn act(&mut self, action: Action) {
+        let Some(screen) = &mut self.screen else { return };
+        match action {
+            Action::Play(path) => self.play(path, None),
+            Action::Save => self.apply(),
+            Action::Scan => self.scan(),
+            Action::ChooseFolder => {
+                let (proxy, dialog) = (self.proxy.clone(), rfd::FileDialog::new().set_parent(&screen.window));
+                std::thread::spawn(move || {
+                    if let Some(folder) = dialog.set_title("The folder with your games").pick_folder() {
+                        let _ = proxy.send_event(Event::Folder(folder));
+                    }
+                });
+            }
+            Action::ShowData => {
+                let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                if let Err(error) = std::process::Command::new(program).arg(data::folder()).spawn() {
+                    screen.message.tell(format!("The folder cannot be opened: {error}"));
+                }
+            }
+            Action::Fullscreen => self.wish(Wish::Fullscreen),
+            Action::Light(color) => screen.scene.state().light(color),
+            Action::Wave(at, strength) => {
+                let scale = screen.gui.context.pixels_per_point();
+                screen.scene.state().wave(at.x * scale, at.y * scale, strength);
+            }
+        }
+        self.redraw();
+    }
+
+    /// The settings were changed.
+    fn apply(&mut self) {
+        VOLUME.store(self.saved.settings.volume, Ordering::Relaxed);
+        renegadelog::set_level(self.saved.settings.log.level());
+        self.saved.save();
+    }
+
+    fn wish(&mut self, wish: Wish) {
+        let Some(screen) = &mut self.screen else { return };
+        match (wish, &mut self.game) {
+            (Wish::Fullscreen, _) => {
+                let now = screen.window.fullscreen().is_none();
+                screen.window.set_fullscreen(now.then_some(Fullscreen::Borderless(None)));
+            }
+            (Wish::Save, _) => self.apply(),
+            (_, None) => {}
+            (Wish::Menu(open), Some(game)) => {
+                renegadelog::debug!(App, "The menu {}", if open { "opens" } else { "closes" });
+                game.has_menu = open;
+                screen.menu.is_new = open;
+                game.link.paused.store(open, Ordering::Relaxed);
+                // Nothing is held any more once the menu closes.
+                self.keys.clear();
+                self.touches.clear();
+                self.update_controller();
+            }
+            (Wish::Picture, Some(game)) => {
+                if let Some(frame) = &mut game.frame {
+                    fetch(&self.gpu, frame);
+                }
+                let told = match game.frame.as_ref().map(save_picture) {
+                    Some(Ok(name)) => format!("Saved {name}"),
+                    Some(Err(error)) => format!("The picture cannot be saved: {error}"),
+                    None => "There is no picture yet".into(),
+                };
+                renegadelog::info!(App, "{told}");
+                screen.message.tell(told);
+            }
+            (Wish::Restart, Some(game)) => {
+                game.link.restart.store(true, Ordering::Relaxed);
+                self.wish(Wish::Menu(false));
+            }
+            (Wish::Quit, Some(game)) => {
+                game.has_menu = false;
+                game.link.quit.store(true, Ordering::Relaxed);
+            }
+        }
+        self.redraw();
+    }
+
+    /// Hands what is held to the console.
+    fn update_controller(&self) {
+        let (Some(game), Some(screen)) = (&self.game, &self.screen) else { return };
+        let mut controller = if game.has_menu {
+            Controller::default()
+        } else {
+            self.saved.settings.bindings.controller(&self.keys, &self.pads.now())
+        };
+        if let Some(place) = screen.presenter.place((screen.config.width, screen.config.height)) {
+            for (i, (slot, (_, at))) in controller.touches.iter_mut().zip(&self.touches).enumerate() {
+                *slot = touch(place, *at, i as u32);
+            }
+        }
+        *game.link.controller.lock().unwrap() = controller;
+    }
+
+    /// A finger of the window. `None` lifts it.
+    fn finger(&mut self, id: u64, at: Option<PhysicalPosition<f64>>) {
+        /// This many at once open the menu, for those who have no keyboard.
+        const FOR_MENU: usize = 4;
+        let before = self.touches.len();
+        match (self.touches.iter().position(|t| t.0 == id), at) {
+            (Some(i), Some(at)) => self.touches[i].1 = at,
+            (Some(i), None) => drop(self.touches.remove(i)),
+            (None, Some(at)) => self.touches.push((id, at)),
+            (None, None) => return,
+        }
+        if self.touches.len() == FOR_MENU && before < FOR_MENU {
+            return self.wish(Wish::Menu(true));
+        }
+        self.update_controller();
+    }
+
+    /// Whether keys and buttons are only tried out, and must not do anything else.
+    fn is_testing(&self) -> bool {
+        let Some(screen) = &self.screen else { return false };
+        match &self.game {
+            Some(game) => game.has_menu && screen.menu.is_testing(),
+            None => screen.shell.page == Page::Controls,
+        }
+    }
+
+    fn stop_testing(&mut self) {
+        self.leaving = None;
+        let Some(screen) = &mut self.screen else { return };
+        if self.game.is_some() {
+            screen.menu.stop_testing();
+        } else {
+            screen.shell.go_to(Page::Library);
+        }
+        self.redraw();
+    }
+
+    fn pad(&mut self, pressed: Option<Button>) {
+        let is_testing = self.is_testing();
+        let Some(screen) = &mut self.screen else { return };
+        let bindings = &mut self.saved.settings.bindings;
+        let is_menu = self.game.as_ref().is_some_and(|g| g.has_menu);
+        let is_playing = self.game.is_some() && !is_menu;
+        if is_playing {
+            let pad = self.pads.now();
+            let both = [Button::LeftThumb, Button::RightThumb];
+            let wants_menu = pressed == Some(Button::Mode)
+                || pressed.is_some_and(|b| both.contains(&b)) && both.iter().all(|b| pad.buttons.contains(b));
+            if wants_menu {
+                return self.wish(Wish::Menu(true));
+            }
+            return self.update_controller();
+        }
+        let controls = if is_menu { &mut screen.menu.controls } else { &mut screen.shell.controls };
+        let is_choosing = controls.is_waiting();
+        if is_testing && !is_choosing {
+            let back = bindings.pad.get(&Control::B);
+            let is_held = back.is_some_and(|b| self.pads.now().buttons.contains(b));
+            // Only from when it was pressed here.
+            self.leaving = match (is_held, pressed == back.copied()) {
+                (true, true) => Some(Instant::now()),
+                (true, false) => self.leaving,
+                (false, _) => None,
+            };
+            return self.redraw();
+        }
+        if let Some(button) = pressed {
+            if let Some(changed) = controls.button(bindings, button) {
+                if changed {
+                    self.apply();
+                }
+                return self.redraw();
+            }
+            screen.shell.skip_boot();
+            // Everywhere else, gamepads are a keyboard with few keys.
+            let is = |control| bindings.pad.get(&control) == Some(&button);
+            let key = match button {
+                Button::DPadUp => Some(egui::Key::ArrowUp),
+                Button::DPadDown => Some(egui::Key::ArrowDown),
+                Button::DPadLeft => Some(egui::Key::ArrowLeft),
+                Button::DPadRight => Some(egui::Key::ArrowRight),
+                Button::LeftTrigger => Some(egui::Key::PageUp),
+                Button::RightTrigger => Some(egui::Key::PageDown),
+                _ if is(Control::A) || button == Button::Start => Some(egui::Key::Enter),
+                _ if is_menu && (is(Control::B) || button == Button::Mode) => return self.wish(Wish::Menu(false)),
+                _ if is(Control::B) => Some(egui::Key::Escape),
+                _ => None,
+            };
+            if let Some(key) = key {
+                if is_menu || screen.shell.page == Page::Settings {
+                    screen.gui.focus();
+                }
+                screen.gui.press(key);
+            }
+        }
+        self.redraw();
+    }
+
+    fn draw(&mut self) {
+        const HOLD: f32 = 0.9;
+        let leaving = self.leaving.map_or(0.0, |since| since.elapsed().as_secs_f32() / HOLD);
+        if leaving >= 1.0 {
+            self.stop_testing();
+        } else if leaving > 0.0 {
+            self.redraw();
+        }
+        let Some(screen) = &mut self.screen else { return };
+        let Some(target) = screen.target(&self.gpu) else { return };
+        let Gpu { device, queue, .. } = &self.gpu;
+        let view = target.texture.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let size = [screen.config.width, screen.config.height];
+        let pad = self.pads.now();
+        let held = Held { keys: &self.keys, pad: &pad, leaving };
+        let (mut actions, mut wishes) = (Vec::new(), Vec::new());
+        let has_picture = self.game.as_ref().is_some_and(|g| g.frame.is_some());
+        let animated = self.saved.settings.animations;
+        if has_picture {
+            screen.presenter.draw(&mut encoder, &view, (size[0], size[1]));
+        } else {
+            screen.draw_backdrop(&self.gpu, &mut encoder, &view, animated);
+        }
+        let Screen { gui, window, shell, menu, message, logo, .. } = screen;
+        let saved = &mut self.saved;
+        let game = self.game.as_ref();
+        // While nothing is over the program, there is nothing to work out.
+        let shows_ui = !has_picture || game.is_some_and(|g| g.has_menu) || saved.settings.shows_speed || message.is_there();
+        if shows_ui {
+            let has_library = self.options.direct.is_none();
+            gui.draw(device, queue, &mut encoder, &view, window, size, |context| {
+                if !has_picture {
+                    actions.extend(shell.show(context, logo, saved, &held));
+                }
+                if let Some(game) = game {
+                    if saved.settings.shows_speed && has_picture {
+                        show_speed(context, *game.link.speed.lock().unwrap());
+                    }
+                    if game.has_menu {
+                        wishes.extend(menu.show(context, logo, &game.title, has_library, &mut saved.settings, &held));
+                    }
+                }
+                message.show(context);
+            });
+        } else {
+            gui.next = None;
+        }
+        queue.submit([encoder.finish()]);
+        window.pre_present_notify();
+        target.present();
+        actions.into_iter().for_each(|a| self.act(a));
+        wishes.into_iter().for_each(|w| self.wish(w));
+    }
+
+    fn key(&mut self, key: KeyCode, is_down: bool, repeats: bool) {
+        let is_menu = self.game.as_ref().is_some_and(|g| g.has_menu);
+        let is_playing = self.game.is_some();
+        let is_testing = self.is_testing();
+        let Some(screen) = &mut self.screen else { return };
+        if is_down && !repeats {
+            let controls = if is_menu { &mut screen.menu.controls } else { &mut screen.shell.controls };
+            if let Some(changed) = controls.key(&mut self.saved.settings.bindings, key) {
+                if changed {
+                    self.apply();
+                }
+                return self.redraw();
+            }
+            screen.shell.skip_boot();
+            match key {
+                KeyCode::Escape if is_testing => return self.stop_testing(),
+                KeyCode::Escape if is_playing => return self.wish(Wish::Menu(!is_menu)),
+                KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight
+                    if !is_playing && screen.shell.page == Page::Settings =>
+                {
+                    screen.gui.focus();
+                }
+                KeyCode::F11 => return self.wish(Wish::Fullscreen),
+                KeyCode::F12 => return self.wish(Wish::Picture),
+                KeyCode::F3 => {
+                    self.saved.settings.shows_speed ^= true;
+                    return self.redraw();
+                }
+                _ => {}
+            }
+        }
+        self.keys.retain(|&k| k != key);
+        if is_down {
+            self.keys.push(key);
+        }
+        self.update_controller();
+        if !is_playing || is_menu {
+            self.redraw();
+        }
+    }
+}
+
+/// Where a finger is on the console's screen, if it is on the picture at all.
+fn touch([x, y, w, h]: [f32; 4], at: PhysicalPosition<f64>, finger: u32) -> Option<Touch> {
+    let part = |at: f64, start: f32, size: f32, whole: u32| {
+        let part = (at as f32 - start) / size;
+        (0.0..1.0).contains(&part).then_some((part * whole as f32) as u32)
+    };
+    Some(Touch { finger, x: part(at.x, x, w, SCREEN.0)?, y: part(at.y, y, h, SCREEN.1)? })
+}
+
+impl ApplicationHandler<Event> for App {
+    fn resumed(&mut self, events: &ActiveEventLoop) {
+        if self.screen.is_some() {
+            return;
+        }
+        let (side, pixels) = logo::icon();
+        let attributes = Window::default_attributes()
+            .with_title("Renegade")
+            // It shows once there is something in it.
+            .with_visible(false)
+            .with_inner_size(LogicalSize::new(1280, 720))
+            .with_min_inner_size(LogicalSize::new(560, 400))
+            .with_window_icon(Icon::from_rgba(pixels, side, side).ok());
+        let direct = self.options.direct.as_ref().map(|d| (d.path.clone(), d.card.clone()));
+        let animated = self.saved.settings.animations && direct.is_none();
+        let window = events.create_window(attributes).map_err(|e| e.to_string());
+        match window.and_then(|w| Screen::new(w, &self.gpu, animated)) {
+            Ok(screen) => self.screen = Some(screen),
+            Err(error) => {
+                self.error = Some(error);
+                return events.exit();
+            }
+        }
+        let proxy = self.proxy.clone();
+        self.pads.listen(move |pressed| proxy.send_event(Event::Pad(pressed)).is_ok());
+        match direct {
+            Some((path, card)) => {
+                if let Some(screen) = &mut self.screen {
+                    screen.shell.start(library::name_of(&path));
+                }
+                self.play(path, card);
+            }
+            None => self.scan(),
+        }
+        // Hidden windows are never asked to draw, so the first picture comes without that.
+        self.draw();
+        if let Some(screen) = &self.screen {
+            screen.window.set_visible(true);
+        }
+        self.redraw();
+    }
+
+    fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
+        match event {
+            Event::Frame(number) => {
+                let (Some(screen), Some(game)) = (&mut self.screen, &mut self.game) else { return };
+                let frame = game.link.frame.lock().unwrap().take();
+                let Some(f) = frame.filter(|_| game.number == number) else { return };
+                let shown = f.image.as_ref();
+                match shown.and_then(|s| Some((s, texture_of(&s.image)?))) {
+                    Some((s, texture)) => screen.presenter.set_texture(&self.gpu.device, &texture, s.area, s.mirrored),
+                    None => screen.presenter.set_picture(&self.gpu.device, &self.gpu.queue, f.width, f.height, &f.pixels),
+                }
+                game.frame = Some(f);
+                screen.shell.loaded();
+                self.redraw();
+            }
+            Event::Ended(number, end) => {
+                if self.game.as_ref().is_some_and(|g| g.number == number) {
+                    self.ended(events, end);
+                }
+            }
+            Event::Pad(pressed) => self.pad(pressed),
+            Event::Found(programs) => {
+                if let Some(screen) = &mut self.screen {
+                    screen.shell.set_programs(&screen.gui.context, programs, &self.saved);
+                    // The start animation has its own color.
+                    if !screen.shell.is_booting() {
+                        screen.scene.state().light(screen.shell.color());
+                    }
+                }
+                self.redraw();
+            }
+            Event::Folder(folder) => {
+                if !self.saved.settings.folders.contains(&folder) {
+                    self.saved.settings.folders.push(folder);
+                    self.saved.save();
+                }
+                self.scan();
+                self.redraw();
+            }
+        }
+    }
+
+    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let is_playing = self.game.as_ref().is_some_and(|g| !g.has_menu && g.frame.is_some());
+        let is_testing = self.is_testing();
+        if let Some(screen) = &mut self.screen {
+            // Where keys are tried out, the page must not react to them.
+            let is_choosing = is_testing && matches!(event, WindowEvent::KeyboardInput { .. });
+            let is_drawing = matches!(event, WindowEvent::RedrawRequested);
+            if !is_playing && !is_choosing && !is_drawing && screen.gui.event(&screen.window, &event) {
+                screen.window.request_redraw();
+            }
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                if let Some(game) = self.game.take() {
+                    game.link.quit.store(true, Ordering::Relaxed);
+                    self.saved.add_time(game.path, game.start.elapsed());
+                }
+                events.exit();
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(screen) = &mut self.screen {
+                    screen.resize(&self.gpu, size.width, size.height);
+                }
+            }
+            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::Focused(false) => {
+                // Releases outside the window are never reported.
+                self.keys.clear();
+                self.touches.clear();
+                self.update_controller();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    self.key(key, event.state == ElementState::Pressed, event.repeat);
+                }
+            }
+            WindowEvent::Touch(touch) if is_playing => {
+                let is_down = matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved);
+                self.finger(touch.id, is_down.then_some(touch.location));
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = position;
+                if is_playing && self.touches.iter().any(|t| t.0 == MOUSE) {
+                    self.finger(MOUSE, Some(position));
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if let Some(screen) = &mut self.screen {
+                    screen.shell.skip_boot();
+                }
+                if is_playing && self.saved.settings.mouse_touches {
+                    self.finger(MOUSE, (state == ElementState::Pressed).then_some(self.mouse));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        // Nothing runs here until there is something new to show.
+        let next = self.screen.as_ref().and_then(|s| s.gui.next);
+        events.set_control_flow(match next {
+            Some(time) if time <= Instant::now() => {
+                self.redraw();
+                ControlFlow::Wait
+            }
+            Some(time) => ControlFlow::WaitUntil(time),
+            None => ControlFlow::Wait,
+        });
+    }
+}
+
+/// Saves a picture in the folder for them, and returns its name.
+fn save_picture(frame: &Frame) -> std::io::Result<String> {
+    let folder = data::screenshots();
+    std::fs::create_dir_all(&folder)?;
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let path: &Path = &folder.join(format!("renegade-{time}.png"));
+    std::fs::write(path, png::encode(frame.width, frame.height, &frame.pixels))?;
+    Ok(path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingers_land_where_the_picture_is() {
+        // A picture with black on both sides.
+        let place = [100.0, 0.0, 640.0, 360.0];
+        let at = |x, y| touch(place, PhysicalPosition::new(x, y), 3).map(|t| (t.finger, t.x, t.y));
+        assert_eq!(at(100.0, 0.0), Some((3, 0, 0)));
+        assert_eq!(at(420.0, 180.0), Some((3, 640, 360)));
+        assert_eq!(at(739.9, 359.9), Some((3, 1279, 719)));
+        assert_eq!((at(99.0, 10.0), at(740.0, 10.0)), (None, None));
+    }
+}

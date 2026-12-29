@@ -1,0 +1,126 @@
+// ==================================================================================================
+//
+//   Renegade Switch Emulator © 2026 TS-DEV-DEBUG-V2
+//   License: AGPL-v3.0
+//
+//   File:    crates/renegadecpu/src/lib.rs
+//   Part of: renegadecpu - the ARM64 processor: memory, interpreter and the JIT for x86-64
+//
+//   This file is part of Renegade, an emulator for the Nintendo Switch that is written in Rust and
+//   runs on Windows and Linux. All of the console's system software is recreated at a high level,
+//   guest code is compiled while it runs, and all graphics go through WebGPU.
+//
+//   Renegade is free software: you can redistribute it and/or modify it under the terms of version 3
+//   of the GNU Affero General Public License, as published by the Free Software Foundation. If you
+//   let others use a changed version, also over a network, you have to offer them its source code
+//   under the same license.
+//
+//   Renegade is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+//   even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//   Affero General Public License for more details: <https://www.gnu.org/licenses/agpl-3.0.html>.
+//
+//   Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of
+//   Nintendo, and it does not decrypt anything. Only use games that you dumped from your own console.
+//   Renegade is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.
+//
+//   SPDX-License-Identifier: AGPL-3.0-only
+//
+// ==================================================================================================
+
+//! Guest memory and ARM64 execution.
+
+pub mod decode;
+mod float;
+mod host;
+pub mod interp;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod jit;
+pub mod mem;
+
+/// Register 31 is SP or the zero register, depending on the instruction.
+pub const SP: usize = 31;
+
+/// Why execution stopped. PC is at the instruction, except after `Svc`, where it is past it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stop {
+    Svc(u16),
+    Break(u16),
+    Fault(mem::Fault),
+    /// An instruction Renegade does not implement, or one that does not exist.
+    Undefined(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(C)]
+pub struct Flags {
+    pub n: bool,
+    pub z: bool,
+    pub c: bool,
+    pub v: bool,
+}
+
+impl Flags {
+    pub fn from_nzcv(bits: u32) -> Flags {
+        Flags { n: bits & 8 != 0, z: bits & 4 != 0, c: bits & 2 != 0, v: bits & 1 != 0 }
+    }
+
+    pub fn nzcv(self) -> u32 {
+        (self.n as u32) << 3 | (self.z as u32) << 2 | (self.c as u32) << 1 | self.v as u32
+    }
+
+    pub fn holds(self, cond: u8) -> bool {
+        let result = match cond >> 1 {
+            0 => self.z,
+            1 => self.c,
+            2 => self.n,
+            3 => self.v,
+            4 => self.c && !self.z,
+            5 => self.n == self.v,
+            6 => self.n == self.v && !self.z,
+            _ => return true,
+        };
+        result != (cond & 1 != 0)
+    }
+}
+
+/// Guest thread state.
+#[derive(Clone, Debug)]
+#[repr(C)]
+pub struct Cpu {
+    /// X0 to X30, then SP.
+    pub x: [u64; 32],
+    pub pc: u64,
+    pub flags: Flags,
+    pub fpcr: u32,
+    pub fpsr: u32,
+    pub v: [u128; 32],
+    pub tpidr: u64,
+    pub tpidrro: u64,
+    /// Address, size and value of the last exclusive load. The kernel clears it on a thread switch.
+    pub exclusive: Option<(u64, u8, u128)>,
+    /// Reads the 19.2 MHz system counter.
+    pub counter: fn() -> u64,
+    /// Instructions the JIT may still run.
+    pub(crate) budget: i64,
+    /// Set by JIT helpers when the guest has to stop.
+    pub(crate) stop: Option<Stop>,
+}
+
+impl Cpu {
+    pub fn new(counter: fn() -> u64) -> Cpu {
+        Cpu {
+            x: [0; 32],
+            pc: 0,
+            flags: Flags::default(),
+            fpcr: 0,
+            fpsr: 0,
+            v: [0; 32],
+            tpidr: 0,
+            tpidrro: 0,
+            exclusive: None,
+            counter,
+            budget: 0,
+            stop: None,
+        }
+    }
+}

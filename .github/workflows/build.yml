@@ -1,0 +1,22 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.95.0-x86_64-pc-windows-gnu --profile minimal && rustup default 1.95.0-x86_64-pc-windows-gnu
+      - run: cargo build --locked --workspace --all-targets --profile quick
+      # Drawing needs a real GPU, which these computers do not have.
+      - run: cargo test --locked --workspace --exclude renegaderender --profile quick -- --skip ui::

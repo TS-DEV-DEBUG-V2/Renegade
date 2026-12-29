@@ -1,0 +1,170 @@
+// ==================================================================================================
+//
+//   Renegade Switch Emulator © 2026 TS-DEV-DEBUG-V2
+//   License: AGPL-v3.0
+//
+//   File:    crates/renegadekernel/src/services/mod.rs
+//   Part of: renegadekernel - Horizon OS, high level: threads, memory, IPC and all services
+//
+//   This file is part of Renegade, an emulator for the Nintendo Switch that is written in Rust and
+//   runs on Windows and Linux. All of the console's system software is recreated at a high level,
+//   guest code is compiled while it runs, and all graphics go through WebGPU.
+//
+//   Renegade is free software: you can redistribute it and/or modify it under the terms of version 3
+//   of the GNU Affero General Public License, as published by the Free Software Foundation. If you
+//   let others use a changed version, also over a network, you have to offer them its source code
+//   under the same license.
+//
+//   Renegade is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+//   even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//   Affero General Public License for more details: <https://www.gnu.org/licenses/agpl-3.0.html>.
+//
+//   Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of
+//   Nintendo, and it does not decrypt anything. Only use games that you dumped from your own console.
+//   Renegade is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.
+//
+//   SPDX-License-Identifier: AGPL-3.0-only
+//
+// ==================================================================================================
+
+//! High-level system services. Command numbers and layouts follow Switchbrew.
+
+mod account;
+mod applet;
+pub mod audio;
+mod device;
+pub mod display;
+mod font;
+mod fs;
+pub mod hid;
+mod logger;
+pub mod names;
+pub mod net;
+mod nv;
+mod retail;
+mod settings;
+mod symbols;
+mod time;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use crate::ipc::{Reply, Request, Service, ServiceRef, UNKNOWN_COMMAND};
+use crate::Process;
+
+/// The system version Renegade presents.
+pub const FIRMWARE: [u8; 3] = [19, 0, 1];
+
+/// State that services share.
+#[derive(Default)]
+pub struct System {
+    pub sd: Option<PathBuf>,
+    /// Index of the shared memory that controllers are reported in.
+    pub hid: Option<usize>,
+    pub controller: hid::Controller,
+    pub samples: u64,
+    pub font: Option<font::Fonts>,
+    pub display: display::Display,
+    pub nv: nv::Nv,
+    pub audio: audio::Audio,
+    pub net: net::Net,
+    /// The folder on the host for what the program saves.
+    pub saves: Option<PathBuf>,
+    /// The program was already told which user started it.
+    pub user_told: bool,
+    /// What the program can read of what it came with.
+    pub data: Option<std::sync::Arc<renegadeloader::data::Data>>,
+}
+
+/// A service whose commands need no state of their own.
+struct Simple {
+    name: &'static str,
+    run: fn(&mut Process, &Request, &mut Reply) -> Result<(), u32>,
+}
+
+impl Service for Simple {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn call(&mut self, p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
+        (self.run)(p, request, reply)
+    }
+}
+
+pub fn service_manager() -> ServiceRef {
+    Rc::new(RefCell::new(Simple { name: "sm:", run: manager }))
+}
+
+fn manager(_: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
+    const NOT_REGISTERED: u32 = 21 | 7 << 9;
+    match request.command {
+        // Register and detach the client.
+        0 | 4 => Ok(()),
+        1 => {
+            let bytes = request.u64(0).to_le_bytes();
+            let end = bytes.iter().position(|&b| b == 0).unwrap_or(8);
+            let name = String::from_utf8_lossy(&bytes[..end]).into_owned();
+            if open(&name, reply) {
+                renegadelog::once!(Info, Service, "Starting using \"{name}\"");
+                Ok(())
+            } else {
+                renegadelog::warn!(Service, "There is no service {name:?} yet");
+                Err(NOT_REGISTERED)
+            }
+        }
+        // Homebrew asks this way whether a service is there at all.
+        65100 => {
+            let bytes = request.u64(0).to_le_bytes();
+            let name = String::from_utf8_lossy(&bytes);
+            reply.u8(open(name.trim_end_matches('\0'), &mut Reply::default()) as u8);
+            Ok(())
+        }
+        _ => Err(UNKNOWN_COMMAND),
+    }
+}
+
+fn open(name: &str, reply: &mut Reply) -> bool {
+    match name {
+        "set" => reply.service(Simple { name: "set", run: settings::settings }),
+        "set:sys" => reply.service(Simple { name: "set:sys", run: settings::system }),
+        "apm" | "apm:am" => reply.service(Simple { name: "apm", run: settings::performance }),
+        "appletOE" => reply.service(Simple { name: "appletOE", run: applet::entry }),
+        "audout:u" => reply.service(Simple { name: "audout", run: audio::outputs }),
+        "audren:u" => reply.service(Simple { name: "audren", run: audio::renderers }),
+        "fsp-srv" => reply.service(Simple { name: "fsp-srv", run: fs::root }),
+        "aoc:u" => reply.service(Simple { name: "aoc", run: retail::add_ons }),
+        "ectx:aw" => reply.service(Simple { name: "ectx", run: retail::error_context }),
+        "pctl" | "pctl:a" | "pctl:s" | "pctl:r" => reply.service(Simple { name: "pctl", run: retail::parental_control }),
+        "mm:u" => reply.service(Simple { name: "mm", run: retail::speeds }),
+        "prepo:u" | "prepo:a" | "prepo:s" => reply.service(Simple { name: "prepo", run: retail::play_reports }),
+        "friend:u" | "friend:a" => reply.service(Simple { name: "friend", run: retail::friends }),
+        "csrng" => reply.service(Simple { name: "csrng", run: device::random }),
+        "lm" => reply.service(Simple { name: "lm", run: logger::root }),
+        "hid" => reply.service(hid::Hid),
+        "vi:m" | "vi:s" | "vi:u" => reply.service(Simple { name: "vi", run: display::root }),
+        "nvdrv" | "nvdrv:a" | "nvdrv:s" | "nvdrv:t" => reply.service(nv::Driver),
+        "pl:u" | "pl:s" => reply.service(Simple { name: "pl", run: font::root }),
+        "acc:u0" | "acc:u1" | "acc:su" => reply.service(Simple { name: "acc", run: account::root }),
+        "hid:sys" => reply.service(Simple { name: "hid:sys", run: device::controller_extras }),
+        "ns:am2" | "ns:ec" | "ns:ro" | "ns:rt" | "ns:rid" | "ns:web" => {
+            reply.service(Simple { name: "ns", run: device::titles })
+        }
+        "pdm:qry" => reply.service(Simple { name: "pdm:qry", run: device::play_time }),
+        "ins:s" | "ins:r" => reply.service(Simple { name: "ins", run: device::notices }),
+        "lbl" => reply.service(Simple { name: "lbl", run: device::backlight }),
+        "clkrst" => reply.service(Simple { name: "clkrst", run: device::clocks }),
+        "ncm" => reply.service(Simple { name: "ncm", run: device::content }),
+        "spl:" => reply.service(Simple { name: "spl", run: device::security }),
+        "usb:hs" | "usb:hs:a" => reply.service(Simple { name: "usb:hs", run: device::usb_host }),
+        "psm" => reply.service(Simple { name: "psm", run: device::battery }),
+        "ts" => reply.service(Simple { name: "ts", run: device::temperature }),
+        "bsd:u" | "bsd:s" => reply.service(Simple { name: "bsd", run: net::sockets }),
+        "sfdnsres" => reply.service(Simple { name: "sfdnsres", run: net::resolver }),
+        "nifm:u" | "nifm:s" | "nifm:a" => reply.service(Simple { name: "nifm", run: net::network }),
+        "time:u" | "time:s" | "time:a" => reply.service(Simple { name: "time", run: time::root }),
+        _ => return false,
+    }
+    true
+}
