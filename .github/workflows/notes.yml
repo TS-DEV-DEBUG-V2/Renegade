@@ -1,0 +1,25 @@
+name: release notes
+
+# Brings published releases in line with docs/releases. All of them are prereleases for now.
+on:
+  push:
+    branches: [main]
+    paths: ["docs/releases/**", ".github/workflows/notes.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in docs/releases/v*.md; do
+            tag=$(basename "$file" .md)
+            if gh release view "$tag" > /dev/null 2>&1; then
+              gh release edit "$tag" --prerelease --notes-file "$file"
+            fi
+          done
