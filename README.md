@@ -70,6 +70,8 @@ runs, and all graphics go through WebGPU.**
 - [Legal](#legal)
 - [License](#license)
 - [Credits](#credits)
+- [Activity](#activity)
+- [Star History](#star-history)
 
 ## What is Renegade?
 
@@ -530,6 +532,20 @@ The libraries inside have their own licenses, listed in [THIRD-PARTY.md](THIRD-P
 - Everyone who writes homebrew. Without it there would be nothing to test with
 
 Written with the help of Claude. The full list is in [CREDITS.md](CREDITS.md).
+
+## Activity
+
+![Alt](https://repobeats.axiom.co/api/embed/3f3627336136489978d3e190bbb7ffac2f86bc36.svg "Repobeats analytics image")
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=ts-dev-debug-v2%2Frenegade&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=ts-dev-debug-v2/renegade&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=ts-dev-debug-v2/renegade&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=ts-dev-debug-v2/renegade&type=date&legend=top-left" />
+ </picture>
+</a>
 
 <div align="center">
 <br>
