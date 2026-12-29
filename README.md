@@ -172,7 +172,7 @@ says honestly what is missing.
 
 | Program | State | Notes |
 | --- | --- | --- |
-| **Balatro** | 🟡 Starts | Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. Not tested further yet |
+| **Balatro** | 🟡 Starts | Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. and ingame works |
 | **FlappyBirdNX** | 🟢 Playable | 60 FPS. B flaps, which is Z on the keyboard |
 | **Super Haxagon** | 🟢 Playable | 60 FPS |
 | **ftpd** | 🟢 Works | Transfers files, needs the network turned on |
