@@ -212,16 +212,16 @@ fn side(
     ] {
         let is_main = wish == Wish::Menu(false);
         let look = if is_main { theme::STRONG } else { theme::PLAIN };
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
         let response = ui.interact(rect, ui.id().with(name), egui::Sense::click());
         // The first pass only measures, and would lose it again.
         if is_main && *needs_focus && !ui.is_sizing_pass() {
             response.request_focus();
             *needs_focus = false;
         }
-        theme::paint_button(ui, &response, look);
+        let rect = theme::paint_button(ui, &response, look);
         let at = |x: f32| egui::pos2(x, rect.center().y);
-        ui.painter().text(at(rect.left() + 16.0), Align2::LEFT_CENTER, name, theme::text(16.5), look.text);
+        ui.painter().text(at(rect.left() + 16.0), Align2::LEFT_CENTER, name, theme::text(18.0), look.text);
         let faint = look.text.gamma_multiply(0.55);
         ui.painter().text(at(rect.right() - 16.0), Align2::RIGHT_CENTER, key, theme::text(15.0), faint);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
@@ -239,6 +239,9 @@ pub fn while_playing(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     });
     changed |= theme::setting(ui, "Show the speed", "F3 does the same while you play.", |ui| {
         theme::switch(ui, &mut settings.shows_speed, "Show the speed").changed()
+    });
+    changed |= theme::setting(ui, "Vibration", "How strongly gamepads shake. You can feel it when you change this.", |ui| {
+        ui.add(egui::Slider::new(&mut settings.rumble, 0..=100).suffix(" %")).changed()
     });
     changed |= theme::setting(ui, "Mouse as a finger", "Clicks touch the console's screen. A real touchscreen always does.", |ui| {
         theme::switch(ui, &mut settings.mouse_touches, "Mouse as a finger").changed()

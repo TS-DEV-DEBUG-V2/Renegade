@@ -40,6 +40,7 @@ use egui::{
 use crate::data;
 use crate::library::{Cover, Program};
 use crate::settings::{Detail, Network, Played, Saved, Settings};
+use crate::ui::accounts::{self, Pictures};
 use crate::ui::controls::{Controls, Held};
 use crate::ui::logo::Logo;
 use crate::ui::menu::while_playing;
@@ -64,6 +65,8 @@ pub enum Action {
     /// Folders were changed, so programs have to be looked for again.
     Scan,
     ChooseFolder,
+    /// For the account with this number.
+    ChoosePicture(String),
     ShowData,
     Fullscreen,
     /// Light in another color.
@@ -82,6 +85,7 @@ pub struct Shell {
     pub page: Page,
     since_page: Instant,
     pub controls: Controls,
+    pub pictures: Pictures,
     entries: Vec<Entry>,
     is_scanning: bool,
     /// Path of the program that is chosen.
@@ -92,6 +96,8 @@ pub struct Shell {
     has_struck: bool,
     /// When a program was started, while its first picture is not there yet.
     loading: Option<(String, Instant)>,
+    /// How many shaders of how many are ready for it.
+    pub shaders: (usize, usize),
     /// How many tiles are in a row, for going up and down.
     columns: usize,
     /// The chosen tile has to be brought into view.
@@ -109,6 +115,7 @@ impl Shell {
             page: Page::Library,
             since_page: Instant::now(),
             controls: Controls::default(),
+            pictures: Pictures::default(),
             entries: Vec::new(),
             is_scanning: true,
             chosen: None,
@@ -116,6 +123,7 @@ impl Shell {
             boot: animated.then_some(0.0),
             has_struck: false,
             loading: None,
+            shaders: (0, 0),
             columns: 1,
             follow: false,
         }
@@ -183,7 +191,7 @@ impl Shell {
     }
 
     pub fn show(&mut self, context: &Context, logo: &Logo, saved: &mut Saved, held: &Held) -> Vec<Action> {
-        const TOP: f32 = 76.0;
+        const TOP: f32 = 92.0;
         let mut actions = Vec::new();
         let screen = context.screen_rect();
         if let Some(time) = &mut self.boot {
@@ -201,7 +209,7 @@ impl Shell {
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(context, |ui| {
             if let Some((name, since)) = &self.loading {
-                return show_loading(ui, logo, name, since.elapsed().as_secs_f32());
+                return show_loading(ui, logo, name, since.elapsed().as_secs_f32(), self.shaders);
             }
             let shown = self.boot.map_or(1.0, |t| ease_out((t - HOLD) / (BOOT - HOLD)));
             if shown > 0.0 {
@@ -211,7 +219,7 @@ impl Shell {
                     let side = (screen.width() * 0.045).clamp(20.0, 72.0);
                     let inside = screen.shrink2(vec2(side, 0.0));
                     let top = Rect::from_min_size(inside.min, vec2(inside.width(), TOP));
-                    ui.scope_builder(UiBuilder::new().max_rect(top), |ui| self.top(ui, logo, held, &mut actions));
+                    ui.scope_builder(UiBuilder::new().max_rect(top), |ui| self.top(ui, logo, saved, held, &mut actions));
                     let page = Rect::from_min_max(pos2(inside.left(), top.bottom()), pos2(inside.right(), inside.bottom() - 16.0));
                     let fade = ease_out(self.since_page.elapsed().as_secs_f32() / 0.28);
                     if fade < 1.0 {
@@ -226,7 +234,7 @@ impl Shell {
                                 actions.push(Action::Save);
                             }
                         }
-                        Page::Settings => show_settings(ui, logo, &mut saved.settings, &mut actions),
+                        Page::Settings => show_settings(ui, logo, &mut self.pictures, &mut saved.settings, &mut actions),
                     });
                 });
             }
@@ -309,7 +317,7 @@ impl Shell {
         (0..self.entries.len()).filter(|&i| wanted.is_empty() || fits(&self.entries[i])).collect()
     }
 
-    fn top(&mut self, ui: &mut Ui, logo: &Logo, held: &Held, actions: &mut Vec<Action>) {
+    fn top(&mut self, ui: &mut Ui, logo: &Logo, saved: &Saved, held: &Held, actions: &mut Vec<Action>) {
         let area = ui.max_rect();
         let mark = Rect::from_center_size(pos2(area.left() + 18.0, area.center().y), vec2(36.0, 36.0));
         logo.paint(ui, mark, Color32::WHITE);
@@ -320,36 +328,33 @@ impl Shell {
         } else {
             x += 10.0;
         }
-        let mut line = Rect::ZERO;
         for (page, name) in PAGES {
-            let is_here = self.page == page;
-            let galley = ui.painter().layout_no_wrap(name.into(), theme::text(16.5), TEXT);
-            let rect = Rect::from_min_size(pos2(x, area.top()), vec2(galley.size().x + 28.0, area.height()));
+            let galley = ui.painter().layout_no_wrap(name.into(), theme::text(18.0), TEXT);
+            let size = vec2(galley.size().x + 44.0, 52.0);
+            let rect = Rect::from_min_size(pos2(x, area.center().y - size.y / 2.0), size);
             let tab = ui.interact(rect, ui.id().with(("tab", name)), Sense::CLICK);
             if tab.clicked() {
                 self.go_to(page);
             }
-            let over = ease_out(ui.ctx().animate_bool_with_time(tab.id, is_here || tab.hovered(), 0.2));
-            let color = theme::mix(DIM, TEXT, over);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, theme::text(16.5), color);
-            let under = |width: f32| Rect::from_center_size(pos2(rect.center().x, area.center().y + 19.0), vec2(width, 3.0));
-            if is_here {
-                line = under(galley.size().x);
-            } else {
-                ui.painter().rect_filled(under(galley.size().x * over * 0.6), 1.5, TEXT.gamma_multiply(over * 0.35));
-            }
-            x = rect.right();
+            // The color goes over to the page that was chosen.
+            let here = ease_out(ui.ctx().animate_bool_with_time(tab.id.with("here"), self.page == page, 0.3));
+            let look = theme::Look {
+                fill: theme::mix(theme::PLAIN.fill, theme::STRONG.fill, here),
+                over: theme::mix(theme::PLAIN.over, theme::STRONG.over, here),
+                ..theme::PLAIN
+            };
+            let face = theme::paint_button(ui, &tab, look);
+            ui.painter().galley(face.center() - galley.size() / 2.0, galley, TEXT);
+            tab.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.page == page, name));
+            x = rect.right() + 12.0;
         }
-        // The line slides over to the page that was chosen.
-        let slide = |name: &str, to: f32| ui.ctx().animate_value_with_time(ui.id().with(("line", name)), to, 0.16);
-        let (left, right) = (slide("left", line.left()), slide("right", line.right()));
-        ui.painter().rect_filled(Rect::from_x_y_ranges(left..=right, line.y_range()), 1.5, RED);
-        // On the right: the gamepad, and full screen.
-        let full = Rect::from_center_size(pos2(area.right() - 17.0, area.center().y), vec2(34.0, 34.0));
+        // On the right: the gamepad, who plays, and full screen.
+        let full = Rect::from_center_size(pos2(area.right() - 26.0, area.center().y), vec2(52.0, 52.0));
         let button = ui.interact(full, ui.id().with("full"), Sense::CLICK).on_hover_text("Full screen (F11)");
         let over = ease_out(ui.ctx().animate_bool_with_time(button.id, button.hovered(), 0.2));
         let color = theme::mix(DIM, TEXT, over);
-        let (c, r, l) = (full.center(), 8.0 + over * 2.5, 5.0);
+        let face = theme::paint_button(ui, &button, theme::PLAIN);
+        let (c, r, l) = (face.center(), 8.0 + over * 2.5, 5.0);
         for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
             let corner = c + vec2(sx * r, sy * r);
             let line = vec![corner - vec2(0.0, sy * l), corner, corner - vec2(sx * l, 0.0)];
@@ -358,8 +363,18 @@ impl Shell {
         if button.clicked() {
             actions.push(Action::Fullscreen);
         }
+        let user = full.translate(vec2(-64.0, 0.0));
+        let accounts = &saved.settings.accounts;
+        if let Some(account) = accounts.all().get(accounts.index()) {
+            let button = ui.interact(user, ui.id().with("user"), Sense::CLICK).on_hover_text(account.shown_name());
+            let face = theme::paint_button(ui, &button, theme::PLAIN);
+            self.pictures.paint(ui, account, Rect::from_center_size(face.center(), vec2(36.0, 36.0)));
+            if button.clicked() {
+                self.go_to(Page::Settings);
+            }
+        }
         if let Some(name) = held.pad.name.as_ref().filter(|_| area.width() > 900.0) {
-            let at = pos2(full.left() - 16.0, area.center().y);
+            let at = pos2(user.left() - 16.0, area.center().y);
             let text = ui.painter().text(at, Align2::RIGHT_CENTER, name, theme::text(14.0), DIM);
             ui.painter().circle_filled(pos2(text.left() - 12.0, area.center().y), 3.5, Color32::from_rgb(110, 230, 140));
         }
@@ -387,7 +402,7 @@ impl Shell {
         ui.painter().text(center - vec2(0.0, 74.0), Align2::CENTER_CENTER, head, theme::title(38.0), TEXT);
         ui.painter().text(center - vec2(0.0, 30.0), Align2::CENTER_CENTER, note, theme::text(16.5), DIM);
         if !self.is_scanning {
-            let button = Rect::from_center_size(center + vec2(0.0, 34.0), vec2(230.0, 54.0));
+            let button = Rect::from_center_size(center + vec2(0.0, 44.0), vec2(290.0, 72.0));
             if theme::main_button(ui, button, "Choose a folder", true).clicked() {
                 actions.push(Action::ChooseFolder);
             }
@@ -396,6 +411,7 @@ impl Shell {
 
     /// Large, the chosen program.
     fn hero(&mut self, ui: &mut Ui, saved: &Saved, actions: &mut Vec<Action>) {
+        const PLAY: egui::Vec2 = vec2(250.0, 76.0);
         let area = ui.max_rect();
         let Some(entry) = self.current() else { return };
         let program = &entry.program;
@@ -413,7 +429,7 @@ impl Shell {
         let mut job = egui::text::LayoutJob::simple(program.name.clone(), theme::title(size), TEXT, room);
         job.wrap.max_rows = 2;
         let name = ui.painter().layout_job(job);
-        let button_top = picture.bottom() - 58.0;
+        let button_top = picture.bottom() - PLAY.y;
         let details = details(program, saved.played.get(&program.path));
         let note = program.problem.clone().unwrap_or(details);
         let color = if program.problem.is_some() { Color32::from_rgb(255, 150, 130) } else { DIM };
@@ -424,7 +440,7 @@ impl Shell {
         ui.painter().galley(name_at, name, TEXT);
         ui.painter().galley(note_at, note, DIM);
         let can_run = program.problem.is_none();
-        let button = Rect::from_min_size(pos2(area.left(), button_top), vec2(190.0, 58.0));
+        let button = Rect::from_min_size(pos2(area.left(), button_top), PLAY);
         if theme::main_button(ui, button, "Play", can_run).clicked() {
             actions.push(Action::Wave(button.center(), 0.9));
             self.play(actions);
@@ -441,7 +457,7 @@ impl Shell {
             ui.label(RichText::new(list.len().to_string()).color(DIM).size(15.0));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let field = egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(190.0);
-                ui.add(field.margin(vec2(12.0, 7.0)));
+                ui.add(field.margin(vec2(14.0, 13.0)));
                 if theme::button(ui, "Add a folder", theme::PLAIN).clicked() {
                     actions.push(Action::ChooseFolder);
                 }
@@ -632,7 +648,7 @@ fn show_boot(ui: &Ui, logo: &Logo, time: f32) {
     }
 }
 
-fn show_loading(ui: &Ui, logo: &Logo, name: &str, time: f32) {
+fn show_loading(ui: &Ui, logo: &Logo, name: &str, time: f32, shaders: (usize, usize)) {
     let screen = ui.max_rect();
     let shown = ease_out(time / 0.35);
     let side = 96.0;
@@ -643,17 +659,20 @@ fn show_loading(ui: &Ui, logo: &Logo, name: &str, time: f32) {
     logo.paint_apart(ui, rect, [(pos2(-gap, 0.0), 0.0), (pos2(gap, 0.0), 0.0)], color);
     let at = screen.center() + vec2(0.0, 36.0);
     ui.painter().text(at, Align2::CENTER_CENTER, name, theme::title(30.0), TEXT.gamma_multiply(shown));
+    ui.ctx().request_repaint();
+    if shaders.0 < shaders.1 {
+        return super::progress::show(ui, at + vec2(0.0, 40.0), shaders, shown);
+    }
     let track = Rect::from_center_size(at + vec2(0.0, 40.0), vec2(220.0, 3.0));
     ui.painter().rect_filled(track, 1.5, LINE.gamma_multiply(shown));
     let x = ((time * 1.1).fract() * 1.4 - 0.2) * track.width();
     let part = Rect::from_min_size(track.min + vec2(x - 35.0, 0.0), vec2(70.0, 3.0)).intersect(track);
     ui.painter().rect_filled(part, 1.5, RED.gamma_multiply(shown));
-    ui.ctx().request_repaint();
 }
 
 fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) -> bool {
     let mut changed = false;
-    ui.spacing_mut().item_spacing.x = 4.0;
+    ui.spacing_mut().item_spacing.x = 8.0;
     // The layout goes from right to left.
     for (value, name) in all.iter().rev() {
         let is_chosen = now == value;
@@ -665,16 +684,23 @@ fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) -> b
     changed
 }
 
-fn show_settings(ui: &mut Ui, logo: &Logo, settings: &mut Settings, actions: &mut Vec<Action>) {
+fn show_settings(
+    ui: &mut Ui,
+    logo: &Logo,
+    pictures: &mut Pictures,
+    settings: &mut Settings,
+    actions: &mut Vec<Action>,
+) {
     const WIDEST: f32 = 860.0;
     let mut changed = false;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(WIDEST));
+        changed |= accounts::show(ui, pictures, &mut settings.accounts, actions);
         theme::heading(ui, "Game folders");
         let mut gone = None;
         for (i, folder) in settings.folders.iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.set_min_height(38.0);
+                ui.set_min_height(54.0);
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if theme::button(ui, "Remove", theme::PLAIN).on_hover_text("The files stay where they are").clicked() {
                         gone = Some(i);

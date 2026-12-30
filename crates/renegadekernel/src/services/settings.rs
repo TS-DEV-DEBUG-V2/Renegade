@@ -57,6 +57,19 @@ pub fn settings(p: &mut Process, request: &Request, reply: &mut Reply) -> Result
         2 => reply.bytes(&language((request.u32(0) as usize).min(LANGUAGES.len() - 1))),
         3 | 6 => reply.u32(LANGUAGES.len() as u32),
         4 => reply.u32(REGION_USA),
+        // The letters on a real keyboard, which has none here.
+        7 | 9 => {
+            let (at, size) = request.output(0);
+            p.mem.write_bytes(at, &vec![0; size.min(0x1000) as usize]).map_err(|_| result::INVALID_ADDRESS)?;
+        }
+        // Whether the console is one in a shop.
+        8 => reply.u8(0),
+        11 => {
+            let (at, size) = request.output(0);
+            let mut name = b"Renegade".to_vec();
+            name.resize(size.min(0x80) as usize, 0);
+            p.mem.write_bytes(at, &name).map_err(|_| result::INVALID_ADDRESS)?;
+        }
         _ => return Err(UNKNOWN_COMMAND),
     }
     Ok(())

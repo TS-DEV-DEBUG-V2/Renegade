@@ -76,7 +76,7 @@ runs, and all graphics go through WebGPU.**
 ## What is Renegade?
 
 Renegade is a new Nintendo Switch emulator. It is not a fork of another emulator and not a static recompiler. The CPU, the
-kernel, the system services, the GPU and the shader translator are all written for this project, in about 27,000 lines of
+kernel, the system services, the GPU and the shader translator are all written for this project, in about 42,000 lines of
 Rust.
 
 Four decisions shape it:
@@ -86,7 +86,7 @@ Four decisions shape it:
 | **Everything is HLE** | The console's system software is recreated in Rust. No firmware is needed, loaded or even supported, and calls to the system cost next to nothing. |
 | **A JIT for x86-64** | Guest code becomes host code while it runs. A portable interpreter defines what is right, and the JIT is tested against it. |
 | **WebGPU only** | One modern graphics API for every host. It also leaves the door open for a web version once the project is stable. |
-| **One program** | Launcher, emulator, menus and settings are a single file of about 11 MB, and games run in the same window. |
+| **One program** | Launcher, emulator, menus and settings are a single file, and games run in the same window. |
 
 The road leads to **Super Mario Bros. Wonder**, and the dream is **Pokémon Violet**. Neither runs yet. [ROADMAP.md](ROADMAP.md)
 says honestly what is missing.
@@ -103,6 +103,8 @@ says honestly what is missing.
 
 ### The launcher
 
+<sub>These pictures are of version 0.2.0. Since then its buttons have become larger and deeper.</sub>
+
 <img src="docs/media/launcher.gif" alt="The launcher starts, and goes through the library" width="85%">
 
 | Library | Controls |
@@ -110,6 +112,12 @@ says honestly what is missing.
 | <img src="docs/media/library.png" alt="The library"> | <img src="docs/media/controls.png" alt="The controls page"> |
 | **Settings** | **Menu over a running game** |
 | <img src="docs/media/settings.png" alt="The settings page"> | <img src="docs/media/menu.png" alt="The menu over a running game"> |
+
+### SuperTuxKart
+
+<img src="docs/media/supertuxkart.png" alt="A race in SuperTuxKart" width="85%">
+
+<sub>The first 3D game that runs in Renegade.</sub>
 
 ### Homebrew
 
@@ -130,14 +138,17 @@ says honestly what is missing.
 - JIT from ARM64 to x86-64, with native fast paths for whole numbers, floating point and vectors
 - Portable interpreter as the reference, for anything that the JIT does not know and for tests
 - Guest memory appears at its guest addresses in the host's address space, so most accesses are a single host instruction
+- Hot code in longer traces, and loops that keep guest registers in host registers
 - AES, SHA and CRC instructions
 - Write watches: unchanged textures and buffers are not read again
 
 ### System
 
 - Threads, locks, condition variables, events, address arbitration, shared memory and memory queries
-- More than 60 service names, from `appletOE` and `fsp-srv` to `nvdrv`, `vi`, `hid`, `audren` and `bsd`
+- More than 100 service names, from `appletOE` and `fsp-srv` to `nvdrv`, `vi`, `hid`, `audren` and `bsd`
 - An SD card that is a folder on your computer, which guest paths cannot leave
+- Accounts with a name, a picture and saves of their own
+- A keyboard on the screen when a game asks for text
 - Saves in a folder for each game
 - Programs can start other programs, as hbmenu does
 - Sockets and name lookups, switched **off** unless you turn them on
@@ -148,17 +159,22 @@ says honestly what is missing.
 - Shader translation from Maxwell to WGSL, with branches, predicates, condition codes and derivatives
 - Blending, depth, stencil, several color targets, instancing and mipmaps
 - Common texture formats, including BC1 to BC3 and ASTC
+- Compute programs, storage buffers, images, geometry programs and layered targets
+- Shaders and compiled game code kept on disk, so that a game starts faster the next time
 - Drawing on a thread of its own, and pictures that reach the window without leaving the GPU
 
 ### Sound
 
 - `audout`, and `audren` with voices, filters and mixes
+- Opus, with a decoder written in Rust
 - Recording to a WAV file
 
 ### Input
 
 - Gamepads, plugged in at any time, with a dead zone that you can set
 - Keyboard, with every key freely chosen
+- Rumble, as strong as you like
+- Motion: with the mouse, with keys, or with the sensors of a DualShock 4 or DualSense on a cable
 - Touchscreens with up to ten fingers, and the mouse as a finger
 
 ### Launcher
@@ -175,8 +191,9 @@ says honestly what is missing.
 | **Balatro** | 🟡 Starts | Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. Not tested further yet |
 | **FlappyBirdNX** | 🟢 Playable | 60 FPS. B flaps, which is Z on the keyboard |
 | **Super Haxagon** | 🟢 Playable | 60 FPS |
+| **SuperTuxKart** | 🟡 Runs | Menus and races in 3D, at 30 FPS, which is its own limit |
 | **ftpd** | 🟢 Works | Transfers files, needs the network turned on |
-| **hbmenu** | 🟡 Works | Starts other programs. Slow at about 18 FPS, as it draws with the CPU |
+| **hbmenu** | 🟡 Works | Starts other programs. Slow at about 27 FPS, as it draws with the CPU |
 | **NX-Shell, Checkpoint, Moonlight, pNES** | 🟡 Menus | They start and show their menus |
 | **DevilutionX, ftpd-classic, ftpsrv** | 🟡 Starts | They show their first screen |
 | **Super Mario Bros. Wonder** | ⚪ Not yet | The goal |
@@ -255,6 +272,8 @@ only tried out.
 | Left stick | I J K L | Left stick |
 | Right stick | T F G H | Right stick |
 | Press the sticks | U / R | Press the sticks |
+| Tilt | V, or hold the right mouse button and move | Sensors, if it has them |
+| Shake | Space | Sensors, if it has them |
 
 | Renegade | Keyboard | Gamepad | Touch |
 | --- | --- | --- | --- |
@@ -273,7 +292,7 @@ where an Xbox gamepad has its B.
 - **Library:** your programs, the ones played last first. Type in the search field to find one. Double-click starts it.
 - **Controls:** a controller that lights up with whatever you press, the dead zone, and a list of all keys and buttons.
   Click one to change it. Hold B on a gamepad, or press Esc, to leave.
-- **Settings:** game folders, volume, speed display, mouse as a finger, full screen, network, animations, and how much the
+- **Settings:** accounts, game folders, volume, vibration, speed display, mouse as a finger, full screen, network, animations, and how much the
   terminal tells.
 
 A game without a cover gets one made from its name. To give it a real one, put `cover.jpg` into its folder, or a `.jpg` with
@@ -315,13 +334,14 @@ Options only count for that run, and do not change your settings.
 | Everything | `%APPDATA%\Renegade` |
 | Saves | `saves\<program id>` |
 | Settings and time played | `settings.json` |
+| Shaders and compiled code of each game, which can be deleted | `cache` |
 | Pictures | `screenshots` |
 | Log of the last run | `last-run.txt` |
 
 It is separate from the program, so deleting or replacing Renegade never deletes a save. Set the environment variable
 `RENEGADE_DATA` to keep it somewhere else, such as on a USB stick.
 
-Renegade sends nothing about you anywhere. It has no telemetry, no accounts and no update check. The network is only used by
+Renegade sends nothing about you anywhere. It has no telemetry, no online accounts and no update check. The network is only used by
 programs that you run, and only after you turn it on.
 
 ## How it works
@@ -349,20 +369,20 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), with version 0.2.0:
+Measured on the development computer (GeForce GTX 1660), with version 0.3.0:
 
 | | Speed |
 | --- | --- |
 | FlappyBirdNX | 60 FPS |
+| SuperTuxKart, in a race | about 30 FPS, its own limit |
 | Balatro, main menu | about 60 FPS |
 | Balatro, busiest part of the intro, 140 draws a frame | about 30 FPS |
 | Balatro, loading | about 15 seconds |
-| hbmenu | about 18 FPS |
+| hbmenu | about 27 FPS |
 | Launcher or paused game | 0 % CPU |
 
 The limit today is the guest's CPU. All cores of the console still run on **one** thread of the host, so Renegade uses
-between one and one and a half cores, however many you have. Faster compiled code comes next, and then a host thread for each
-guest core.
+between one and one and a half cores, however many you have. A host thread for each guest core comes later.
 
 ## Building from source
 
@@ -397,7 +417,7 @@ the icon, and the release script.
 cargo test --workspace --profile quick
 ```
 
-80 tests cover the CPU, kernel, loaders, GPU engines, shaders and menus. The JIT runs the same guest programs as the
+148 tests cover the CPU, kernel, loaders, GPU engines, shaders and menus. The JIT runs the same guest programs as the
 interpreter, and both have to end in the same state. Drawing tests use the real GPU and look at the pixels. No test needs a
 game.
 
@@ -409,11 +429,14 @@ game.
 - [x] Sound, network, gamepads and touch
 - [x] Launcher, menu and settings in one program
 - [x] First commercial game reaches its menu
+- [x] Shaders and pipelines built in the background, and kept on disk
+- [x] 3D, cube and array textures, compute and geometry shaders
+- [x] First 3D game
+- [x] Accounts, rumble and motion
 - [ ] Balatro from start to end
-- [ ] Faster compiled code: longer traces, vector registers kept in host registers
+- [ ] Vector registers kept in host registers
 - [ ] A host thread for each guest core
-- [ ] Shaders and pipelines built in the background
-- [ ] 3D, cube and array textures, compute shaders
+- [ ] Tessellation
 - [ ] Linux
 - [ ] Super Mario Bros. Wonder
 - [ ] ARM64 hosts, running guest code natively (NCE)
@@ -425,10 +448,11 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 
 - Most commercial games do not start, as parts of the GPU and some services are missing.
 - The first seconds of a game can stutter while pipelines are built.
-- Balatro asks for a kind of texture that is not supported yet, and one draw of its loading is skipped.
 - hbmenu, and others that draw with the CPU, are slow.
 - Clocks of the guest are in UTC.
-- Touch and gamepads are new, and have been tried on little hardware.
+- Touch and gamepads have been tried on little hardware. Rumble and motion are new, and have not been felt on a real
+  gamepad yet.
+- Keeping the compiled code of a large game takes 100 to 140 MB.
 
 ## Troubleshooting
 

@@ -51,6 +51,11 @@ pub type ServiceRef = Rc<RefCell<dyn Service>>;
 pub trait Service {
     fn name(&self) -> &'static str;
     fn call(&mut self, p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32>;
+
+    /// The bytes inside, for the objects that programs hand to applets.
+    fn parcel(&self) -> Option<Rc<RefCell<Vec<u8>>>> {
+        None
+    }
 }
 
 pub struct Session {
@@ -62,7 +67,7 @@ pub struct Session {
 /// Guest address and size.
 pub type Buffer = (u64, u64);
 
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub struct Request {
     pub command: u32,
     pub data: Vec<u8>,
@@ -73,6 +78,8 @@ pub struct Request {
     pub all_inputs: Vec<Buffer>,
     pub all_outputs: Vec<Buffer>,
     pub handles: Vec<u32>,
+    /// Objects that are arguments.
+    pub objects: Vec<ServiceRef>,
 }
 
 impl Request {
@@ -116,7 +123,7 @@ pub struct Reply {
     data: Vec<u8>,
     copied: Vec<Object>,
     moved: Vec<Object>,
-    services: Vec<ServiceRef>,
+    pub services: Vec<ServiceRef>,
 }
 
 impl Reply {
@@ -243,10 +250,9 @@ impl Process {
         Object::Event(self.events.len() - 1)
     }
 
-    /// Handles the message in the running thread's thread-local memory.
-    pub(crate) fn request(&mut self, session: usize) -> u32 {
-        let tls = self.threads[self.current].cpu.tpidrro;
-        let Ok(message) = self.mem.read::<MESSAGE_SIZE>(tls) else { return result::INVALID_ADDRESS };
+    /// Handles the message at an address, which usually is the running thread's thread-local memory.
+    pub(crate) fn request(&mut self, session: usize, at: u64) -> u32 {
+        let Ok(message) = self.mem.read::<MESSAGE_SIZE>(at) else { return result::INVALID_ADDRESS };
         let message = parse(message);
         let reply = match message.kind {
             // Close. The client closes its handle as well.
@@ -259,7 +265,7 @@ impl Process {
         if std::mem::take(&mut self.retry) {
             return result::RETRY;
         }
-        self.mem.write(tls, reply).map_or(result::INVALID_ADDRESS, |()| result::OK)
+        self.mem.write(at, reply).map_or(result::INVALID_ADDRESS, |()| result::OK)
     }
 
     fn call_service(&mut self, service: &ServiceRef, request: &Request) -> (u32, Reply) {
@@ -314,6 +320,22 @@ impl Process {
             }
             service = object.and_then(|o| o.clone());
             end = end.min(16 + (kind >> 16) as usize);
+            // Their numbers follow the data.
+            for i in 0..(kind >> 8 & 0xff) as usize {
+                let id = word(raw, 16 + (kind >> 16) as usize + i * 4) as usize;
+                let object = id.checked_sub(1).and_then(|i| objects.get(i)).and_then(|o| o.clone());
+                message.request.objects.extend(object);
+            }
+        }
+        if !is_domain {
+            // Here they are sessions of their own.
+            let handles = std::mem::take(&mut message.request.handles);
+            for &handle in &handles {
+                if let Some(&Object::Session(i)) = self.handles.get(&handle) {
+                    message.request.objects.extend(self.sessions[i].as_ref().map(|s| s.root.clone()));
+                }
+            }
+            message.request.handles = handles;
         }
         let framework = raw.get(header..end).unwrap_or(&[]);
         let (code, reply) = match service {

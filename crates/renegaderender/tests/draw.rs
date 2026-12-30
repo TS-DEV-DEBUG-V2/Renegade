@@ -33,6 +33,15 @@ use renegaderender::{AheadRenderer, GpuRenderer};
 use renegademaxwell::render::Renderer;
 use renegademaxwell::{Channel, Entry, Host};
 
+#[path = "parts/jobs.rs"]
+mod jobs;
+#[path = "parts/rare.rs"]
+mod rare;
+#[path = "parts/shapes.rs"]
+mod shapes;
+#[path = "parts/stages.rs"]
+mod stages;
+
 const TARGET: u64 = 0x1_0000;
 const CODE: u64 = 0x2_0000;
 const VERTICES: u64 = 0x3_0000;
@@ -208,7 +217,12 @@ fn compute(m: &mut Machine, instruction: u64, operands: [u32; 3]) -> u32 {
 }
 
 /// The same for several instructions.
-fn run_fragment(m: &mut Machine, instructions: &[u64], [x, y, z]: [u32; 3]) -> u32 {
+fn run_fragment(m: &mut Machine, instructions: &[u64], operands: [u32; 3]) -> u32 {
+    run_after(m, &[], instructions, operands)
+}
+
+/// The same after other commands.
+fn run_after(m: &mut Machine, before: &[(u32, Vec<u32>)], instructions: &[u64], [x, y, z]: [u32; 3]) -> u32 {
     const EXIT: u64 = 0xe300_0000_0007_000f;
     let vertex = shader(&[], &[attribute(false, 0, 0x80), attribute(true, 0, 0x70), EXIT]);
     let load = |r: u64| 0x4c98_0780_0007_0000 | (r - 4) << 20 | r;
@@ -229,6 +243,12 @@ fn run_fragment(m: &mut Machine, instructions: &[u64], [x, y, z]: [u32; 3]) -> u
         commands.extend_from_slice(values);
     };
     let f = f32::to_bits;
+    before.iter().for_each(|(method, values)| set(*method, values));
+    set(0x55d, &[0, TEXTURES as u32]);
+    set(0x557, &[0, SAMPLERS as u32]);
+    set(0x8e0, &[0x100, 0, CONSTANTS as u32 + 0x100, 0]);
+    set(0x924, &[15 << 4 | 1]);
+    set(0x982, &[15]);
     set(0x200, &[0, TARGET as u32, 4, 4, 0xd5, 0, 1]);
     set(0x487, &[1]);
     set(0x280, &[f(2.0), f(-2.0), f(0.5), f(2.0), f(2.0), f(0.5)]);
@@ -299,11 +319,35 @@ fn whole_numbers() {
         ("float to integer down", convert(0x5cb0, 0x1a) | 1 << 39, [0, f(-2.1), 0], -3i32 as u32),
         ("large float to integer", convert(0x5cb0, 0x1a) | 3 << 39, [0, f(1e20), 0], 0x7fff_ffff),
         ("negative float to unsigned", convert(0x5cb0, 0x0a) | 3 << 39, [0, f(-5.0), 0], 0),
+        ("float to 16 bits", convert(0x5cb0, 0x09) | 3 << 39, [0, f(1234.6), 0], 1234),
+        ("large float to 16 bits", convert(0x5cb0, 0x09) | 3 << 39, [0, f(70000.0), 0], 0xffff),
+        ("float to a byte with sign", convert(0x5cb0, 0x18) | 3 << 39, [0, f(-300.0), 0], -128i32 as u32),
+        ("float product and sum 32 bits", 0x0c00 << 48 | (f(2.5) as u64) << 20 | 7 << 16 | 4 << 8 | 8, [f(1.5), 0, 0], f(3.75)),
         ("integer to float", convert(0x5cb8, 0x2a), [0, -3i32 as u32, 0], f(-3.0)),
         ("unsigned to float", convert(0x5cb8, 0x0a), [0, 0x1234, 0], f(4660.0)),
         ("add float 32 bits", immediate(0x0800, f(2.25) as u64), [f(0.5), 0, 0], f(2.75)),
         ("float product 32 bits", immediate(0x1e00, f(2.5) as u64), [f(1.3), 0, 0], f(3.25)),
         ("scaled float product", register(0x5c68) | 6 << 41, [f(1.3), f(2.5), 0], f(1.3 * 2.5 * 2.0)),
+        ("sum of three", register(0x5cc0) | THIRD, [5, 7, 9], 21),
+        ("sum of three with halves", register(0x5cc0) | THIRD | 1 << 35 | 2 << 33, [0x1_0005, 0x7_0001, 9], 21),
+        ("shifted sum", register(0x5bd0) | 4 << 39, [3, 5, 0], 53),
+        ("shifted sum of the high part", register(0x5bd8) | THIRD | 4 << 28, [0xf000_0000, 5, 1], 0x1f + 5),
+        ("highest bit", convert(0x5c30, 0), [0, 0x1234, 0], 12),
+        ("no highest bit", convert(0x5c30, 0), [0, 0, 0], 0xffff_ffff),
+        ("shift to the top", convert(0x5c30, 0) | 1 << 41, [0, 0x1234, 0], 19),
+        ("count of bits", convert(0x5c08, 0), [0, 0xf0f1, 0], 9),
+        ("bits put in", register(0x5bf0) | THIRD, [0xab, 0x0808, 0x12_3456], 0x12_ab56),
+        ("long shift right", register(0x5cf8) | THIRD, [0x8000_0000, 4, 0x3], 0x3800_0000),
+        ("long shift left", register(0x5bf8) | THIRD, [0x8000_0000, 4, 0x3], 0x38),
+        ("choice by bits", register(0x5be0) | THIRD | 0xca << 28, [0xff00, 0x1234, 0x5678], 0x1278),
+        ("whole product", register(0x5c38), [1234, 567, 0], 1234 * 567),
+        ("high half of a product", register(0x5c38) | 1 << 39, [0x8000_0001, 0x10, 0], 8),
+        ("high half with signs", register(0x5c38) | 7 << 39, [-2i32 as u32, 3, 0], -1i32 as u32),
+        ("product and sum", register(0x5a00) | THIRD, [12, 34, 5], 413),
+        ("byte with sign", convert(0x5ce0, 0x32 & !0x3c) | 1 << 13 | 1 << 41, [0, 0x8000, 0], 0xffff_ff80),
+        ("kept in range", convert(0x5ce0, 0) | 2 << 10 | 1 << 50, [0, 0x1234, 0], 0xff),
+        ("half to float", convert(0x5ca8, 0x06), [0, 0x4100, 0], f(2.5)),
+        ("float to half", convert(0x5ca8, 0x09), [0, f(2.5), 0], 0x4100),
         ("computed constant", 0xef94_0000_0007_0408, [8, 0, 0xab_cdef], 0xab_cdef),
     ];
     for &(name, instruction, operands, wanted) in cases {
@@ -384,9 +428,10 @@ fn targets_stencil_instances_and_levels() {
     m.write(TEXELS, &[255, 0, 0, 255].repeat(128));
     m.write(TEXELS + 512, &[0, 0, 255, 255].repeat(128));
     let rgba = 0x08 | 0b010_010_010_010 << 7 | (2 | 3 << 3 | 4 << 6 | 5 << 9) << 19;
-    let texture = [rgba, TEXELS as u32, 3 << 21, 1 << 28, 1 | 1 << 23, 1 | 1 << 31, 0, 0];
+    let texture = [rgba, TEXELS as u32, 3 << 21, 1 << 28, 1 | 1 << 23, 1 | 1 << 31, 0, 1 << 4];
     m.write(TEXTURES, &texture.iter().flat_map(|w: &u32| w.to_le_bytes()).collect::<Vec<_>>());
     m.write(SAMPLERS + 4, &(1u32 | 1 << 4 | 2 << 6).to_le_bytes());
+    m.write(SAMPLERS + 8, &(0xf00u32 << 12).to_le_bytes());
 
     let mut commands = Vec::new();
     let mut set = |method: u32, values: &[u32]| {

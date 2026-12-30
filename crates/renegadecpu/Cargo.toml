@@ -3,6 +3,9 @@ name = "renegadecpu"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+renegadelog.workspace = true
+
 [features]
 # Counts what compiled code hands to the interpreter.
 profile = []

@@ -113,6 +113,23 @@ pub fn command(service: &str, command: u32) -> Option<&'static str> {
             (68, "SetAutoSleepDisabled"),
             (91, "GetAccumulatedSuspendedTickChangedEvent"),
         ],
+        "applet library creator" => &[
+            (0, "CreateLibraryApplet"),
+            (10, "CreateStorage"),
+            (11, "CreateTransferMemoryStorage"),
+        ],
+        "library applet" => &[
+            (0, "GetAppletStateChangedEvent"),
+            (1, "IsCompleted"),
+            (10, "Start"),
+            (30, "GetResult"),
+            (100, "PushInData"),
+            (101, "PopOutData"),
+            (103, "PushInteractiveInData"),
+            (104, "PopInteractiveOutData"),
+        ],
+        "ldr:ro" => &[(0, "MapManualLoadModuleMemory"), (1, "UnmapManualLoadModuleMemory"), (2, "RegisterModuleInfo")],
+        "hwopus" => &[(0, "OpenHardwareOpusDecoder"), (1, "GetWorkBufferSize"), (4, "OpenHardwareOpusDecoderEx")],
         "applet window controller" => &[(1, "GetAppletResourceUserId"), (10, "AcquireForegroundRights")],
         "application functions" => &[
             (1, "PopLaunchParameter"),

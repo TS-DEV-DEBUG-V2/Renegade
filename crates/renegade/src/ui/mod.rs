@@ -29,10 +29,16 @@
 
 //! Everything that is drawn over or instead of a program: the launcher, the menu, and messages.
 
+pub mod accounts;
 pub mod controls;
+mod deep;
+pub mod keyboard;
 pub mod logo;
 mod mark;
 pub mod menu;
+#[cfg(test)]
+mod picture;
+mod progress;
 pub mod scene;
 pub mod shell;
 pub mod theme;

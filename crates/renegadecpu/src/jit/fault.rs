@@ -30,11 +30,10 @@
 //! Host faults in compiled code. Each access that can fault has a slow path, where execution goes on.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::sync::Once;
 
-/// Addresses of accesses and of their slow paths.
-pub type Sites = HashMap<u64, u64>;
+/// Addresses of accesses and of their slow paths, in order.
+pub type Sites = Vec<(u64, u64)>;
 
 thread_local! {
     /// The accesses of the code that this thread runs.
@@ -54,7 +53,7 @@ pub fn guarded<R>(sites: &Sites, f: impl FnOnce() -> R) -> R {
 fn slow_path(pc: u64) -> Option<u64> {
     // SAFETY: the pointer is only set while `guarded` borrows the table.
     let sites = unsafe { CURRENT.get().as_ref() }?;
-    sites.get(&pc).copied()
+    sites.binary_search_by_key(&pc, |s| s.0).ok().map(|i| sites[i].1)
 }
 
 #[cfg(windows)]

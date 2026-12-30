@@ -166,7 +166,7 @@ pub fn launch(r: &Registers, host: &mut dyn Host, flags: u32) -> Option<()> {
     let copied = if flags & 3 != 0 { copy(r, host, has(7), has(8), has(9), has(10)) } else { Some(()) };
     let release = flags >> 3 & 3;
     if release != 0 {
-        crate::release(host, address(r, SEMAPHORE), r[SEMAPHORE + 2], release == 1);
+        crate::release(host, address(r, SEMAPHORE), r[SEMAPHORE + 2] as u64, release == 1);
     }
     copied
 }

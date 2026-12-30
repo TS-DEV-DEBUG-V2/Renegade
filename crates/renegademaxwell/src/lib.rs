@@ -33,6 +33,7 @@
 mod astc;
 pub mod buffer;
 mod copy;
+mod counters;
 mod inline;
 mod macros;
 pub mod render;
@@ -82,8 +83,8 @@ fn address(r: &Registers, at: usize) -> u64 {
 }
 
 /// Writes a semaphore, with the time if it is a long one.
-fn release(host: &mut dyn Host, at: u64, payload: u32, short: bool) {
-    let mut data = (payload as u64).to_le_bytes().to_vec();
+fn release(host: &mut dyn Host, at: u64, payload: u64, short: bool) {
+    let mut data = payload.to_le_bytes().to_vec();
     data.extend_from_slice(&host.time().to_le_bytes());
     let size = if short { 4 } else { 16 };
     if !host.write(at, &data[..size]) {
@@ -188,6 +189,7 @@ impl Channel {
             self.word(host, u32::from_le_bytes(word.try_into().unwrap()));
         }
         (0..self.engines.len()).for_each(|i| self.finish_macro(host, i));
+        self.engines.iter_mut().for_each(|e| e.three_d.release(host));
     }
 
     fn word(&mut self, host: &mut dyn Host, word: u32) {
@@ -234,6 +236,15 @@ impl Channel {
     }
 
     fn method(&mut self, host: &mut dyn Host, subchannel: usize, method: usize, value: u32) {
+        // A draw waits for more instances of it, and nothing else may come before it.
+        if let Some(i) = self.engines.iter().position(|e| e.three_d.is_holding()) {
+            let engine = &mut self.engines[i];
+            // Macros only do something once they run.
+            let is_macro = engine.class == Class::ThreeD && method >= 0xe00 && method < 0xf00;
+            if i != subchannel || !is_macro && !three_d::repeat::repeats(&engine.registers, method, value) {
+                engine.three_d.release(host);
+            }
+        }
         if self.engines[subchannel].class == Class::ThreeD {
             if method >= 0xe00 && method < 0xf00 {
                 if method % 2 == 0 {
@@ -246,6 +257,17 @@ impl Channel {
         if let Some(register) = self.host.get_mut(method) {
             *register = value;
             return self.host_method(host, subchannel, method, value);
+        }
+        // Whatever may look at memory now has to see what shaders wrote.
+        let looks = match self.engines[subchannel].class {
+            Class::ThreeD => matches!(method, 0x35e | 0x5f8 | 0xb2 | 0x6c3),
+            Class::Compute => method == 0x6c3,
+            Class::Copy => method == copy::LAUNCH,
+            Class::TwoD => method == two_d::LAUNCH,
+            _ => false,
+        };
+        if looks {
+            self.settle(host);
         }
         let engine = &mut self.engines[subchannel];
         let mut value = value;
@@ -275,7 +297,11 @@ impl Channel {
                 Some(())
             }
             (Class::ThreeD | Class::Compute, 0x6c3) => {
-                report(r, host, value);
+                engine.three_d.counters.report(r, host, value);
+                Some(())
+            }
+            (Class::ThreeD, counters::RESET) => {
+                engine.three_d.counters.reset(value);
                 Some(())
             }
             (Class::ThreeD, 0x45..=0x48) => {
@@ -312,12 +338,14 @@ impl Channel {
                 Some(())
             }
             (Class::TwoD, two_d::LAUNCH) => two_d::launch(r, host),
-            // Launching a job.
+            // Launching a job, which shares everything with draws.
             (Class::Compute, 0xaf) => {
-                if self.missing.insert((engine.class, method)) {
-                    renegadelog::warn!(Gpu, "The GPU's {:?} engine cannot do method {method:#x} yet", engine.class);
+                let r = std::mem::take(&mut engine.registers);
+                if let Some(engine) = self.engines.iter_mut().find(|e| e.class == Class::ThreeD) {
+                    engine.three_d.launch(&r, host);
                 }
-                Some(())
+                self.engines[subchannel].registers = r;
+                return;
             }
             _ => Some(()),
         };
@@ -326,28 +354,21 @@ impl Channel {
         }
     }
 
+    fn settle(&mut self, host: &mut dyn Host) {
+        self.engines.iter_mut().for_each(|e| e.three_d.settle(host));
+    }
+
     /// Methods that the channel handles itself. Everything before them has finished, so nothing ever waits here.
     fn host_method(&mut self, host: &mut dyn Host, subchannel: usize, method: usize, value: u32) {
+        if matches!(method, 7 | 0x1d) {
+            self.settle(host);
+        }
         match method {
             0 => self.engines[subchannel].class = Class::new(value),
             // The operation of a semaphore.
-            7 if value & 0x1f == 2 => release(host, address(&self.host, 4), self.host[6], value >> 24 & 1 != 0),
+            7 if value & 0x1f == 2 => release(host, address(&self.host, 4), self.host[6] as u64, value >> 24 & 1 != 0),
             0x1d if value & 1 != 0 => host.increment_syncpoint(value >> 8 & 0xfff),
             _ => {}
         }
-    }
-}
-
-/// The 3D and compute engines' semaphore, which can also report counters.
-fn report(r: &Registers, host: &mut dyn Host, value: u32) {
-    const RELEASE: u32 = 0;
-    const COUNTER: u32 = 2;
-    let at = address(r, 0x6c0);
-    let short = value >> 28 & 1 != 0;
-    match value & 3 {
-        RELEASE => release(host, at, r[0x6c2], short),
-        // Nothing is counted yet.
-        COUNTER => release(host, at, 0, short),
-        _ => {}
     }
 }

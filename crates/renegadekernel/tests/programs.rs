@@ -65,14 +65,14 @@ fn titles_read_their_data() {
     image.resize(3 * PAGE, 0);
     let segment = |i: usize| Segment { offset: i * PAGE, size: PAGE };
     let module = Module { image, text: segment(0), rodata: segment(1), data: segment(2), build_id: [0; 32] };
-    let npdm = Npdm { program_id: 1, priority: 44, core: 0, stack_size: 0x1_0000 };
+    let npdm = Npdm { program_id: 1, priority: 44, core: 0, stack_size: 0x1_0000, system_resource: 0 };
     let start = |with_data: bool| {
         let mut process = Process::application(std::slice::from_ref(&module), &npdm, EngineKind::Best).unwrap();
         if with_data {
             process.set_data(Data::folder(&folder).unwrap());
         }
         let end = process.run(LIMIT);
-        (end, process.output)
+        (end, std::mem::take(&mut process.output))
     };
     assert_eq!(start(true), (End::Exited, TEXT.to_vec()));
     assert!(matches!(start(false).0, End::Aborted { .. }));

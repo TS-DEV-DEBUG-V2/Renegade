@@ -31,7 +31,7 @@
 
 use renegadecpu::mem::{self, Perm};
 
-use crate::{services, state, End, Object, Process, State, ALIAS_REGION, HEAP_REGION, STACK_REGION, TOTAL_MEMORY};
+use crate::{services, state, End, Object, Process, State, CORES, ALIAS_REGION, HEAP_REGION, STACK_REGION, TOTAL_MEMORY};
 
 pub mod result {
     pub const OK: u32 = 0;
@@ -49,12 +49,16 @@ pub mod result {
     pub const INVALID_COMBINATION: u32 = 0xe801;
     pub const NOT_FOUND: u32 = 0xf201;
     pub const OUT_OF_RANGE: u32 = 0xee01;
+    pub const INVALID_CORE: u32 = 1 | 113 << 9;
+    pub const INVALID_RANGE: u32 = 1 | 110 << 9;
+    pub const BUSY: u32 = 1 | 122 << 9;
 }
 
+use crate::calls::WAIT_IF_EQUAL_WIDE;
 use result::*;
 
 const CURRENT_THREAD: u32 = 0xffff_8000;
-const CURRENT_PROCESS: u32 = 0xffff_8001;
+pub const CURRENT_PROCESS: u32 = 0xffff_8001;
 const PROCESS_ID: u64 = 0x51;
 const HEAP_ALIGN: u64 = 0x20_0000;
 const MAX_WAIT_OBJECTS: u64 = 0x40;
@@ -63,6 +67,9 @@ const MAX_DEBUG_STRING: u64 = 0x1_0000;
 const BREAK_NOTIFY: u64 = 0x8000_0000;
 /// Cores and priorities an application may use.
 const CORE_MASK: u64 = 0b111;
+/// What to ask for to get the limits of the process, and how many threads they allow.
+const LIMITS: u32 = 9;
+const THREADS: u64 = 800;
 const PRIORITY_MASK: u64 = 0x0fff_ffff_f000_0000;
 
 fn code(outcome: Result<(), mem::Error>) -> u32 {
@@ -131,22 +138,19 @@ impl Process {
             }),
             0x0d => self.thread(w[0]).map_or(INVALID_HANDLE, |i| {
                 self.threads[i].priority = w[1];
+                self.inherit_priorities();
                 OK
             }),
             0x0e => self.thread(w[2]).map_or(INVALID_HANDLE, |i| {
                 out = Some(self.threads[i].core as u64);
-                self.threads[me].cpu.x[2] = CORE_MASK;
+                self.threads[me].cpu.x[2] = self.threads[i].cores;
                 OK
             }),
             0x0f => self.thread(w[0]).map_or(INVALID_HANDLE, |i| {
-                if (w[1] as i32) >= 0 {
-                    self.threads[i].core = w[1];
-                }
-                OK
+                self.set_cores(i, w[1] as i32, x[2])
             }),
             0x10 => {
-                let core = self.threads[me].core;
-                self.threads[me].cpu.x[0] = if (core as i32) < 0 { 0 } else { core as u64 };
+                self.threads[me].cpu.x[0] = self.threads[me].core as u64;
                 return;
             }
             0x11 => self.event(w[0]).map_or(INVALID_HANDLE, |i| {
@@ -202,13 +206,26 @@ impl Process {
                 Some(_) => NOT_FOUND,
                 None => INVALID_ADDRESS,
             },
-            0x21 => match self.handles.get(&w[0]) {
-                Some(&Object::Session(i)) => match self.request(i) {
-                    RETRY => return self.call_again(),
-                    status => status,
-                },
-                _ => INVALID_HANDLE,
-            },
+            0x21..=0x23 => {
+                // The message is in thread-local memory or a buffer. An answer that comes later is there at once.
+                let (handle, at) = match number {
+                    0x21 => (w[0], self.threads[me].cpu.tpidrro),
+                    0x22 => (w[2], x[0]),
+                    _ => (w[3], x[1]),
+                };
+                match self.handles.get(&handle) {
+                    Some(&Object::Session(i)) => match self.request(i, at) {
+                        RETRY => return self.call_again(),
+                        OK if number == 0x23 => {
+                            let event = self.new_event(true);
+                            out = Some(self.add_handle(event) as u64);
+                            OK
+                        }
+                        status => status,
+                    },
+                    _ => INVALID_HANDLE,
+                }
+            }
             0x1e => {
                 self.threads[me].cpu.x[0] = crate::ticks();
                 return;
@@ -227,6 +244,13 @@ impl Process {
                 return;
             }
             0x27 => self.output_debug_string(x[0], x[1]),
+            // Flushing caches, and telling the kernel that it may switch threads again.
+            0x2a | 0x2b | 0x36 => OK,
+            // The making of handles is the only thing that can fail, and they cannot be used up here.
+            0x29 if w[1] == LIMITS => {
+                out = Some(self.add_handle(Object::Limits) as u64);
+                OK
+            }
             0x29 => match self.info(w[1], w[2], x[3]) {
                 Ok(value) => {
                     out = Some(value);
@@ -234,10 +258,86 @@ impl Process {
                 }
                 Err(status) => status,
             },
-            0x2c => code(self.mem.map(x[0], x[1], Perm::RW, state::ALIAS)),
-            0x2d => code(self.mem.unmap(x[0], x[1])),
+            0x2c => self.place_memory(x[0], x[1], true),
+            0x2d => self.place_memory(x[0], x[1], false),
+            0x30 | 0x31 | 0x37 => match (self.handles.get(&w[1]), self.limit(w[2])) {
+                (Some(Object::Limits), Some((most, used))) => {
+                    out = Some(if number == 0x30 { most } else { used });
+                    OK
+                }
+                (Some(Object::Limits), None) => INVALID_ENUM,
+                _ => INVALID_HANDLE,
+            },
+            0x32 => match self.thread(w[0]) {
+                Some(i) if i == me => BUSY,
+                Some(i) if w[1] > 1 || self.threads[i].paused == (w[1] == 1) => INVALID_STATE,
+                Some(i) => {
+                    self.threads[i].paused = w[1] == 1;
+                    OK
+                }
+                None => INVALID_HANDLE,
+            },
+            0x33 => match self.thread(w[1]) {
+                Some(i) if i == me => BUSY,
+                Some(i) if !self.threads[i].paused => INVALID_STATE,
+                Some(i) => self.thread_context(i, x[0]),
+                None => INVALID_HANDLE,
+            },
+            0x34 if w[1] == WAIT_IF_EQUAL_WIDE => self.wait_address_wide(x[0], x[2], x[3] as i64),
             0x34 => self.wait_address(x[0], w[1] as u64, w[2] as i32, x[3] as i64),
             0x35 => self.signal_address(x[0], w[1] as u64, w[2] as i32, w[3] as i32),
+            // Memory for code that a program makes itself.
+            0x4b => match self.mem.share(x[1], x[2]) {
+                Ok(shared) => {
+                    self.shared.push(shared);
+                    out = Some(self.add_handle(Object::Shared(self.shared.len() - 1)) as u64);
+                    OK
+                }
+                Err(e) => code(Err(e)),
+            },
+            0x4c => match (self.handles.get(&w[0]), w[1]) {
+                (Some(&Object::Shared(i)), 0 | 1) if self.shared[i].size() == x[3] => {
+                    let perm = if w[1] == 0 { Perm::RW } else { Perm(w[4] as u8 & 5) };
+                    code(self.mem.map_shared(x[2], &self.shared[i].clone(), perm, state::SHARED))
+                }
+                (Some(Object::Shared(_)), 2 | 3) => code(self.mem.unmap(x[2], x[3])),
+                (Some(Object::Shared(_)), 0 | 1) => INVALID_SIZE,
+                (Some(Object::Shared(_)), _) => INVALID_ENUM,
+                _ => INVALID_HANDLE,
+            },
+            0x50 => match x[1] {
+                size if size == 0 || size % mem::PAGE_SIZE != 0 || size > TOTAL_MEMORY => INVALID_SIZE,
+                size => {
+                    self.shared.push(mem::Shared::new(size));
+                    out = Some(self.add_handle(Object::Shared(self.shared.len() - 1)) as u64);
+                    OK
+                }
+            },
+            0x51 => match self.handles.get(&w[0]) {
+                Some(&Object::Shared(i)) if self.shared[i].size() == x[2] => {
+                    let perm = if w[3] & 2 != 0 { Perm::RW } else { Perm::R };
+                    code(self.mem.map_shared(x[1], &self.shared[i].clone(), perm, state::SHARED))
+                }
+                Some(&Object::Shared(_)) => INVALID_SIZE,
+                _ => INVALID_HANDLE,
+            },
+            0x52 => code(self.mem.unmap(x[1], x[2])),
+            0x6f => match w[1] {
+                0 => {
+                    out = Some(TOTAL_MEMORY);
+                    OK
+                }
+                1 => {
+                    out = Some(self.used_memory());
+                    OK
+                }
+                _ => INVALID_ENUM,
+            },
+            0x73 if w[0] != CURRENT_PROCESS => INVALID_HANDLE,
+            0x73 => match w[3] {
+                perm @ (0 | 1 | 3 | 5) => code(self.mem.protect(x[1], x[2], Perm(perm as u8))),
+                _ => INVALID_COMBINATION,
+            },
             0x45 => {
                 self.events.push(false);
                 let event = Object::Event(self.events.len() - 1);
@@ -245,10 +345,13 @@ impl Process {
                 self.threads[me].cpu.x[2] = self.add_handle(event) as u64;
                 OK
             }
-            _ => {
-                self.end = Some(End::MissingCall { number, pc: self.threads[me].cpu.pc - 4 });
-                return;
-            }
+            _ => match self.rare_call(number, &x) {
+                Some(status) => status,
+                None => {
+                    self.end = Some(End::MissingCall { number, pc: self.threads[me].cpu.pc - 4 });
+                    return;
+                }
+            },
         };
         let cpu = &mut self.threads[me].cpu;
         cpu.x[0] = status as u64;
@@ -276,7 +379,7 @@ impl Process {
         Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
     }
 
-    fn thread(&self, handle: u32) -> Option<usize> {
+    pub(crate) fn thread(&self, handle: u32) -> Option<usize> {
         match self.handles.get(&handle) {
             _ if handle == CURRENT_THREAD => Some(self.current),
             Some(&Object::Thread(i)) => Some(i),
@@ -313,7 +416,7 @@ impl Process {
     }
 
     /// Moves `src` to `dst`, as is done for thread stacks: the source is inaccessible until it is unmapped again.
-    fn map_memory(&mut self, dst: u64, src: u64, size: u64) -> u32 {
+    pub(crate) fn map_memory(&mut self, dst: u64, src: u64, size: u64) -> u32 {
         let status = code(self.mem.alias(dst, src, size, Perm::RW, state::STACK));
         if status != OK {
             return status;
@@ -321,7 +424,7 @@ impl Process {
         code(self.mem.protect(src, size, Perm::NONE))
     }
 
-    fn unmap_memory(&mut self, dst: u64, src: u64, size: u64) -> u32 {
+    pub(crate) fn unmap_memory(&mut self, dst: u64, src: u64, size: u64) -> u32 {
         let status = code(self.mem.unmap(dst, size));
         if status != OK {
             return status;
@@ -329,7 +432,7 @@ impl Process {
         code(self.mem.protect(src, size, Perm::RW))
     }
 
-    fn query_memory(&mut self, out: u64, address: u64) -> u32 {
+    pub(crate) fn query_memory(&mut self, out: u64, address: u64) -> u32 {
         let region = self.mem.query(address);
         let outside = address >> mem::ADDR_BITS != 0;
         let (start, size) = if outside {
@@ -362,6 +465,107 @@ impl Process {
         self.wait_objects(objects, timeout)
     }
 
+    /// Chooses the cores of a thread.
+    fn set_cores(&mut self, thread: usize, core: i32, cores: u64) -> u32 {
+        const NO_CHOICE: i32 = -1;
+        const USUAL: i32 = -2;
+        const KEEP: i32 = -3;
+        let (core, cores) = match core {
+            USUAL => (self.default_core, 1 << self.default_core),
+            _ if cores == 0 || cores >> CORES != 0 => return INVALID_CORE,
+            NO_CHOICE | KEEP => {
+                let now = self.threads[thread].core;
+                (if cores >> now & 1 != 0 { now } else { cores.trailing_zeros() }, cores)
+            }
+            core if (0..CORES as i32).contains(&core) && cores >> core & 1 != 0 => (core as u32, cores),
+            _ => return INVALID_COMBINATION,
+        };
+        (self.threads[thread].core, self.threads[thread].cores) = (core, cores);
+        OK
+    }
+
+    /// Fills the holes of a range with memory, or takes away what was placed there.
+    fn place_memory(&mut self, at: u64, size: u64, add: bool) -> u32 {
+        let end = at.wrapping_add(size);
+        if at % mem::PAGE_SIZE != 0 {
+            return INVALID_ADDRESS;
+        }
+        if size == 0 || size % mem::PAGE_SIZE != 0 {
+            return INVALID_SIZE;
+        }
+        if at < ALIAS_REGION.0 || end < at || end > ALIAS_REGION.0 + ALIAS_REGION.1 {
+            return INVALID_RANGE;
+        }
+        let mut parts = Vec::new();
+        let mut from = at;
+        while from < end {
+            let region = self.mem.query(from);
+            let to = region.end.min(end);
+            match region.state {
+                0 if add => parts.push((from, to - from)),
+                state::ALIAS if !add => parts.push((from, to - from)),
+                0 | state::ALIAS => {}
+                _ => return INVALID_MEMORY_STATE,
+            }
+            from = to;
+        }
+        let total: u64 = parts.iter().map(|p| p.1).sum();
+        if add && self.used_memory() + total > TOTAL_MEMORY {
+            return OUT_OF_MEMORY;
+        }
+        for (from, size) in parts {
+            let outcome = if add { self.mem.map(from, size, Perm::RW, state::ALIAS) } else { self.mem.unmap(from, size) };
+            if outcome.is_err() {
+                return code(outcome);
+            }
+        }
+        self.placed = if add { self.placed + total } else { self.placed - total };
+        OK
+    }
+
+    fn used_memory(&self) -> u64 {
+        self.modules.iter().map(|m| m.1).sum::<u64>() + self.heap_size + self.placed
+    }
+
+    /// The most that the process may have of something, and what it has.
+    fn limit(&self, which: u32) -> Option<(u64, u64)> {
+        let count = |matches: fn(&Object) -> bool| self.handles.values().filter(|o| matches(o)).count() as u64;
+        Some(match which {
+            0 => (TOTAL_MEMORY, self.used_memory()),
+            1 => (THREADS, self.living_threads()),
+            2 => (900, count(|o| matches!(o, Object::Event(_)))),
+            3 => (200, count(|o| matches!(o, Object::Shared(_)))),
+            4 => (933, count(|o| matches!(o, Object::Session(_)))),
+            _ => return None,
+        })
+    }
+
+    fn living_threads(&self) -> u64 {
+        self.threads.iter().filter(|t| t.state != State::Dead).count() as u64
+    }
+
+    /// Writes the registers of a paused thread, which is how garbage collectors find what it uses.
+    fn thread_context(&mut self, thread: usize, out: u64) -> u32 {
+        const SIZE: usize = 0x320;
+        let cpu = &self.threads[thread].cpu;
+        let mut data = Vec::with_capacity(SIZE);
+        // X0 to X30 and SP are in the same order.
+        for v in cpu.x.iter().chain([&cpu.pc]) {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let f = &cpu.flags;
+        let flags = (f.n as u32) << 31 | (f.z as u32) << 30 | (f.c as u32) << 29 | (f.v as u32) << 28;
+        data.extend_from_slice(&(flags as u64).to_le_bytes());
+        for v in &cpu.v {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        data.extend_from_slice(&cpu.fpcr.to_le_bytes());
+        data.extend_from_slice(&cpu.fpsr.to_le_bytes());
+        data.extend_from_slice(&cpu.tpidr.to_le_bytes());
+        debug_assert_eq!(data.len(), SIZE);
+        if self.mem.write_bytes(out, &data).is_ok() { OK } else { INVALID_ADDRESS }
+    }
+
     fn output_debug_string(&mut self, at: u64, len: u64) -> u32 {
         let mut text = vec![0; len.min(MAX_DEBUG_STRING) as usize];
         if self.mem.read_bytes(at, &mut text).is_err() {
@@ -373,8 +577,7 @@ impl Process {
 
     fn info(&self, id: u32, handle: u32, sub: u64) -> Result<u64, u32> {
         let own = |value| if handle == CURRENT_PROCESS { Ok(value) } else { Err(INVALID_HANDLE) };
-        let modules: u64 = self.modules.iter().map(|m| m.1).sum();
-        let used = modules + self.heap_size;
+        let used = self.used_memory();
         match id {
             0 => own(CORE_MASK),
             1 => own(PRIORITY_MASK),
@@ -393,8 +596,14 @@ impl Process {
             13 => own((1 << mem::ADDR_BITS) - 0x800_0000),
             14 => own(STACK_REGION.0),
             15 => own(STACK_REGION.1),
-            // No system resource, and no exception context.
-            16 | 17 | 20 => own(0),
+            // No system resource is used, and there is no exception context.
+            16 => own(self.system_resource),
+            17 | 20 | 28 => own(0),
+            // Time that nothing ran, and that a thread ran. Nobody counts.
+            10 => Ok(0),
+            25 | 0xf000_0002 => self.thread(handle).map(|_| crate::ticks()).ok_or(INVALID_HANDLE),
+            23 => own(1),
+            24 => own(THREADS.saturating_sub(self.living_threads())),
             18 => own(self.program_id),
             _ => Err(INVALID_ENUM),
         }

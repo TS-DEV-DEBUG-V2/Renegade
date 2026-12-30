@@ -31,7 +31,8 @@
 
 use renegadecpu::mem::Shared;
 
-use super::Simple;
+use super::motion::Motion;
+use super::{vibration, Simple};
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::{Object, Process};
 
@@ -47,6 +48,7 @@ pub struct Controller {
     pub right: (i32, i32),
     /// Fingers on the screen.
     pub touches: [Option<Touch>; MAX_TOUCHES],
+    pub motion: Motion,
 }
 
 pub const MAX_TOUCHES: usize = 10;
@@ -138,6 +140,9 @@ impl Process {
         for (i, v) in [0, ENTRIES, slot, sample.min(ENTRIES - 1)].into_iter().enumerate() {
             shared.write(HISTORY + i * 8, &v.to_le_bytes());
         }
+        /// The sensors come after the buttons, and those of handhelds after those of full controllers.
+        const MOTION: usize = HANDHELD + 0x1758 + 0x708;
+        self.update_motion(MOTION, sample);
         self.update_touchscreen(sample);
     }
 
@@ -184,10 +189,34 @@ impl Service for Hid {
         match request.command {
             0 => reply.service(AppletResource),
             // Switching devices on and off, and setting how controllers are held and reported.
-            1 | 11 | 21 | 31 | 32 | 40 | 41 | 66..=70 | 82 | 91 | 100 | 102 | 103 | 104 | 107 | 109 | 120 | 122..=126
-            | 128 | 131 | 201 | 204..=206 | 209 | 211 => {}
+            1 | 11 | 21 | 26 | 31 | 32 | 41 | 51 | 66 | 67 | 69 | 70 | 72 | 74 | 76..=79 | 81 | 84 | 86 | 89 | 91 | 100
+            | 102..=104 | 107 | 109 | 120 | 122..=128 | 130 | 132 | 134 | 136 | 204 | 207 | 209 | 210 | 212
+            | 300..=308 | 310 | 401 | 407 | 522 | 1000 | 1002 | 1004 | 2000 | 2001 => {}
+            // Whether motion is corrected, and whether controllers may vibrate and can do so.
+            68 | 205 | 211 => reply.u8(1),
+            // Whether the console lies still, needs new firmware or has other special settings.
+            82 => reply.u8(p.is_still() as u8),
+            83 | 85 | 131 | 135 | 400 | 402 | 403 | 1003 => reply.u8(0),
+            // How much motion is corrected.
+            71 => {
+                reply.u32(0.03f32.to_bits());
+                reply.u32(0.4f32.to_bits());
+            }
+            80 => reply.u32(1),
+            309 => reply.u32(1f32.to_bits()),
+            // The light of the first player, how the console is held, and how it talks to controllers.
+            108 => reply.u64(1),
+            129 | 208 | 1001 => reply.u64(0),
+            // Splitting a pair of controllers does not make another one here.
+            133 => {
+                reply.u8(0);
+                reply.u32(0);
+            }
+            201 => vibration::send(p, request)?,
+            202 => vibration::actual(p, request, reply),
+            206 => vibration::send_all(p, request)?,
             101 => reply.u32(0x1f),
-            106 => {
+            40 | 106 => {
                 let event = p.new_event(true);
                 reply.copy(event);
             }

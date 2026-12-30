@@ -38,6 +38,7 @@ use renegadekernel::NetworkAccess;
 use renegadelog::Level;
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::Accounts;
 use crate::data;
 use crate::input::Bindings;
 
@@ -88,8 +89,11 @@ pub struct Settings {
     pub shows_speed: bool,
     /// Whether the left mouse button is a finger on the touchscreen.
     pub mouse_touches: bool,
+    /// How strongly gamepads vibrate, in percent.
+    pub rumble: u32,
     pub animations: bool,
     pub bindings: Bindings,
+    pub accounts: Accounts,
 }
 
 impl Default for Settings {
@@ -102,8 +106,10 @@ impl Default for Settings {
             log: Detail::Normal,
             shows_speed: false,
             mouse_touches: true,
+            rumble: 100,
             animations: true,
             bindings: Bindings::default(),
+            accounts: Accounts::default(),
         }
     }
 }
@@ -138,12 +144,14 @@ impl Saved {
                 return Saved { settings: Settings { folders, ..Settings::default() }, ..Saved::default() };
             }
         };
-        serde_json::from_slice(&text).unwrap_or_else(|error| {
+        let mut saved = serde_json::from_slice(&text).unwrap_or_else(|error| {
             // Kept, so that nothing is lost when the new ones are written.
             let _ = fs::rename(data::settings(), data::settings().with_extension("broken.json"));
             renegadelog::error!(App, "The settings are broken, so they start anew: {error}");
             Saved::default()
-        })
+        });
+        saved.settings.bindings.complete();
+        saved
     }
 
     /// Changes settings for this time only, unless they are changed again.

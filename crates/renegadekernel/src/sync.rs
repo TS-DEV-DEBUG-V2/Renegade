@@ -47,7 +47,7 @@ impl Process {
     }
 
     /// Blocks the running thread. A negative timeout waits for ever.
-    fn block(&mut self, state: State, timeout: Option<i64>) {
+    pub(crate) fn block(&mut self, state: State, timeout: Option<i64>) {
         let thread = &mut self.threads[self.current];
         thread.state = state;
         // Timeouts too long for the host clock count as endless.
@@ -89,7 +89,7 @@ impl Process {
     /// Blocked threads that match, the most important first.
     fn waiters(&self, matches: impl Fn(&State) -> bool) -> Vec<usize> {
         let mut found: Vec<usize> = (0..self.threads.len()).filter(|&i| matches(&self.threads[i].state)).collect();
-        found.sort_by_key(|&i| self.threads[i].priority);
+        found.sort_by_key(|&i| self.threads[i].effective);
         found
     }
 
@@ -106,7 +106,7 @@ impl Process {
         match object {
             Object::Thread(i) => self.threads[i].state == State::Dead,
             Object::Event(i) => self.events[i],
-            Object::Session(_) | Object::Shared(_) => false,
+            Object::Session(_) | Object::Shared(_) | Object::Limits => false,
         }
     }
 
@@ -143,13 +143,36 @@ impl Process {
         }
     }
 
+    /// Threads that hold a lock run as soon as the most important one that waits for it would.
+    pub(crate) fn inherit_priorities(&mut self) {
+        for t in &mut self.threads {
+            t.effective = t.priority;
+        }
+        // The owner of a lock may wait for another one.
+        loop {
+            let mut changed = false;
+            for i in 0..self.threads.len() {
+                let State::WaitingLock { owner, .. } = self.threads[i].state else { continue };
+                if self.threads[i].effective < self.threads[owner].effective {
+                    self.threads[owner].effective = self.threads[i].effective;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+
     // Locks. The word holds the owner's handle, and the guest only calls the kernel when there is contention.
 
     pub(crate) fn lock(&mut self, owner: u32, mutex: u64, tag: u32) -> u32 {
         match self.read_u32(mutex) {
             None => result::INVALID_ADDRESS,
             Some(word) if word == owner | HAS_WAITERS => {
-                self.block(State::WaitingLock { mutex, tag }, None);
+                let Some(owner) = self.thread(owner) else { return result::INVALID_HANDLE };
+                self.block(State::WaitingLock { mutex, tag, owner }, None);
+                self.inherit_priorities();
                 result::OK
             }
             // The owner let go in the meantime, and the guest tries again.
@@ -169,7 +192,13 @@ impl Process {
             return result::INVALID_ADDRESS;
         }
         if let Some(&next) = waiters.first() {
+            for &i in &waiters[1..] {
+                if let State::WaitingLock { owner, .. } = &mut self.threads[i].state {
+                    *owner = next;
+                }
+            }
             self.wake(next, result::OK);
+            self.inherit_priorities();
         }
         result::OK
     }
@@ -198,9 +227,14 @@ impl Process {
                     self.wake(i, result::OK);
                 }
                 Some(word) => {
+                    let Some(owner) = self.thread(word & !HAS_WAITERS) else {
+                        self.wake(i, result::INVALID_STATE);
+                        continue;
+                    };
                     self.write_u32(mutex, word | HAS_WAITERS);
-                    self.threads[i].state = State::WaitingLock { mutex, tag };
+                    self.threads[i].state = State::WaitingLock { mutex, tag, owner };
                     self.threads[i].deadline = None;
+                    self.inherit_priorities();
                 }
                 None => self.wake(i, result::INVALID_ADDRESS),
             }
@@ -233,7 +267,8 @@ impl Process {
 
     pub(crate) fn signal_address(&mut self, at: u64, kind: u64, value: i32, count: i32) -> u32 {
         let waiters = self.waiters(|s| *s == State::WaitingAddress(at));
-        let count = if count > 0 { count as usize } else { usize::MAX };
+        let all = count <= 0;
+        let count = if all { usize::MAX } else { count as usize };
         if kind != 0 {
             let Some(word) = self.read_u32(at).map(|w| w as i32) else { return result::INVALID_ADDRESS };
             if word != value {
@@ -242,6 +277,7 @@ impl Process {
             let new = match kind {
                 1 => value.wrapping_add(1),
                 2 if waiters.is_empty() => value.wrapping_add(1),
+                2 if all => value.wrapping_sub(2),
                 2 if waiters.len() <= count => value.wrapping_sub(1),
                 2 => value,
                 _ => return result::INVALID_ENUM,

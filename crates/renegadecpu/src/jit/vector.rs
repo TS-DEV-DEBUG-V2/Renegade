@@ -30,28 +30,30 @@
 //! Fast paths for floating point and vector instructions.
 //!
 //! Guest vectors stay in `Cpu`, and XMM0 to XMM2 are scratch. The host gives other results than the guest for NaNs,
-//! for numbers that do not fit an integer, and when FPCR is not zero. Those cases are noticed before anything is
-//! written, and go to the interpreter.
+//! and for numbers that do not fit an integer. Those cases are noticed before anything is written, and go to the
+//! interpreter. Blocks only run when FPCR is zero.
 
 use super::asm::{cc, Alu, Jump, RAX, RBX, RCX};
-use super::emit::{v, Block, HostFlags, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, FPCR};
+use super::emit::{v, Block, HostFlags, FLAG_C, FLAG_N, FLAG_V, FLAG_Z};
 use crate::float;
 
-const P66: u8 = 0x66;
-const PF2: u8 = 0xf2;
-const PF3: u8 = 0xf3;
-const NONE: u8 = 0;
+pub(super) const P66: u8 = 0x66;
+pub(super) const PF2: u8 = 0xf2;
+pub(super) const PF3: u8 = 0xf3;
+pub(super) const NONE: u8 = 0;
 
-const NEAREST: u8 = 0;
-const DOWN: u8 = 1;
-const UP: u8 = 2;
-const TRUNCATE: u8 = 3;
+pub(super) const NEAREST: u8 = 0;
+pub(super) const DOWN: u8 = 1;
+pub(super) const UP: u8 = 2;
+pub(super) const TRUNCATE: u8 = 3;
+/// To the nearest number, and halves away from zero. The host does not have this.
+pub(super) const AWAY: u8 = 4;
 
 /// What the host can do beyond SSE2.
 #[derive(Clone, Copy)]
 pub struct Features {
     /// Everything up to SSE4.2.
-    sse4: bool,
+    pub(super) sse4: bool,
     fma: bool,
 }
 
@@ -59,27 +61,32 @@ impl Features {
     pub fn detect() -> Features {
         Features { sse4: is_x86_feature_detected!("sse4.2"), fma: is_x86_feature_detected!("fma") }
     }
+
+    /// Tells hosts apart that get different code.
+    pub fn number(self) -> u64 {
+        self.sse4 as u64 | (self.fma as u64) << 1
+    }
 }
 
-fn bits(w: u32, at: u32, len: u32) -> u32 {
+pub(super) fn bits(w: u32, at: u32, len: u32) -> u32 {
     w >> at & ((1 << len) - 1)
 }
 
-fn bit(w: u32, at: u32) -> bool {
+pub(super) fn bit(w: u32, at: u32) -> bool {
     w >> at & 1 != 0
 }
 
-fn reg(w: u32, at: u32) -> u8 {
+pub(super) fn reg(w: u32, at: u32) -> u8 {
     bits(w, at, 5) as u8
 }
 
 /// Prefix of a scalar operation.
-fn scalar(double: bool) -> u8 {
+pub(super) fn scalar(double: bool) -> u8 {
     if double { PF2 } else { PF3 }
 }
 
 /// Prefix of a packed operation, or of a scalar comparison.
-fn packed(double: bool) -> u8 {
+pub(super) fn packed(double: bool) -> u8 {
     if double { P66 } else { NONE }
 }
 
@@ -124,15 +131,16 @@ impl Block {
                 _ => false,
             }
         };
-        if !done {
-            self.flags = before;
+        if done {
+            return true;
         }
-        done
+        self.flags = before;
+        self.lanes(w) || self.convert(w, pc) || self.structures(w, pc) || self.interleaved(w, pc)
     }
 
     // Moving values. None of these change the host flags.
 
-    fn load_vec(&mut self, xmm: u8, guest: u8, full: bool) {
+    pub(super) fn load_vec(&mut self, xmm: u8, guest: u8, full: bool) {
         if full {
             self.a.sse_mem(NONE, false, &[0x0f, 0x10], xmm, RBX, v(guest));
         } else {
@@ -141,7 +149,7 @@ impl Block {
     }
 
     /// Writes XMM0, or only its low half with zeros above.
-    fn store_vec(&mut self, guest: u8, full: bool) {
+    pub(super) fn store_vec(&mut self, guest: u8, full: bool) {
         if !full {
             self.a.sse(PF3, false, &[0x0f, 0x7e], 0, 0);
         }
@@ -153,7 +161,7 @@ impl Block {
         self.a.sse_mem(scalar(double), false, &[0x0f, 0x10], xmm, RBX, v(guest));
     }
 
-    fn zero(&mut self, xmm: u8) {
+    pub(super) fn zero(&mut self, xmm: u8) {
         self.a.sse(NONE, false, &[0x0f, 0x57], xmm, xmm);
     }
 
@@ -168,7 +176,7 @@ impl Block {
     }
 
     /// Writes RAX as a scalar.
-    fn store_scalar_int(&mut self, guest: u8) {
+    pub(super) fn store_scalar_int(&mut self, guest: u8) {
         self.a.store(RBX, v(guest), RAX);
         self.a.mov_imm(RAX, 0);
         self.a.store(RBX, v(guest) + 8, RAX);
@@ -176,19 +184,13 @@ impl Block {
 
     // Noticing what the host does differently.
 
-    fn check_fpcr(&mut self) -> Jump {
-        self.a.rm(false, &[0x83], 7, RBX, FPCR);
-        self.a.byte(0);
-        self.a.jump_if(cc::NE)
-    }
-
     fn check_scalar_nan(&mut self, double: bool) -> Jump {
         self.a.sse(packed(double), false, &[0x0f, 0x2e], 0, 0);
         self.a.jump_if(cc::P)
     }
 
     /// Jumps if any lane of XMM0 is NaN. Uses XMM2.
-    fn check_nan(&mut self, double: bool) -> Jump {
+    pub(super) fn check_nan(&mut self, double: bool) -> Jump {
         self.a.sse(NONE, false, &[0x0f, 0x28], 2, 0);
         self.a.sse(packed(double), false, &[0x0f, 0xc2], 2, 2);
         self.a.byte(3);
@@ -210,7 +212,7 @@ impl Block {
         true
     }
 
-    fn finish_vector(&mut self, w: u32, pc: u64, double: bool, mut jumps: Vec<Jump>) -> bool {
+    pub(super) fn finish_vector(&mut self, w: u32, pc: u64, double: bool, mut jumps: Vec<Jump>) -> bool {
         jumps.push(self.check_nan(double));
         self.store_vec(reg(w, 0), bit(w, 30));
         self.cold_path(jumps, w, pc);
@@ -243,7 +245,7 @@ impl Block {
                     8 => (0x59, true),
                     _ => return false,
                 };
-                let mut jumps = vec![self.check_fpcr()];
+                let mut jumps = Vec::new();
                 self.load_scalar(0, rn, double);
                 if matches!(op, 0x5d | 0x5f) {
                     // Two zeros may have different signs, and then the order matters. This also catches NaNs.
@@ -275,7 +277,7 @@ impl Block {
                 float::constant(w).is_some_and(|value| self.vector_constant(rd, value))
             }
             _ if bit(w, 13) => {
-                let mut jumps = vec![self.check_fpcr()];
+                let mut jumps = Vec::new();
                 self.load_scalar(0, rn, double);
                 if bit(w, 3) {
                     self.zero(1);
@@ -330,7 +332,7 @@ impl Block {
                 if op != 3 && (op == 5) == double {
                     return false;
                 }
-                let jumps = vec![self.check_fpcr()];
+                let jumps = Vec::new();
                 self.zero(0);
                 let code = if op == 3 { 0x51 } else { 0x5a };
                 self.a.sse_mem(scalar(double), false, &[0x0f, code], 0, RBX, v(rn));
@@ -342,12 +344,13 @@ impl Block {
                     9 => UP,
                     10 => DOWN,
                     11 => TRUNCATE,
+                    12 => AWAY,
                     _ => return false,
                 };
                 if !self.features.sse4 {
                     return false;
                 }
-                let jumps = vec![self.check_fpcr()];
+                let jumps = Vec::new();
                 self.load_scalar(0, rn, double);
                 self.round_scalar(double, mode);
                 self.finish_scalar(w, pc, double, jumps)
@@ -355,7 +358,11 @@ impl Block {
         }
     }
 
-    fn round_scalar(&mut self, double: bool, mode: u8) {
+    fn round_scalar(&mut self, double: bool, mut mode: u8) {
+        if mode == AWAY {
+            self.add_half(double, scalar(double));
+            mode = TRUNCATE;
+        }
         self.a.sse(P66, false, &[0x0f, 0x3a, 0x0a | double as u8], 0, 0);
         // Bit 3 keeps the inexact exception quiet.
         self.a.byte(mode | 8);
@@ -405,7 +412,7 @@ impl Block {
     }
 
     /// Converts RAX, which has 64 bits if `wide`.
-    fn from_int(&mut self, w: u32, pc: u64, double: bool, mut wide: bool, signed: bool) -> bool {
+    pub(super) fn from_int(&mut self, w: u32, pc: u64, double: bool, mut wide: bool, signed: bool) -> bool {
         let mut jumps = Vec::new();
         if !signed {
             if wide {
@@ -430,7 +437,22 @@ impl Block {
     }
 
     /// Converts to an integer in a general register, or in a vector register if `lane`.
-    fn to_int(&mut self, w: u32, pc: u64, double: bool, signed: bool, mode: u8, lane: bool) -> bool {
+    pub(super) fn to_int(&mut self, w: u32, pc: u64, double: bool, signed: bool, mode: u8, lane: bool) -> bool {
+        self.to_int_scaled(w, pc, double, signed, mode, lane, 0)
+    }
+
+    /// Multiplies by a power of two first, for numbers with a fraction.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn to_int_scaled(
+        &mut self,
+        w: u32,
+        pc: u64,
+        double: bool,
+        signed: bool,
+        mode: u8,
+        lane: bool,
+        exponent: i32,
+    ) -> bool {
         let (rd, rn) = (reg(w, 0), reg(w, 5));
         let wide = if lane { double } else { bit(w, 31) };
         if !lane && rd == 31 || mode != TRUNCATE && !self.features.sse4 {
@@ -438,8 +460,11 @@ impl Block {
         }
         // Allocation comes before the first jump, so that both paths agree on it.
         let dst = if lane { RAX } else { self.host(rd, false) };
-        let mut jumps = vec![self.check_fpcr()];
+        let mut jumps = Vec::new();
         self.load_scalar(0, rn, double);
+        if exponent != 0 {
+            self.scale(double, exponent);
+        }
         if mode != TRUNCATE {
             self.round_scalar(double, mode);
         }
@@ -479,7 +504,7 @@ impl Block {
             (true, false) => 0xbf,
             (true, true) => 0xbb,
         };
-        let jumps = vec![self.check_fpcr()];
+        let jumps = Vec::new();
         self.load_scalar(0, reg(w, 10), double);
         self.load_scalar(1, reg(w, 5), double);
         self.load_scalar(2, reg(w, 16), double);
@@ -546,7 +571,7 @@ impl Block {
     }
 
     /// Inverts XMM0. Uses XMM1.
-    fn invert(&mut self) {
+    pub(super) fn invert(&mut self) {
         self.a.sse(P66, false, &[0x0f, 0x76], 1, 1);
         self.a.sse(P66, false, &[0x0f, 0xef], 0, 1);
     }
@@ -607,13 +632,13 @@ impl Block {
                 if !self.features.fma {
                     return false;
                 }
-                let jumps = vec![self.check_fpcr()];
+                let jumps = Vec::new();
                 self.load_vec(2, rm, full);
                 return self.packed_mul_add(w, pc, double, alternate, jumps);
             }
             (0x1c, _, _) if u || !alternate => {
                 // Comparisons. Greater is less with the operands swapped, which is false for NaNs as it should be.
-                let jumps = vec![self.check_fpcr()];
+                let jumps = Vec::new();
                 let (a, b, kind) = if u { (rm, rn, if alternate { 1 } else { 2 }) } else { (rn, rm, 0) };
                 self.load_vec(0, a, full);
                 self.load_vec(1, b, full);
@@ -625,7 +650,7 @@ impl Block {
             }
             _ => return false,
         };
-        let jumps = vec![self.check_fpcr()];
+        let jumps = Vec::new();
         self.load_vec(0, rn, full);
         self.load_vec(1, rm, full);
         self.a.sse(packed(double), false, &[0x0f, op], 0, 1);
@@ -653,7 +678,7 @@ impl Block {
         }
         let (high, low) = (bits(w, 11, 1), bits(w, 21, 1));
         let at = if double { high as i32 * 8 } else { (high << 1 | low) as i32 * 4 };
-        let jumps = vec![self.check_fpcr()];
+        let jumps = Vec::new();
         // Copies the element to all lanes.
         self.a.sse_mem(scalar(double), false, &[0x0f, 0x10], 2, RBX, v(reg(w, 16)) + at);
         self.a.sse(packed(double), false, &[0x0f, 0xc6], 2, 2);
@@ -880,7 +905,7 @@ impl Block {
             }
             // FCVTZS
             (0x1b, false, 2) => {
-                let mut jumps = vec![self.check_fpcr()];
+                let mut jumps = Vec::new();
                 self.load_vec(0, rn, full);
                 self.a.sse(PF3, false, &[0x0f, 0x5b], 0, 0);
                 // Lanes that did not fit are the smallest integer.
@@ -895,7 +920,7 @@ impl Block {
             }
             // FSQRT
             (0x1f, true, 2 | 3) if full || !double => {
-                let jumps = vec![self.check_fpcr()];
+                let jumps = Vec::new();
                 self.load_vec(0, rn, full);
                 self.a.sse(packed(double), false, &[0x0f, 0x51], 0, 0);
                 self.finish_vector(w, pc, double, jumps)

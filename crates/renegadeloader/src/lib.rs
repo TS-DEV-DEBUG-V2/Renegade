@@ -131,6 +131,8 @@ pub struct Npdm {
     pub priority: u8,
     pub core: u8,
     pub stack_size: u32,
+    /// Memory that the kernel keeps for the page tables of a program that places its memory itself.
+    pub system_resource: u32,
 }
 
 pub fn npdm(file: &[u8]) -> Result<Npdm, Error> {
@@ -145,6 +147,7 @@ pub fn npdm(file: &[u8]) -> Result<Npdm, Error> {
         priority: header[0xe],
         core: header[0xf],
         stack_size: u32_at(file, 0x1c)? as u32,
+        system_resource: u32_at(file, 0x14)? as u32,
     })
 }
 
@@ -253,7 +256,7 @@ mod tests {
         put(&mut f, 0x1c, 0x10_0000);
         put(&mut f, 0x70, 0x80);
         put(&mut f, 0x90, 0x1234);
-        assert_eq!(npdm(&f), Ok(Npdm { program_id: 0x1234, priority: 44, core: 1, stack_size: 0x10_0000 }));
+        assert_eq!(npdm(&f), Ok(Npdm { program_id: 0x1234, priority: 44, core: 1, stack_size: 0x10_0000, system_resource: 0 }));
         assert_eq!(npdm(&f[..0x94]), Err(Error::Truncated));
     }
 

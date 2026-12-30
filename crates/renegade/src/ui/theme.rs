@@ -156,69 +156,20 @@ pub struct Look {
     pub radius: u8,
 }
 
-pub const PLAIN: Look = Look { fill: RAISED, over: Color32::from_rgb(58, 51, 68), text: TEXT, radius: 9 };
-pub const STRONG: Look = Look { fill: RED, over: Color32::from_rgb(255, 88, 82), text: Color32::WHITE, radius: 12 };
-pub const CHOSEN: Look = Look { fill: DARK_RED, over: Color32::from_rgb(160, 30, 50), text: TEXT, radius: 9 };
+pub const PLAIN: Look = Look { fill: RAISED, over: Color32::from_rgb(58, 51, 68), text: TEXT, radius: 12 };
+pub const STRONG: Look = Look { fill: RED, over: Color32::from_rgb(255, 88, 82), text: Color32::WHITE, radius: 16 };
+pub const CHOSEN: Look = Look { fill: DARK_RED, over: Color32::from_rgb(160, 30, 50), text: TEXT, radius: 12 };
 
-/// Paints a button that answers: it grows and glows under the pointer, gives way when pressed, and a ring goes out from
-/// where it was clicked. Returns the place for what is on it, which itself never moves.
+/// Paints a button, and returns the place for what is on it.
 pub fn paint_button(ui: &Ui, response: &Response, look: Look) -> Rect {
-    const RIPPLE: f32 = 0.45;
-    let context = ui.ctx();
-    let rect = response.rect;
-    let is_over = response.enabled() && (response.hovered() || response.has_focus());
-    let over = ease_out(context.animate_bool_with_time(response.id.with("over"), is_over, 0.22));
-    let down = context.animate_bool_with_time(response.id.with("down"), response.is_pointer_button_down_on(), 0.09);
-    let shape = rect.expand(over * 2.0 - down * 4.0);
-    let painter = ui.painter();
-    if over > 0.0 {
-        let color = mix(look.over, RED, 0.5).gamma_multiply(0.30 * over * (1.0 - down * 0.6));
-        painter.add(egui::Shadow { offset: [0, 5], blur: 22, spread: 0, color }.as_shape(shape, look.radius));
-    }
-    painter.rect_filled(shape, look.radius, mix(mix(look.fill, look.over, over), look.fill, down * 0.5));
-    let edge = Color32::WHITE.gamma_multiply(0.20 * over);
-    painter.rect_stroke(shape, look.radius, Stroke::new(1.0, edge), StrokeKind::Inside);
-
-    // A light goes over it once when the pointer comes.
-    let sweep = context.animate_bool_with_time(response.id.with("sweep"), is_over, 0.55);
-    let inside = painter.with_clip_rect(shape.shrink(1.5));
-    if is_over && sweep < 1.0 {
-        let x = egui::lerp(shape.left() - 30.0..=shape.right() + 30.0, ease_out(sweep));
-        let color = Color32::WHITE.gamma_multiply(0.22 * (sweep * std::f32::consts::PI).sin());
-        let slant = shape.height() * 0.35;
-        for (width, part) in [(26.0, 0.45), (12.0, 1.0)] {
-            let ends = [pos2(x + slant, shape.top()), pos2(x - slant, shape.bottom())];
-            inside.line_segment(ends, Stroke::new(width, color.gamma_multiply(part)));
-        }
-    }
-    let id = response.id.with("ripple");
-    if response.clicked() {
-        let at = response.interact_pointer_pos().unwrap_or(rect.center());
-        // Not inside of the other call, which would wait for itself.
-        let now = context.input(|i| i.time);
-        context.data_mut(|d| d.insert_temp(id, (at, now)));
-    }
-    if let Some((at, since)) = context.data(|d| d.get_temp::<(egui::Pos2, f64)>(id)) {
-        let t = (context.input(|i| i.time) - since) as f32 / RIPPLE;
-        if t < 1.0 {
-            let color = Color32::WHITE.gamma_multiply(0.26 * (1.0 - t));
-            inside.circle_filled(at, ease_out(t) * rect.width().max(rect.height()), color);
-            context.request_repaint();
-        } else {
-            context.data_mut(|d| d.remove::<(egui::Pos2, f64)>(id));
-        }
-    }
-    if response.has_focus() {
-        focus_ring(painter, shape, look.radius);
-    }
-    rect
+    super::deep::paint(ui, response, look)
 }
 
 /// A button with a word on it.
 pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
-    let galley = ui.painter().layout_no_wrap(label.into(), text(15.0), look.text);
-    let (rect, response) = ui.allocate_exact_size(galley.size() + vec2(30.0, 14.0), Sense::click());
-    paint_button(ui, &response, look);
+    let galley = ui.painter().layout_no_wrap(label.into(), text(17.0), look.text);
+    let (_, response) = ui.allocate_exact_size(galley.size() + vec2(44.0, 28.0), Sense::click());
+    let rect = paint_button(ui, &response, look);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, look.text);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     response
@@ -228,13 +179,14 @@ pub fn button(ui: &mut Ui, label: &str, look: Look) -> Response {
 pub fn main_button(ui: &mut Ui, rect: Rect, label: &str, enabled: bool) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let response = ui.interact(rect, ui.id().with(("main", label)), sense);
-    if enabled {
-        paint_button(ui, &response, STRONG);
+    let rect = if enabled {
+        paint_button(ui, &response, STRONG)
     } else {
         ui.painter().rect_filled(rect, STRONG.radius, RAISED);
-    }
+        rect
+    };
     let color = if enabled { Color32::WHITE } else { DIM };
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, title(20.0), color);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, title(rect.height() * 0.4), color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     response
 }
@@ -265,10 +217,10 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 /// A setting: what it is on the left, and what changes it on the right.
 pub fn setting<R>(ui: &mut Ui, name: &str, note: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let result = ui.horizontal(|ui| {
-        ui.set_min_height(46.0);
+        ui.set_min_height(58.0);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.set_width((ui.available_width() - 260.0).max(160.0));
+            ui.set_width((ui.available_width() - 340.0).max(160.0));
             ui.add_space(if note.is_empty() { 12.0 } else { 3.0 });
             ui.label(egui::RichText::new(name).size(16.0));
             if !note.is_empty() {

@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 renegadelog.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 pollster = { workspace = true }
 renegademaxwell = { workspace = true }
 wgpu = { workspace = true }

@@ -29,10 +29,14 @@
 
 //! What the 3D engine asks a renderer to do, free of the GPU's own encodings.
 
+use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::sync::Arc;
 
 use crate::shader::Program;
+
+mod jobs;
+pub use jobs::{Job, Storage};
 
 /// A picture that stays with the host's GPU, and only means something to who made it and to who shows it.
 pub type Image = Arc<dyn Any + Send + Sync>;
@@ -41,10 +45,19 @@ pub type Image = Arc<dyn Any + Send + Sync>;
 pub trait Renderer {
     fn clear(&mut self, clear: Clear);
     fn draw(&mut self, draw: Draw);
+    fn compute(&mut self, job: Job);
+    /// What a storage buffer holds now, once all jobs are done.
+    fn storage(&mut self, at: u64, size: u32) -> Option<Vec<u8>>;
     /// Replaces what a texture holds.
     fn upload(&mut self, texture: TextureKey, data: &[u8]);
     /// Whether something was drawn on the surface at this address.
     fn has_target(&self, at: u64) -> bool;
+    /// What was drawn on the surface at this address, which may also be a depth buffer.
+    fn surface(&self, at: u64) -> Option<Kind>;
+    /// Whether any surface in a range was drawn on.
+    fn has_surfaces(&self, at: u64, size: u64) -> bool;
+    /// Puts surfaces that were drawn on into a texture that has them as parts.
+    fn compose(&mut self, texture: TextureKey, parts: &[Part]);
     /// Guest memory was written by something other than draws.
     fn written(&mut self, at: u64, size: u64);
     /// The target at this address as it is now, and its size. Later draws do not change it.
@@ -53,37 +66,134 @@ pub trait Renderer {
     fn picture(&mut self, at: u64, pixels: &mut Vec<u8>) -> Option<(u32, u32)>;
 }
 
+/// What shaders get out of a texture, or put into a target.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    Float,
+    Depth,
+    Sint,
+    Uint,
+}
+
+/// How a shader looks at a texture.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub enum Shape {
+    Flat,
+    Layers,
+    Cube,
+    CubeLayers,
+    Volume,
+}
+
+impl Shape {
+    pub fn has_layers(self) -> bool {
+        matches!(self, Shape::Layers | Shape::CubeLayers)
+    }
+
+    pub fn is_cube(self) -> bool {
+        matches!(self, Shape::Cube | Shape::CubeLayers)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Format {
     Rgba8,
     Rgba8Srgb,
+    Rgba8Snorm,
+    Rgba8Uint,
+    Rgba8Sint,
     Bgra8,
     Bgra8Srgb,
-    Rgba16Float,
     Rgb10A2,
+    Rgb10A2Uint,
+    Rg11B10Float,
+    Rgb9E5,
     R8,
+    R8Snorm,
+    R8Uint,
+    R8Sint,
     Rg8,
+    Rg8Snorm,
+    Rg8Uint,
+    Rg8Sint,
+    R16,
+    R16Snorm,
+    R16Uint,
+    R16Sint,
+    R16Float,
+    Rg16,
+    Rg16Snorm,
+    Rg16Uint,
+    Rg16Sint,
+    Rg16Float,
+    Rgba16,
+    Rgba16Snorm,
+    Rgba16Uint,
+    Rgba16Sint,
+    Rgba16Float,
+    R32Uint,
+    R32Sint,
+    R32Float,
+    Rg32Uint,
+    Rg32Sint,
+    Rg32Float,
+    Rgba32Uint,
+    Rgba32Sint,
+    Rgba32Float,
     /// Compressed in blocks of 4 by 4.
     Bc1,
+    Bc1Srgb,
     Bc2,
+    Bc2Srgb,
     Bc3,
+    Bc3Srgb,
+    Bc4,
+    Bc4Snorm,
+    Bc5,
+    Bc5Snorm,
+    Bc6,
+    Bc6Signed,
+    Bc7,
+    Bc7Srgb,
+    /// Depth and maybe a stencil, which only draws can make.
+    Depth,
 }
 
 impl Format {
     /// Bytes in a pixel, or in a block for compressed formats.
     pub fn bytes(self) -> u32 {
+        use Format::*;
         match self {
-            Format::R8 => 1,
-            Format::Rg8 => 2,
-            Format::Rgba16Float | Format::Bc1 => 8,
-            Format::Bc2 | Format::Bc3 => 16,
+            R8 | R8Snorm | R8Uint | R8Sint => 1,
+            Rg8 | Rg8Snorm | Rg8Uint | Rg8Sint | R16 | R16Snorm | R16Uint | R16Sint | R16Float => 2,
+            Rgba16 | Rgba16Snorm | Rgba16Uint | Rgba16Sint | Rgba16Float | Rg32Uint | Rg32Sint | Rg32Float => 8,
+            Bc1 | Bc1Srgb | Bc4 | Bc4Snorm => 8,
+            Rgba32Uint | Rgba32Sint | Rgba32Float => 16,
+            _ if self.block() == 4 => 16,
             _ => 4,
         }
     }
 
     /// Pixels on a side of a block.
     pub fn block(self) -> u32 {
-        if matches!(self, Format::Bc1 | Format::Bc2 | Format::Bc3) { 4 } else { 1 }
+        use Format::*;
+        let compressed = matches!(
+            self,
+            Bc1 | Bc1Srgb | Bc2 | Bc2Srgb | Bc3 | Bc3Srgb | Bc4 | Bc4Snorm | Bc5 | Bc5Snorm | Bc6 | Bc6Signed | Bc7 | Bc7Srgb
+        );
+        if compressed { 4 } else { 1 }
+    }
+
+    pub fn kind(self) -> Kind {
+        use Format::*;
+        match self {
+            Depth => Kind::Depth,
+            Rgba8Uint | Rgb10A2Uint | R8Uint | Rg8Uint | R16Uint | Rg16Uint | Rgba16Uint | R32Uint | Rg32Uint | Rgba32Uint => {
+                Kind::Uint
+            }
+            Rgba8Sint | R8Sint | Rg8Sint | R16Sint | Rg16Sint | Rgba16Sint | R32Sint | Rg32Sint | Rgba32Sint => Kind::Sint,
+            _ => Kind::Float,
+        }
     }
 }
 
@@ -121,6 +231,17 @@ pub struct TextureKey {
     pub format: Format,
     /// How many sizes there are, each half of the one before.
     pub levels: u32,
+    /// How many layers, or how deep it is.
+    pub layers: u32,
+    pub is_volume: bool,
+}
+
+/// A surface that is one layer and size of a texture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Part {
+    pub at: u64,
+    pub level: u32,
+    pub layer: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -128,25 +249,40 @@ pub enum Wrap {
     Repeat,
     Mirror,
     Clamp,
+    /// Beyond the edge there is only one color.
+    Border,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Border {
+    Transparent,
+    Black,
+    White,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Sampler {
-    pub wrap: [Wrap; 2],
+    pub wrap: [Wrap; 3],
+    pub border: Border,
     pub linear_magnify: bool,
     pub linear_minify: bool,
     /// Whether to blend between sizes. `None` always takes the first one.
     pub linear_levels: Option<bool>,
+    /// The smallest and largest level, in parts of 256.
+    pub levels: [u16; 2],
+    /// For shaders that compare depths.
+    pub compare: Compare,
+    pub anisotropy: u8,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Topology {
     Points,
     Lines,
     Triangles,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Factor {
     Zero,
     One,
@@ -163,7 +299,7 @@ pub enum Factor {
     OneMinusConstant,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Operation {
     Add,
     Subtract,
@@ -175,7 +311,7 @@ pub enum Operation {
 /// Operation and factors for source and target.
 pub type BlendPart = (Operation, Factor, Factor);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Compare {
     Never,
     Less,
@@ -187,7 +323,7 @@ pub enum Compare {
     Always,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Cull {
     Front,
     Back,
@@ -201,7 +337,7 @@ pub struct Depth {
     pub stencil: Option<Stencil>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum StencilOperation {
     Keep,
     Zero,
@@ -214,7 +350,7 @@ pub enum StencilOperation {
 }
 
 /// How one side of triangles is tested, and what happens if the stencil fails, the depth fails, or neither.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct StencilFace {
     pub compare: Compare,
     pub fail: StencilOperation,
@@ -222,7 +358,7 @@ pub struct StencilFace {
     pub pass: StencilOperation,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Stencil {
     pub front: StencilFace,
     pub back: StencilFace,
@@ -232,7 +368,7 @@ pub struct Stencil {
 }
 
 /// How a color target takes new colors.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct ColorState {
     /// For color and alpha.
     pub blend: Option<(BlendPart, BlendPart)>,
@@ -241,13 +377,22 @@ pub struct ColorState {
 }
 
 /// The parts of a draw that a pipeline is made for.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct State {
     pub topology: Topology,
     /// One for each target of the draw.
     pub colors: Vec<ColorState>,
     pub cull: Option<Cull>,
     pub front_is_clockwise: bool,
+    pub bias: Option<Bias>,
+}
+
+/// What is added to the depth of triangles, so that they do not cover each other by accident. The last two are floats.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct Bias {
+    pub constant: i32,
+    pub slope: u32,
+    pub most: u32,
 }
 
 pub struct Draw {
@@ -263,7 +408,15 @@ pub struct Draw {
     /// Contents of binding 0 and of the constant buffers, in the order of the program's bindings.
     pub constants: Vec<Vec<u8>>,
     pub textures: Vec<(TextureKey, Sampler)>,
+    pub storage: Vec<Storage>,
+    /// Textures that the program writes to.
+    pub images: Vec<TextureKey>,
     /// 4 words for each attribute of the program, for each vertex.
     pub vertices: Vec<u8>,
+    /// Which attributes are new for each instance instead, 1 bit for each in the order of the program.
+    pub instanced: u32,
+    /// The same for those, for each instance.
+    pub rows: Vec<u8>,
+    pub instances: u32,
     pub indices: Vec<u32>,
 }

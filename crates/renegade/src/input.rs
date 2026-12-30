@@ -34,9 +34,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gilrs::{Axis, Button, EventType, Gilrs};
-use renegadekernel::{button, Controller};
+use renegadekernel::{button, Controller, Motion};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
+
+use crate::rumble::Rumble;
+use crate::sensors::Sensors;
 
 /// Everything on the console's controller that can be pressed or tilted.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
@@ -65,14 +68,17 @@ pub enum Control {
     RightDown,
     RightLeft,
     RightRight,
+    /// While it is held, the sticks turn the console instead.
+    Tilt,
+    Shake,
 }
 
 use Control::*;
 
 impl Control {
-    pub const ALL: [Control; 24] = [
+    pub const ALL: [Control; 26] = [
         A, B, X, Y, Up, Down, Left, Right, L, R, ZL, ZR, Plus, Minus, LeftStick, RightStick, LeftUp, LeftDown, LeftLeft,
-        LeftRight, RightUp, RightDown, RightLeft, RightRight,
+        LeftRight, RightUp, RightDown, RightLeft, RightRight, Tilt, Shake,
     ];
 
     pub fn name(self) -> &'static str {
@@ -101,6 +107,8 @@ impl Control {
             RightDown => "Right stick down",
             RightLeft => "Right stick left",
             RightRight => "Right stick right",
+            Tilt => "Hold to tilt",
+            Shake => "Shake",
         }
     }
 
@@ -129,7 +137,7 @@ impl Control {
 
     /// Sticks of gamepads always are the console's sticks.
     pub fn is_direction(self) -> bool {
-        self.bit().is_none()
+        self.bit().is_none() && !matches!(self, Tilt | Shake)
     }
 }
 
@@ -169,6 +177,8 @@ impl Default for Bindings {
             (RightDown, KeyCode::KeyG),
             (RightLeft, KeyCode::KeyF),
             (RightRight, KeyCode::KeyH),
+            (Tilt, KeyCode::KeyV),
+            (Shake, KeyCode::Space),
         ];
         // By where they are: the console's A is on the right, where others have B or a circle.
         let pad = [
@@ -194,6 +204,17 @@ impl Default for Bindings {
 }
 
 impl Bindings {
+    /// Gives keys to what earlier versions did not have, unless they do something else already.
+    pub fn complete(&mut self) {
+        let usual = Bindings::default();
+        for control in [Tilt, Shake] {
+            let key = usual.keys[&control];
+            if !self.keys.contains_key(&control) && !self.keys.values().any(|&k| k == key) {
+                self.keys.insert(control, key);
+            }
+        }
+    }
+
     /// Each key does one thing only, so whoever had it before loses it.
     pub fn set_key(&mut self, control: Control, key: KeyCode) {
         self.keys.retain(|_, k| *k != key);
@@ -239,11 +260,23 @@ impl Bindings {
         };
         let [left_x, left_y, right_x, right_y] = pad.axes;
         let held = |c: &Control| !c.is_direction() && self.is_held(*c, keys, pad);
+        let mut left = stick(left_x, left_y, [LeftUp, LeftDown, LeftLeft, LeftRight]);
+        let mut right = stick(right_x, right_y, [RightUp, RightDown, RightLeft, RightRight]);
+        let mut turns = [0.0; 3];
+        if held(&Tilt) {
+            /// As far as hands turn easily, in turns.
+            const MOST: f32 = 0.17;
+            let part = |v: i32| v as f32 / FULL * MOST;
+            // Seen from above, to the right is with the clock, which counts down.
+            turns = [part(right.1), part(left.0), -part(right.0)];
+            (left, right) = ((0, 0), (0, 0));
+        }
         Controller {
             buttons: Control::ALL.iter().filter(|c| held(c)).filter_map(|c| c.bit()).fold(0, |all, bit| all | bit),
-            left: stick(left_x, left_y, [LeftUp, LeftDown, LeftLeft, LeftRight]),
-            right: stick(right_x, right_y, [RightUp, RightDown, RightLeft, RightRight]),
+            left,
+            right,
             touches: Default::default(),
+            motion: Motion::Posture { turns, is_shaken: held(&Shake) },
         }
     }
 }
@@ -301,16 +334,20 @@ pub struct Pad {
 
 /// Shared with the thread that listens to gamepads.
 #[derive(Clone, Default)]
-pub struct Pads(Arc<Mutex<Pad>>);
+pub struct Pads {
+    now: Arc<Mutex<Pad>>,
+    pub rumble: Rumble,
+    pub sensors: Sensors,
+}
 
 impl Pads {
     pub fn now(&self) -> Pad {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.now.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Listens from now on. `changed` gets the button that was just pressed, if it was one.
     pub fn listen(&self, changed: impl Fn(Option<Button>) -> bool + Send + 'static) {
-        let shared = self.0.clone();
+        let shared = self.clone();
         let started = std::thread::Builder::new().name("gamepads".into()).spawn(move || listen(&shared, changed));
         if let Err(error) = started {
             renegadelog::warn!(Input, "Gamepads do not work: {error}");
@@ -318,7 +355,7 @@ impl Pads {
     }
 }
 
-fn listen(shared: &Mutex<Pad>, changed: impl Fn(Option<Button>) -> bool) {
+fn listen(shared: &Pads, changed: impl Fn(Option<Button>) -> bool) {
     const PATIENCE: Duration = Duration::from_secs(2);
     let mut gilrs = match Gilrs::new() {
         Ok(gilrs) => gilrs,
@@ -329,6 +366,8 @@ fn listen(shared: &Mutex<Pad>, changed: impl Fn(Option<Button>) -> bool) {
         renegadelog::info!(Input, "Starting using \"{}\"", pad.name());
         current = Some(id);
     }
+    // The one whose motors and sensors are used.
+    let mut ready = None;
     let mut told = false;
     loop {
         // The first round tells about gamepads that were there from the start.
@@ -354,6 +393,13 @@ fn listen(shared: &Mutex<Pad>, changed: impl Fn(Option<Button>) -> bool) {
                 _ => {}
             }
         }
+        if current != ready {
+            ready = current;
+            shared.rumble.attach(&mut gilrs, current);
+            if let Some(pad) = current.and_then(|id| gilrs.connected_gamepad(id)) {
+                shared.sensors.look(pad.vendor_id());
+            }
+        }
         let state = current.and_then(|id| gilrs.connected_gamepad(id)).map(|pad| {
             let all = [
                 Button::South, Button::East, Button::North, Button::West, Button::C, Button::Z, Button::LeftTrigger,
@@ -367,7 +413,7 @@ fn listen(shared: &Mutex<Pad>, changed: impl Fn(Option<Button>) -> bool) {
                 axes: [Axis::LeftStickX, Axis::LeftStickY, Axis::RightStickX, Axis::RightStickY].map(|a| pad.value(a)),
             }
         });
-        *shared.lock().unwrap_or_else(PoisonError::into_inner) = state.unwrap_or_default();
+        *shared.now.lock().unwrap_or_else(PoisonError::into_inner) = state.unwrap_or_default();
         if !changed(pressed) {
             // The window is gone.
             return;
@@ -392,6 +438,25 @@ mod tests {
         pad.axes[0] = 0.56;
         let half = b.controller(&[], &pad).left.0;
         assert!((15000..18000).contains(&half), "{half}");
+    }
+
+    #[test]
+    fn sticks_turn_the_console() {
+        let b = Bindings::default();
+        let pad = Pad { axes: [0.0, 0.0, 1.0, 0.0], ..Pad::default() };
+        let c = b.controller(&[KeyCode::KeyV, KeyCode::Space], &pad);
+        let Motion::Posture { turns, is_shaken } = c.motion else { panic!("no posture") };
+        assert!(turns[2] < -0.1 && turns[0] == 0.0 && is_shaken && c.right == (0, 0), "{c:?}");
+        assert_eq!(b.controller(&[], &pad).motion, Motion::default());
+    }
+
+    #[test]
+    fn new_controls_get_keys_that_are_free() {
+        let mut b = Bindings::default();
+        b.keys.remove(&Shake);
+        b.set_key(A, KeyCode::KeyV);
+        b.complete();
+        assert_eq!((b.keys.get(&Shake), b.keys.get(&Tilt)), (Some(&KeyCode::Space), None));
     }
 
     #[test]

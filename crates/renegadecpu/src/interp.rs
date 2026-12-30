@@ -31,13 +31,13 @@
 
 use crate::decode::{decode, Addr, Binary, Field, Inst, Kind, Logic, Operand, Shift, Unary, Wide};
 use crate::mem::{Fault, Memory};
-use crate::{Cpu, Flags, Stop, SP};
+use crate::{Cpu, Exclusive, Flags, Stop, SP};
 
-const NZCV: u16 = 0xda10;
+pub(crate) const NZCV: u16 = 0xda10;
 const FPCR: u16 = 0xda20;
 const FPSR: u16 = 0xda21;
-const TPIDR: u16 = 0xde82;
-const TPIDRRO: u16 = 0xde83;
+pub(crate) const TPIDR: u16 = 0xde82;
+pub(crate) const TPIDRRO: u16 = 0xde83;
 const CTR: u16 = 0xd801;
 const DCZID: u16 = 0xd807;
 const CNTFRQ: u16 = 0xdf00;
@@ -425,7 +425,7 @@ pub fn execute(cpu: &mut Cpu, mem: &mut Memory, inst: Inst) -> Result<(), Stop> 
         Inst::LoadExclusive { size, pair, rt, rt2, rn } => {
             let at = cpu.x[rn as usize];
             let v = load(mem, at, size + pair as u8)?;
-            cpu.exclusive = Some((at, size + pair as u8, v));
+            cpu.exclusive = Exclusive { at, bytes: 1 << (size + pair as u8), value: v };
             if pair {
                 let width = 8u32 << size;
                 cpu.set(rt, (v & ((1 << width) - 1)) as u64);
@@ -437,15 +437,13 @@ pub fn execute(cpu: &mut Cpu, mem: &mut Memory, inst: Inst) -> Result<(), Stop> 
         Inst::StoreExclusive { size, pair, rs, rt, rt2, rn } => {
             let at = cpu.x[rn as usize];
             let total = size + pair as u8;
-            let held = match cpu.exclusive {
-                Some((addr, held_size, v)) if (addr, held_size) == (at, total) => load(mem, at, total)? == v,
-                _ => false,
-            };
+            let last = cpu.exclusive;
+            let held = last.at == at && last.bytes == 1 << total && load(mem, at, total)? == last.value;
             if held {
                 let v = if pair { join(size, cpu.r(rt), cpu.r(rt2)) } else { cpu.r(rt) as u128 };
                 store(mem, at, total, v)?;
             }
-            cpu.exclusive = None;
+            cpu.exclusive = Exclusive::default();
             cpu.set(rs, !held as u64);
         }
 
@@ -455,7 +453,7 @@ pub fn execute(cpu: &mut Cpu, mem: &mut Memory, inst: Inst) -> Result<(), Stop> 
         }
         Inst::Brk(n) => return Err(Stop::Break(n)),
         Inst::Nop => {}
-        Inst::ClearExclusive => cpu.exclusive = None,
+        Inst::ClearExclusive => cpu.exclusive = Exclusive::default(),
         Inst::ZeroCacheLine { rt } => mem.write(cpu.r(rt) & !(CACHE_LINE - 1), [0; CACHE_LINE as usize])?,
         Inst::ReadSystem { reg, rt } => {
             let v = match reg {

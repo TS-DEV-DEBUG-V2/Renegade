@@ -29,6 +29,7 @@
 
 //! What shows first in the terminal.
 
+use std::fmt::Write;
 use std::io::IsTerminal;
 
 use renegadelog::{has_colors, paint, width};
@@ -43,9 +44,24 @@ pub fn print(engine: &str) {
     if std::io::stderr().is_terminal() && has_colors() {
         eprint!("{CLEAR}");
     }
-    let about = format!("Renegade {}  •  Nintendo Switch emulator  •  {engine}  •  WebGPU", env!("CARGO_PKG_VERSION"));
-    eprintln!("\n{}\n{}", art(width(), has_colors()), color_line(&about, (235, 235, 240), has_colors()));
-    eprintln!();
+    let colors = has_colors();
+    let facts = [&format!("Renegade {}", env!("CARGO_PKG_VERSION")), "Nintendo Switch emulator", engine, "WebGPU"];
+    eprintln!("\n{}\n\n{}\n", art(width(), colors), tags(&facts, colors));
+}
+
+/// Facts next to each other, each on a darker red.
+fn tags(facts: &[&str], colors: bool) -> String {
+    if !colors {
+        return format!(" {}", facts.join("  |  "));
+    }
+    let mut out = " ".to_string();
+    for (i, fact) in facts.iter().enumerate() {
+        let shade = 1.0 - i as f32 * 0.22;
+        let [r, g, b] = [225.0, 45.0, 60.0].map(|c: f32| (c * shade) as u8);
+        write!(out, "\x1b[1;48;2;{r};{g};{b}m").expect("strings take everything");
+        paint(&mut out, (255, 240, 240), &format!("  {fact}  "));
+    }
+    out + "\x1b[0m"
 }
 
 fn color_line(text: &str, color: (u8, u8, u8), colors: bool) -> String {
@@ -99,6 +115,7 @@ mod tests {
         }
         let both = art(120, false);
         assert!(both.lines().count() == 12 && both.lines().last().is_some_and(|l| l.ends_with("▀▀▀▀▀▀▀  ▀▀▀▀▀▀▀")));
+        assert!(tags(&["a", "b"], true).ends_with("  b  \x1b[0m") && tags(&["a", "b"], false) == " a  |  b");
         assert!(art(120, true).contains("\x1b[38;2;255;75;75m"));
     }
 }

@@ -34,6 +34,9 @@
 
 use std::collections::BTreeMap;
 
+/// Compiled code may reach this many bytes past both ends of the window, where there is never anything.
+pub const GUARD: i32 = 1 << 16;
+
 #[cfg(windows)]
 mod os {
     use std::ffi::{c_char, c_void};
@@ -128,20 +131,32 @@ mod os {
         }
     }
 
-    pub fn reserve(size: usize) -> Option<*mut u8> {
+    /// Reserves addresses, with more before and after that stay empty.
+    pub fn reserve(size: usize, guard: usize) -> Option<*mut u8> {
         let f = placeholders()?;
         // SAFETY: only reserves new addresses.
         let at = unsafe {
             let process = GetCurrentProcess();
-            (f.allocate)(process, std::ptr::null_mut(), size, RESERVE | PLACEHOLDER, NO_ACCESS, std::ptr::null_mut(), 0)
+            (f.allocate)(process, std::ptr::null_mut(), size + 2 * guard, RESERVE | PLACEHOLDER, NO_ACCESS, std::ptr::null_mut(), 0)
         };
-        (!at.is_null()).then_some(at.cast())
+        if at.is_null() {
+            return None;
+        }
+        // SAFETY: cuts the new range into the guards and the middle, which has to be a range of its own.
+        unsafe {
+            let middle = at.cast::<u8>().add(guard);
+            VirtualFree(at, guard, RELEASE | PRESERVE);
+            VirtualFree(middle.cast(), size, RELEASE | PRESERVE);
+            Some(middle)
+        }
     }
 
     /// # Safety
     /// The whole range came from `reserve` and has no views.
-    pub unsafe fn release(at: *mut u8, _size: usize) {
-        VirtualFree(at.cast(), 0, RELEASE);
+    pub unsafe fn release(at: *mut u8, size: usize, guard: usize) {
+        for part in [at.sub(guard), at, at.add(size)] {
+            VirtualFree(part.cast(), 0, RELEASE);
+        }
     }
 
     /// Shows part of a section in a reserved range. `alone` if the range is all of a free one.
@@ -243,15 +258,16 @@ mod os {
         }
     }
 
-    pub fn reserve(size: usize) -> Option<*mut u8> {
+    /// Reserves addresses, with more before and after that stay empty.
+    pub fn reserve(size: usize, guard: usize) -> Option<*mut u8> {
         // SAFETY: only reserves new addresses.
-        unsafe { try_map(std::ptr::null_mut(), size, 0, RESERVED, -1, 0) }
+        unsafe { try_map(std::ptr::null_mut(), size + 2 * guard, 0, RESERVED, -1, 0).map(|at| at.add(guard)) }
     }
 
     /// # Safety
     /// The whole range came from `reserve`, and nothing uses it any more.
-    pub unsafe fn release(at: *mut u8, size: usize) {
-        munmap(at.cast(), size);
+    pub unsafe fn release(at: *mut u8, size: usize, guard: usize) {
+        munmap(at.sub(guard).cast(), size + 2 * guard);
     }
 
     /// Shows part of a section in a reserved range.
@@ -304,11 +320,11 @@ mod os {
         }
     }
 
-    pub fn reserve(_size: usize) -> Option<*mut u8> {
+    pub fn reserve(_size: usize, _guard: usize) -> Option<*mut u8> {
         None
     }
 
-    pub unsafe fn release(_at: *mut u8, _size: usize) {}
+    pub unsafe fn release(_at: *mut u8, _size: usize, _guard: usize) {}
 
     pub unsafe fn map(_at: *mut u8, _size: usize, _section: &Section, _offset: u64, _writable: bool, _alone: bool) -> bool {
         false
@@ -357,7 +373,7 @@ pub struct Window {
 impl Window {
     /// `None` if the host cannot do this.
     pub fn new(size: u64) -> Option<Window> {
-        let base = os::reserve(usize::try_from(size).ok()?)?;
+        let base = os::reserve(usize::try_from(size).ok()?, GUARD as usize)?;
         Some(Window { base, size, views: BTreeMap::new(), free: BTreeMap::from([(0, size)]) })
     }
 
@@ -425,6 +441,6 @@ impl Drop for Window {
             self.hide(start);
         }
         // SAFETY: nothing is shown any more, so this is one free range.
-        unsafe { os::release(self.base, self.size as usize) }
+        unsafe { os::release(self.base, self.size as usize, GUARD as usize) }
     }
 }

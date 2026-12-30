@@ -29,22 +29,31 @@
 
 //! A renderer on a thread of its own, so that the guest goes on while its last picture is still being drawn.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-use renegademaxwell::render::{Clear, Draw, Image, Renderer, Target, TextureKey};
+use renegademaxwell::render::{Clear, Draw, Image, Job as Compute, Kind, Part, Renderer, Target, TextureKey};
 
-use crate::render::is_screen;
-use crate::GpuRenderer;
+use crate::render::{is_screen, Announcer};
+use crate::{Builder, GpuRenderer};
 
 /// How much work can wait. The guest stops when it is more, and also when it is a whole picture ahead.
 const MOST_WAITING: usize = 2048;
 
+/// How many pictures can wait while a program loads.
+const MOST_PICTURES: usize = 3;
+/// A program that takes longer than this for a picture is not being played.
+const SLOW: Duration = Duration::from_millis(100);
+
 enum Job {
     Clear(Clear),
     Draw(Draw),
+    Compute(Compute),
+    Storage(u64, u32, SyncSender<Option<Vec<u8>>>),
     Upload(TextureKey, Vec<u8>),
+    Compose(TextureKey, Vec<Part>),
     Written(u64, u64),
     Image(u64, Promise),
     Picture(u64, SyncSender<Option<(Vec<u8>, (u32, u32))>>),
@@ -74,18 +83,37 @@ pub fn texture_of(image: &Image) -> Option<wgpu::Texture> {
 /// Hands everything to a `GpuRenderer` elsewhere, and only knows itself what the guest has to be told at once.
 pub struct AheadRenderer {
     jobs: SyncSender<Job>,
-    targets: HashMap<u64, Target>,
-    /// The picture before, which has to be ready before another one starts.
-    last: Option<Arc<Late>>,
+    targets: BTreeMap<u64, Target>,
+    /// Addresses of depth buffers.
+    depths: BTreeSet<u64>,
+    /// Pictures that may not be ready. Usually only the one before.
+    last: Vec<Arc<Late>>,
+    /// When the guest asked for the one before.
+    asked: Instant,
+    announcer: Announcer,
 }
 
 impl AheadRenderer {
     /// `None` if there cannot be another thread.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Option<AheadRenderer> {
+        let builder = Builder::new(device.clone());
+        AheadRenderer::with(device, queue, builder)
+    }
+
+    /// With what builds the pipelines, which can be the same for several renderers.
+    pub fn with(device: wgpu::Device, queue: wgpu::Queue, builder: Arc<Builder>) -> Option<AheadRenderer> {
         let (jobs, waiting) = sync_channel(MOST_WAITING);
-        let work = move || run(GpuRenderer::new(device, queue), waiting);
+        let renderer = GpuRenderer::with(device, queue, builder.clone());
+        let work = move || run(renderer, waiting);
         std::thread::Builder::new().name("renderer".into()).spawn(work).ok()?;
-        Some(AheadRenderer { jobs, targets: HashMap::new(), last: None })
+        Some(AheadRenderer {
+            jobs,
+            targets: BTreeMap::new(),
+            depths: BTreeSet::new(),
+            last: Vec::new(),
+            asked: Instant::now(),
+            announcer: Announcer::new(builder),
+        })
     }
 
     fn send(&self, job: Job) {
@@ -104,7 +132,12 @@ fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>) {
         match job {
             Job::Clear(clear) => renderer.clear(clear),
             Job::Draw(draw) => renderer.draw(draw),
+            Job::Compute(job) => renderer.compute(job),
+            Job::Storage(at, size, answer) => {
+                let _ = answer.send(renderer.storage(at, size));
+            }
             Job::Upload(key, data) => renderer.upload(key, &data),
+            Job::Compose(key, parts) => renderer.compose(key, &parts),
             Job::Written(at, size) => renderer.written(at, size),
             Job::Image(at, promise) => {
                 let _ = promise.0 .0.set(renderer.image(at).map(|(image, _)| image));
@@ -118,19 +151,47 @@ fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>) {
     }
 }
 
+impl AheadRenderer {
+    /// Remembers what is where now. Memory that had a picture in it can become a depth buffer, and the other way around.
+    fn drawn(&mut self, targets: impl IntoIterator<Item = Target>, depth: Option<u64>) {
+        for target in targets {
+            self.depths.remove(&target.at);
+            self.targets.insert(target.at, target);
+        }
+        if let Some(at) = depth {
+            self.targets.remove(&at);
+            self.depths.insert(at);
+        }
+    }
+}
+
 impl Renderer for AheadRenderer {
     fn clear(&mut self, clear: Clear) {
-        self.targets.extend(clear.target.map(|t| (t.at, t)));
+        self.drawn(clear.target, clear.depth.map(|d| d.0).or(clear.stencil.map(|s| s.0)));
+        self.announcer.clear(&clear);
         self.send(Job::Clear(clear));
     }
 
     fn draw(&mut self, draw: Draw) {
-        // The renderer refuses these, and makes no targets for them.
-        let is_circle = draw.textures.iter().any(|(key, _)| draw.targets.iter().flatten().any(|t| t.at == key.at));
-        if !is_circle {
-            self.targets.extend(draw.targets.iter().flatten().map(|t| (t.at, *t)));
-        }
+        self.drawn(draw.targets.iter().flatten().copied(), draw.depth.map(|d| d.at));
+        self.announcer.draw(&draw);
         self.send(Job::Draw(draw));
+    }
+
+    fn compute(&mut self, job: Compute) {
+        // Flat images become surfaces.
+        for i in job.images.iter().filter(|i| i.layers == 1 && !i.is_volume) {
+            self.depths.remove(&i.at);
+            self.targets.insert(i.at, Target { at: i.at, width: i.width, height: i.height, format: i.format });
+        }
+        self.announcer.job(&job);
+        self.send(Job::Compute(job));
+    }
+
+    fn storage(&mut self, at: u64, size: u32) -> Option<Vec<u8>> {
+        let (answer, answered) = sync_channel(1);
+        self.send(Job::Storage(at, size, answer));
+        answered.recv().ok()?
     }
 
     fn upload(&mut self, texture: TextureKey, data: &[u8]) {
@@ -141,10 +202,28 @@ impl Renderer for AheadRenderer {
         self.targets.contains_key(&at)
     }
 
+    fn surface(&self, at: u64) -> Option<Kind> {
+        let color = self.targets.get(&at).map(|t| t.format.kind());
+        color.or_else(|| self.depths.contains(&at).then_some(Kind::Depth))
+    }
+
+    fn has_surfaces(&self, at: u64, size: u64) -> bool {
+        // Programs write many single words, and most cannot be the start of anything.
+        const ALIGNMENT: u64 = 64;
+        if (at + size.max(1) - 1) / ALIGNMENT * ALIGNMENT < at {
+            return false;
+        }
+        self.targets.range(at..at.saturating_add(size)).next().is_some() || self.depths.range(at..at.saturating_add(size)).next().is_some()
+    }
+
+    fn compose(&mut self, texture: TextureKey, parts: &[Part]) {
+        self.send(Job::Compose(texture, parts.to_vec()));
+    }
+
     fn written(&mut self, at: u64, size: u64) {
-        let before = self.targets.len();
-        self.targets.retain(|t, _| !(at..at + size).contains(t));
-        if self.targets.len() != before {
+        if self.has_surfaces(at, size) {
+            self.targets.retain(|t, _| !(at..at + size).contains(t));
+            self.depths.retain(|t| !(at..at + size).contains(t));
             self.send(Job::Written(at, size));
         }
     }
@@ -154,9 +233,15 @@ impl Renderer for AheadRenderer {
         let late = Arc::new(Late::default());
         self.send(Job::Image(at, Promise(late.clone())));
         // No more than a picture ahead, or what is seen would lag behind what is pressed.
-        if let Some(last) = self.last.replace(late.clone()) {
-            last.0.wait();
+        // Where a program loads, nothing is pressed, and it only has to get done.
+        let is_loading = self.asked.elapsed() > SLOW;
+        self.last.retain(|late| late.0.get().is_none());
+        let most = if is_loading { MOST_PICTURES } else { 1 };
+        while self.last.len() >= most {
+            self.last.remove(0).0.wait();
         }
+        self.last.push(late.clone());
+        self.asked = Instant::now();
         Some((late, [target.width, target.height]))
     }
 

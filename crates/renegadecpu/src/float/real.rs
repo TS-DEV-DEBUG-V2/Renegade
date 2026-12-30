@@ -153,7 +153,9 @@ macro_rules! real {
                         Round::Up => x.ceil(),
                         Round::Down => x.floor(),
                         Round::Zero => x.trunc(),
-                        Round::Away => x.round(),
+                        // Not `round`, which on some hosts gets the last number below a half wrong.
+                        Round::Away if (x - x.trunc()).abs() >= 0.5 => x.trunc() + (1.0 as $float).copysign(x),
+                        Round::Away => x.trunc(),
                     })
                     .to_bits()
                 })

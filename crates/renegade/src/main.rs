@@ -27,6 +27,7 @@
 //
 // ==================================================================================================
 
+mod accounts;
 mod app;
 mod banner;
 mod data;
@@ -34,6 +35,9 @@ mod input;
 mod launch;
 mod library;
 mod png;
+mod remote;
+mod rumble;
+mod sensors;
 mod settings;
 mod sound;
 mod ui;
@@ -47,8 +51,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use launch::{describe, report, Launcher, Monitor};
-use renegadekernel::{button, Controller, End, EngineKind};
+use renegadekernel::{Controller, End, EngineKind, Frame};
 use renegaderender::Gpu;
+use remote::{Command, Remote};
 use settings::{Detail, Network, Saved};
 use sound::Sound;
 
@@ -60,7 +65,10 @@ Without a file, the launcher opens. Games have to be decrypted already. A game f
   --interpreter            do not use the JIT
   --screenshot <file.png>  run for some seconds without a window and save the last picture
   --seconds <n>            how long that is, 5 by default
-  --press <button>@<n>     then also press a button after n seconds, as in A@2.5. Can be repeated
+  --press <button>@<n>     then also press a button after n seconds, as in A@2.5, STICK-LEFT@3 or, for the
+                           touchscreen, 640,360@4. Can be repeated
+  --remote <file.txt>      take presses, picture <file.png> and quit from lines that are added to a file
+  --every <n>              save a picture every n seconds too
   --sound <file.wav>       save the sound to a file instead of playing it
   --network <off|local|open>  off by default. With local, programs can connect to others, but only this
                            computer can connect to them. With open, others can too
@@ -77,8 +85,6 @@ Esc opens the menu, F3 shows the speed, F11 changes to full screen and back, F12
 Four fingers on the screen, or Home or both sticks of a gamepad, open the menu as well. Keys and buttons can be chosen
 in the launcher.";
 
-/// How long a scripted button is held.
-const PRESS_TIME: Duration = Duration::from_millis(120);
 const SLICE: Duration = Duration::from_millis(4);
 
 fn main() -> ExitCode {
@@ -103,7 +109,10 @@ fn main() -> ExitCode {
 struct Script {
     file: PathBuf,
     length: Duration,
-    presses: Vec<(Duration, u64)>,
+    presses: Vec<(Duration, Controller)>,
+    remote: Option<Remote>,
+    /// Time between more pictures on the way, which have their second in their name.
+    every: Option<Duration>,
 }
 
 fn run() -> Result<bool, Box<dyn Error>> {
@@ -114,6 +123,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
     let mut fullscreen = false;
     let mut length = Duration::from_secs(5);
     let mut presses = Vec::new();
+    let mut every = None;
+    let mut remote = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(USAGE);
@@ -143,6 +154,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
             Some("--screenshot") => file = Some(PathBuf::from(value()?)),
             Some("--sound") => sound = Some(PathBuf::from(value()?)),
             Some("--seconds") => length = seconds(&text(value()?)?)?,
+            Some("--every") => every = Some(seconds(&text(value()?)?)?),
+            Some("--remote") => remote = Some(Remote::new(PathBuf::from(value()?))),
             Some("--press") => presses.push(press(&text(value()?)?)?),
             Some(option) if option.starts_with("--") => return Err(USAGE.into()),
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
@@ -162,7 +175,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             renegadelog::error!(Gpu, "There is no usable GPU, so nothing in 3D will show");
         }
         let launcher = Launcher::new(path.ok_or(USAGE)?, card, engine, sound, network, gpu)?;
-        return match run_script(launcher, Script { file, length, presses })? {
+        return match run_script(launcher, Script { file, length, presses, every, remote })? {
             Some((end, text)) if end != End::Exited => Err(format!("Stopped: {text}").into()),
             _ => goodbye(),
         };
@@ -213,41 +226,43 @@ fn seconds(text: &str) -> Result<Duration, Box<dyn Error>> {
     Ok(Duration::try_from_secs_f64(text.parse()?)?)
 }
 
-fn press(text: &str) -> Result<(Duration, u64), Box<dyn Error>> {
+fn press(text: &str) -> Result<(Duration, Controller), Box<dyn Error>> {
     let (name, at) = text.split_once('@').ok_or(USAGE)?;
-    let button = match name.to_ascii_uppercase().as_str() {
-        "A" => button::A,
-        "B" => button::B,
-        "X" => button::X,
-        "Y" => button::Y,
-        "L" => button::L,
-        "R" => button::R,
-        "ZL" => button::ZL,
-        "ZR" => button::ZR,
-        "PLUS" => button::PLUS,
-        "MINUS" => button::MINUS,
-        "LEFT" => button::LEFT,
-        "UP" => button::UP,
-        "RIGHT" => button::RIGHT,
-        "DOWN" => button::DOWN,
-        _ => return Err(format!("there is no button {name:?}").into()),
-    };
-    Ok((seconds(at)?, button))
+    Ok((seconds(at)?, remote::press(name)?))
 }
 
 /// Runs without a window. Returns how the program ended, or `None` if time ran out first.
-fn run_script(mut launcher: Launcher, script: Script) -> Result<Option<(End, String)>, Box<dyn Error>> {
+fn run_script(mut launcher: Launcher, mut script: Script) -> Result<Option<(End, String)>, Box<dyn Error>> {
+    launcher.prepare(|_, _| true);
     let mut process = launcher.first()?;
     let start = Instant::now();
     let (mut last, mut total) = (None, 0);
     let mut monitor = Monitor::default();
+    let mut pictures = 1;
     let ended = loop {
         let now = start.elapsed();
+        if script.every.is_some_and(|every| now >= every * pictures) {
+            pictures += 1;
+            let mut frame = process.frame().0.clone();
+            let name = format!("{}-{}.png", script.file.with_extension("").display(), now.as_secs());
+            save_picture(&launcher, &mut frame, Path::new(&name))?;
+        }
         if now >= script.length {
             break None;
         }
-        let held = script.presses.iter().filter(|(at, _)| (*at..*at + PRESS_TIME).contains(&now));
-        process.set_controller(Controller { buttons: held.fold(0, |b, p| b | p.1), ..Controller::default() });
+        let commands = script.remote.as_mut().map(|r| r.read(now)).unwrap_or_default();
+        let mut quits = false;
+        for command in commands {
+            match command {
+                Command::Press(controller) => script.presses.push((now, controller)),
+                Command::Picture(file) => save_picture(&launcher, &mut process.frame().0.clone(), &file)?,
+                Command::Quit => quits = true,
+            }
+        }
+        if quits {
+            break None;
+        }
+        process.set_controller(remote::held(&script.presses, now));
         let end = process.run(SLICE);
         monitor.update(&mut process);
         if end != End::TimedOut {
@@ -279,10 +294,14 @@ fn run_script(mut launcher: Launcher, script: Script) -> Result<Option<(End, Str
     #[cfg(feature = "profile")]
     renegadecpu::jit::profile::print(start.elapsed());
     if let Some(mut frame) = last {
-        if let Some(gpu) = &launcher.gpu {
-            launch::fetch(gpu, &mut frame);
-        }
-        std::fs::write(script.file, png::encode(frame.width, frame.height, &frame.pixels))?;
+        save_picture(&launcher, &mut frame, &script.file)?;
     }
     Ok(ended)
+}
+
+fn save_picture(launcher: &Launcher, frame: &mut Frame, file: &Path) -> std::io::Result<()> {
+    if let Some(gpu) = &launcher.gpu {
+        launch::fetch(gpu, frame);
+    }
+    std::fs::write(file, png::encode(frame.width, frame.height, &frame.pixels))
 }

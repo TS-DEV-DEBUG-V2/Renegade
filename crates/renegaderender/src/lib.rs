@@ -35,7 +35,7 @@ mod render;
 
 pub use ahead::{texture_of, AheadRenderer};
 pub use present::Presenter;
-pub use render::{open, Gpu, GpuRenderer};
+pub use render::{open, Builder, Gpu, GpuRenderer};
 pub use wgpu;
 
 /// The host interfaces WebGPU may run on. Windows uses Direct3D 12. Elsewhere there is no such choice to make.

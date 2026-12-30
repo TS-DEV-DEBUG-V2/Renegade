@@ -134,3 +134,71 @@ pub fn print(time: Duration) {
         }
     });
 }
+
+/// Looks at where the thread that runs the guest is, about a thousand times a second.
+#[cfg(windows)]
+pub mod sampler {
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+        fn OpenThread(access: u32, inherit: i32, id: u32) -> *mut c_void;
+        fn SuspendThread(thread: *mut c_void) -> u32;
+        fn ResumeThread(thread: *mut c_void) -> u32;
+        fn GetThreadContext(thread: *mut c_void, context: *mut Context) -> i32;
+    }
+
+    #[repr(C, align(16))]
+    struct Context([u8; 1232]);
+
+    /// Addresses, and those of the first callers inside this program.
+    static SAMPLES: Mutex<Vec<[u64; 6]>> = Mutex::new(Vec::new());
+
+    /// Starts looking at the current thread.
+    pub fn start() {
+        const SUSPEND_AND_READ: u32 = 0x0002 | 0x0008;
+        const CONTROL: u32 = 0x0010_0001;
+        // SAFETY: the thread is only stopped for reading its registers, and nothing is locked or allocated meanwhile.
+        let thread = unsafe { OpenThread(SUSPEND_AND_READ, 0, GetCurrentThreadId()) } as usize;
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            let mut context = Context([0; 1232]);
+            context.0[0x30..0x34].copy_from_slice(&CONTROL.to_le_bytes());
+            let mut stack = [0u64; 400];
+            let read = unsafe {
+                SuspendThread(thread as *mut c_void);
+                let read = GetThreadContext(thread as *mut c_void, &mut context);
+                let rsp = u64::from_le_bytes(context.0[0x98..0xa0].try_into().unwrap());
+                if read != 0 {
+                    std::ptr::copy_nonoverlapping(rsp as *const u64, stack.as_mut_ptr(), stack.len());
+                }
+                ResumeThread(thread as *mut c_void);
+                read
+            };
+            if read != 0 {
+                let rip = u64::from_le_bytes(context.0[0xf8..0x100].try_into().unwrap());
+                let own = start as *const () as u64 >> 26;
+                let mut sample = [rip, 0, 0, 0, 0, 0];
+                let callers = stack.into_iter().filter(|a| a >> 26 == own);
+                sample[1..].iter_mut().zip(callers).for_each(|(s, a)| *s = a);
+                SAMPLES.lock().unwrap().push(sample);
+            }
+        });
+    }
+
+    /// Writes the samples and the compiled code into `folder`.
+    pub fn save<'a>(folder: &str, base: u64, code: &[u8], blocks: impl Iterator<Item = (&'a u64, &'a u64)>) {
+        let samples = SAMPLES.lock().unwrap();
+        let mut text = format!("base {base:x} {:x} {:x}\n", code.len(), start as *const () as u64);
+        for (pc, at) in blocks {
+            text += &format!("block {pc:x} {at:x}\n");
+        }
+        for sample in samples.iter() {
+            text += &format!("{sample:x?}\n");
+        }
+        let _ = std::fs::write(format!("{folder}/samples.txt"), text);
+        let _ = std::fs::write(format!("{folder}/code.bin"), code);
+    }
+}

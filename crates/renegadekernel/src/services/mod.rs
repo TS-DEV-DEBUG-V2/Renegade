@@ -33,6 +33,13 @@ mod account;
 mod applet;
 pub mod audio;
 mod device;
+mod extra;
+mod files;
+mod inline;
+pub mod keyboard;
+mod library;
+mod modules;
+pub mod motion;
 pub mod display;
 mod font;
 mod fs;
@@ -41,10 +48,14 @@ mod logger;
 pub mod names;
 pub mod net;
 mod nv;
+mod opus;
 mod retail;
 mod settings;
 mod symbols;
+mod system;
 mod time;
+pub mod users;
+pub mod vibration;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -60,15 +71,22 @@ pub const FIRMWARE: [u8; 3] = [19, 0, 1];
 #[derive(Default)]
 pub struct System {
     pub sd: Option<PathBuf>,
+    pub users: users::Users,
+    files: files::Known,
     /// Index of the shared memory that controllers are reported in.
     pub hid: Option<usize>,
     pub controller: hid::Controller,
+    attitude: motion::Attitude,
+    motors: vibration::Motors,
     pub samples: u64,
     pub font: Option<font::Fonts>,
     pub display: display::Display,
     pub nv: nv::Nv,
     pub audio: audio::Audio,
     pub net: net::Net,
+    pub keyboard: keyboard::Keyboard,
+    /// An answer that the program looks at.
+    unchecked: Option<keyboard::Asked>,
     /// The folder on the host for what the program saves.
     pub saves: Option<PathBuf>,
     /// The program was already told which user started it.
@@ -131,6 +149,24 @@ fn open(name: &str, reply: &mut Reply) -> bool {
         "set:sys" => reply.service(Simple { name: "set:sys", run: settings::system }),
         "apm" | "apm:am" => reply.service(Simple { name: "apm", run: settings::performance }),
         "appletOE" => reply.service(Simple { name: "appletOE", run: applet::entry }),
+        "appletAE" => reply.service(Simple { name: "appletAE", run: library::entry }),
+        "ldr:ro" | "ro:1" => reply.service(modules::SERVICE),
+        "ssl" | "ssl:s" => reply.service(Simple { name: "ssl", run: extra::encryption }),
+        "hwopus" => reply.service(Simple { name: "hwopus", run: opus::service }),
+        "audin:u" => reply.service(Simple { name: "audin", run: extra::microphones }),
+        "nfp:user" | "nfp:sys" | "nfp:dbg" => reply.service(Simple { name: "nfp", run: extra::figures }),
+        "nfc:user" | "nfc:sys" | "nfc:mf:u" => reply.service(Simple { name: "nfc", run: extra::tags }),
+        "irs" => reply.service(Simple { name: "irs", run: extra::infrared }),
+        "ldn:u" | "ldn:s" => reply.service(Simple { name: "ldn", run: extra::nearby }),
+        "bcat:u" | "bcat:s" | "bcat:a" | "bcat:m" => reply.service(Simple { name: "bcat", run: extra::deliveries }),
+        "nsd:u" | "nsd:a" => reply.service(Simple { name: "nsd", run: extra::server_names }),
+        "caps:u" | "caps:su" | "caps:a" | "caps:c" => reply.service(Simple { name: "caps", run: extra::screenshots }),
+        "mii:u" | "mii:e" => reply.service(Simple { name: "mii", run: extra::miis }),
+        "fatal:u" => reply.service(Simple { name: "fatal", run: extra::fatal }),
+        "npns:u" | "npns:s" => reply.service(Simple { name: "npns", run: extra::notifications }),
+        "nim:eca" | "nim:shp" => reply.service(Simple { name: "nim", run: extra::shop }),
+        "ntc" => reply.service(Simple { name: "ntc", run: extra::network_time }),
+        "erpt:c" | "srepo:u" | "srepo:a" => reply.service(Simple { name: "reports", run: extra::ignored }),
         "audout:u" => reply.service(Simple { name: "audout", run: audio::outputs }),
         "audren:u" => reply.service(Simple { name: "audren", run: audio::renderers }),
         "fsp-srv" => reply.service(Simple { name: "fsp-srv", run: fs::root }),
@@ -164,7 +200,10 @@ fn open(name: &str, reply: &mut Reply) -> bool {
         "sfdnsres" => reply.service(Simple { name: "sfdnsres", run: net::resolver }),
         "nifm:u" | "nifm:s" | "nifm:a" => reply.service(Simple { name: "nifm", run: net::network }),
         "time:u" | "time:s" | "time:a" => reply.service(Simple { name: "time", run: time::root }),
-        _ => return false,
+        _ => match system::find(name) {
+            Some(service) => reply.services.push(service),
+            None => return false,
+        },
     }
     true
 }

@@ -62,6 +62,12 @@ pub fn screenshots() -> PathBuf {
     folder().join("screenshots")
 }
 
+/// What was worked out for a program and would take time again, like its shaders. It can be deleted.
+pub fn cache(kind: &str, program: &Path) -> PathBuf {
+    let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    folder().join("cache").join(kind).join(name)
+}
+
 pub fn last_log() -> PathBuf {
     folder().join("last-run.txt")
 }

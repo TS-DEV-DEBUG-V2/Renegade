@@ -5,3 +5,7 @@ edition.workspace = true
 
 [dependencies]
 renegadelog.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+naga = { version = "24", features = ["wgsl-in"] }

@@ -316,6 +316,8 @@ struct Voice {
     /// The wave that plays, and how much of it has.
     current: usize,
     done: usize,
+    /// The program knows that this wave plays.
+    is_seen: bool,
     consumed: u32,
     played: u64,
     /// The last samples that were decoded, newest first.
@@ -375,7 +377,7 @@ impl Voice {
             self.played = 0;
         }
         self.current = (self.current + 1) % WAVES;
-        self.done = 0;
+        (self.done, self.is_seen) = (0, false);
         self.consumed = self.consumed.wrapping_add(1);
     }
 
@@ -390,8 +392,13 @@ impl Voice {
             self.done += count;
             self.played += count as u64;
             if self.done >= length {
+                let is_last = !self.waves[(self.current + 1) % WAVES].waiting;
                 if wave.repeats && length != 0 {
                     self.done = 0;
+                } else if is_last && !self.is_seen {
+                    // Only silence would follow. A program that was late may wait to see this wave play, and would
+                    // wait forever if it was gone already.
+                    break;
                 } else {
                     self.finish_wave();
                 }
@@ -615,7 +622,8 @@ impl Renderer {
             pools_out.extend(state.to_le_bytes());
             pools_out.extend([0; 12]);
         }
-        for voice in self.voices.iter().take(voices / VOICE) {
+        for voice in self.voices.iter_mut().take(voices / VOICE) {
+            voice.is_seen = voice.waves[voice.current].waiting;
             voices_out.extend(voice.played.to_le_bytes());
             voices_out.extend(voice.consumed.to_le_bytes());
             voices_out.extend([0; 4]);
@@ -984,6 +992,20 @@ mod tests {
         r.update(&wishes(ADPCM, 48000, 14, true));
         let out: Vec<f32> = r.play(&mem)[2..8].iter().map(|f| f[0]).collect();
         assert_eq!(out, [16.0, 0.0, 16.0, 32.0, 32.0, 32.0]);
+    }
+
+    #[test]
+    fn the_last_wave_plays_until_it_is_seen() {
+        let mem = memory(&[0; 64]);
+        let wave = Wave { at: AT, end: 8, waiting: true, ..Wave::default() };
+        let mut voice = Voice { format: PCM16, channels: 1, ..Voice::default() };
+        (voice.waves[0], voice.waves[1]) = (wave, wave);
+        let mut out = Vec::new();
+        voice.pull(&mem, 100, &mut out);
+        assert_eq!((voice.consumed, voice.played, voice.current, out.len()), (1, 16, 1, 100));
+        voice.is_seen = true;
+        voice.pull(&mem, 100, &mut out);
+        assert_eq!((voice.consumed, voice.played), (2, 16));
     }
 
     #[test]

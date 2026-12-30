@@ -33,6 +33,8 @@
 //! different priorities run side by side on a real console's cores and may wait for each other. Priority still
 //! decides who gets a lock first.
 
+mod calls;
+mod idle;
 mod ipc;
 mod services;
 mod svc;
@@ -41,7 +43,11 @@ mod sync;
 pub use services::audio::{Speaker, RATE as SOUND_RATE};
 pub use services::display::{Frame, Shown};
 pub use services::hid::{button, Controller, Touch, MAX_TOUCHES, SCREEN};
+pub use services::keyboard::{Kind as KeyboardKind, Question};
+pub use services::motion::Motion;
 pub use services::net::Access as NetworkAccess;
+pub use services::vibration::Vibration;
+pub use services::users::{User, FIRST as FIRST_USER, MOST as MOST_USERS};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -55,6 +61,23 @@ use renegadeloader::{Module, Npdm};
 
 /// Instructions a thread runs before the next one gets its turn.
 const QUANTUM: u64 = 100_000;
+const CORES: u32 = 4;
+/// Cycles after which the kernel looks at the clock again, some tens of microseconds.
+const LOOK_AGAIN: u64 = 100_000;
+
+/// A counter that is quick to read and goes up with time.
+fn cycles() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: every x86-64 processor has it.
+    return unsafe { std::arch::x86_64::_rdtsc() };
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        // Always look at the clock.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        CALLS.fetch_add(LOOK_AGAIN + 1, Ordering::Relaxed)
+    }
+}
 const PAGE: u64 = mem::PAGE_SIZE;
 
 const CODE_BASE: u64 = 0x71_0000_0000;
@@ -132,6 +155,8 @@ enum Object {
     Event(usize),
     Session(usize),
     Shared(usize),
+    /// How much of everything the process may have.
+    Limits,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -142,8 +167,8 @@ enum State {
     /// Until it is time to repeat a call to a service that could not be answered yet.
     CallingAgain,
     WaitingObjects(Vec<Object>),
-    /// `mutex` is the address of the lock word, `tag` the handle to store there.
-    WaitingLock { mutex: u64, tag: u32 },
+    /// `mutex` is the address of the lock word, `tag` the handle to store there, and `owner` the thread that has it.
+    WaitingLock { mutex: u64, tag: u32, owner: usize },
     WaitingCondition { mutex: u64, condition: u64, tag: u32 },
     WaitingAddress(u64),
     Dead,
@@ -156,8 +181,17 @@ struct Thread {
     deadline: Option<Instant>,
     /// Somebody wants its next wait for objects to end at once.
     cancelled: bool,
+    /// Low numbers go first.
     priority: u32,
+    /// The same, or that of a more important thread that waits for a lock of this one.
+    effective: u32,
     core: u32,
+    /// The cores that it may move to.
+    cores: u64,
+    /// Another thread stopped it for a while.
+    paused: bool,
+    /// When it last ran, counted in turns.
+    ran: u64,
 }
 
 /// Why the process is no longer running.
@@ -182,6 +216,11 @@ pub struct Process {
     threads: Vec<Thread>,
     /// The running thread.
     current: usize,
+    /// The core whose turn it is, and how many turns there have been.
+    core: u32,
+    turns: u64,
+    /// Where threads run that do not say.
+    default_core: u32,
     handles: HashMap<u32, Object>,
     next_handle: u32,
     events: Vec<bool>,
@@ -195,13 +234,35 @@ pub struct Process {
     /// Service commands and their results that are already in the log.
     told: HashSet<(&'static str, u32, u32)>,
     heap_size: u64,
+    /// Memory that the program placed itself, and what it asked for to do so.
+    placed: u64,
+    system_resource: u64,
     program_id: u64,
     /// Address and size of every loaded module.
     modules: Vec<(u64, u64)>,
     end: Option<End>,
 }
 
+impl Drop for Process {
+    fn drop(&mut self) {
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        if let Engine::Jit(jit) = &mut self.engine {
+            jit.save(&self.mem);
+        }
+    }
+}
+
 impl Process {
+    /// Keeps compiled code in this folder, which should be for one program only.
+    pub fn set_code_cache(&mut self, folder: PathBuf) {
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        if let Engine::Jit(jit) = &mut self.engine {
+            jit.set_cache(folder);
+        }
+        #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
+        let _ = folder;
+    }
+
     /// Gives the 3D engine something that draws for it.
     pub fn set_renderer(&mut self, renderer: Box<dyn renegademaxwell::render::Renderer>) {
         self.system.nv.renderer = Some(renderer);
@@ -260,6 +321,8 @@ impl Process {
     pub fn application(modules: &[Module], npdm: &Npdm, engine: EngineKind) -> std::io::Result<Process> {
         let mut p = Process::new(engine)?;
         p.program_id = npdm.program_id;
+        p.default_core = npdm.core as u32 % CORES;
+        p.system_resource = npdm.system_resource as u64;
         let entries: Vec<u64> = modules.iter().map(|m| p.load_module(m)).collect();
         let entry = entries.first().copied().unwrap_or(CODE_BASE);
         let stack = (npdm.stack_size as u64).max(PAGE).next_multiple_of(PAGE);
@@ -275,6 +338,9 @@ impl Process {
             engine: Engine::new(engine)?,
             threads: Vec::new(),
             current: 0,
+            core: 0,
+            turns: 0,
+            default_core: 0,
             handles: HashMap::new(),
             next_handle: 0x8001,
             events: Vec::new(),
@@ -285,6 +351,8 @@ impl Process {
             reported: HashSet::new(),
             told: HashSet::new(),
             heap_size: 0,
+            placed: 0,
+            system_resource: 0,
             program_id: 0,
             modules: Vec::new(),
             end: None,
@@ -325,7 +393,20 @@ impl Process {
         cpu.x[0] = arg;
         cpu.x[SP] = stack_top;
         cpu.tpidrro = tls;
-        self.threads.push(Thread { cpu, state: State::Created, deadline: None, cancelled: false, priority, core });
+        // Negative numbers stand for the usual core.
+        let core = if core < CORES { core } else { self.default_core };
+        self.threads.push(Thread {
+            cpu,
+            state: State::Created,
+            deadline: None,
+            cancelled: false,
+            priority,
+            effective: priority,
+            core,
+            cores: 1 << core,
+            paused: false,
+            ran: 0,
+        });
         self.add_handle(Object::Thread(index))
     }
 
@@ -339,32 +420,67 @@ impl Process {
     /// Runs until the process ends or `limit` has passed.
     pub fn run(&mut self, limit: Duration) -> End {
         let give_up = Instant::now() + limit;
+        let mut looked = cycles().wrapping_sub(LOOK_AGAIN + 1);
         loop {
             if let Some(end) = &self.end {
                 return end.clone();
             }
-            let now = Instant::now();
-            if now >= give_up {
-                return End::TimedOut;
+            // Asking the host for the time takes longer than many of the slices.
+            let cycles = cycles();
+            if cycles.wrapping_sub(looked) > LOOK_AGAIN {
+                looked = cycles;
+                let now = Instant::now();
+                if now >= give_up {
+                    return End::TimedOut;
+                }
+                self.refresh_screen(now);
+                self.play_sound(now);
+                self.expire_waits(now);
             }
-            self.refresh_screen(now);
-            self.play_sound(now);
-            self.expire_waits(now);
-            let count = self.threads.len();
-            let next = (1..=count).map(|i| (self.current + i) % count).find(|&i| self.threads[i].state == State::Ready);
-            let Some(next) = next else {
-                match self.threads.iter().filter_map(|t| t.deadline).chain(self.next_vsync()).chain(self.next_sound()).min() {
-                    Some(deadline) => std::thread::sleep(deadline.min(give_up).saturating_duration_since(now)),
+            let Some(next) = self.next_thread() else {
+                looked = cycles.wrapping_sub(LOOK_AGAIN + 1);
+                let thread = self.threads.iter().filter_map(|t| t.deadline).min();
+                match thread.into_iter().chain(self.next_vsync()).chain(self.next_sound()).min() {
+                    Some(deadline) => idle::wait_until(deadline.min(give_up), thread == Some(deadline)),
+                    // Everything waits for what somebody types.
+                    None if self.question().is_some() => idle::wait_until(give_up, false),
                     None => return End::Deadlock,
                 }
                 continue;
             };
             if next != self.current {
-                self.threads[next].cpu.exclusive = None;
+                self.threads[next].cpu.exclusive = Default::default();
                 self.current = next;
             }
             self.run_current();
         }
+    }
+
+    /// The most important thread of a core, and the one that waited the longest if there are several.
+    fn best_of(&self, core: u32) -> Option<usize> {
+        let ready = self.threads.iter().enumerate().filter(|(_, t)| t.state == State::Ready && t.core == core && !t.paused);
+        ready.min_by_key(|(_, t)| (t.effective, t.ran)).map(|(i, _)| i)
+    }
+
+    /// Goes to the next core with something to do. All cores share one host thread and take turns.
+    fn next_thread(&mut self) -> Option<usize> {
+        for i in 1..=CORES {
+            let core = (self.core + i) % CORES;
+            let next = self.best_of(core).or_else(|| {
+                // An idle core takes a thread that does not get its turn on its own.
+                let ready = |t: &Thread| t.state == State::Ready && !t.paused && t.core != core && t.cores >> core & 1 != 0;
+                let mut waiting = (0..self.threads.len()).filter(|&i| ready(&self.threads[i]));
+                waiting.find(|&i| self.best_of(self.threads[i].core) != Some(i))
+            });
+            if let Some(next) = next {
+                self.core = core;
+                self.turns += 1;
+                let thread = &mut self.threads[next];
+                (thread.core, thread.ran) = (core, self.turns);
+                return Some(next);
+            }
+        }
+        None
     }
 
     /// The path and command line of the program that homebrew wants to run after it.
@@ -386,6 +502,11 @@ impl Process {
     /// The data that came with a retail title.
     pub fn set_data(&mut self, data: Data) {
         self.system.data = Some(Arc::new(data));
+    }
+
+    /// Who can play. The first one does.
+    pub fn set_users(&mut self, users: Vec<User>) {
+        self.system.users = services::users::Users::new(users);
     }
 
     /// The folder in which the program finds what it saved earlier.

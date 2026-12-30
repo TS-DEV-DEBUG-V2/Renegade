@@ -113,17 +113,26 @@ impl Random {
     fn word(&mut self) -> u32 {
         loop {
             // Pick the group first, as most random words are not integer code.
-            let group = [0x10, 0x11, 0x12, 0x13, 0x0a, 0x0b, 0x1a, 0x1b, 0x38, 0x39, 0x28, 0x29, 0x3c, 0x3d, 0x2c, 0x2d];
+            let group = [0x10, 0x11, 0x12, 0x13, 0x0a, 0x0b, 0x1a, 0x1b, 0x38, 0x39, 0x28, 0x29, 0x3c, 0x3d, 0x2c, 0x2d, 0x08];
             let r = self.next();
             let mut w = r as u32 & !(0x3f << 24) | group[(r >> 32) as usize % group.len()] << 24;
             if (r >> 40) % 8 == 0 {
-                // A short conditional branch: b.cond, cbz or tbz.
+                // A short branch: b.cond, cbz, tbz, b, bl or a return.
                 let offset = 1 + (r >> 44) as u32 % 6;
-                w = match (r >> 50) % 3 {
-                    0 => 0x5400_0000 | offset << 5 | r as u32 & 15,
-                    1 => r as u32 & 0x8100_001f | 0x3400_0000 | offset << 5,
+                w = match (r >> 50) % 32 {
+                    0 | 1 => 0x1400_0000 | offset,
+                    2..=5 => 0x9400_0000 | offset,
+                    6..=8 => 0xd65f_03c0,
+                    n if n % 3 == 0 => 0x5400_0000 | offset << 5 | r as u32 & 15,
+                    n if n % 3 == 1 => r as u32 & 0x8100_001f | 0x3400_0000 | offset << 5,
                     _ => r as u32 & 0x81f8_001f | 0x3600_0000 | offset << 5,
                 };
+            } else if matches!(decode(w), Inst::LoadExclusive { .. } | Inst::StoreExclusive { .. }) {
+                // One base and mostly one size, so that some of the pairs fit together.
+                w = w & !(0x1f << 5) | 24 << 5;
+                if (r >> 48) % 4 != 0 {
+                    w = w & !(3 << 30) | 2 << 30;
+                }
             } else if matches!(decode(w), Inst::Load { .. } | Inst::Store { .. } | Inst::LoadPair { .. } | Inst::StorePair { .. }) {
                 // Bases from the registers that start out as pointers.
                 w = w & !(0x1f << 5) | (24 + (r >> 56) as u32 % 6) << 5;
@@ -147,7 +156,7 @@ impl Random {
 }
 
 /// Instructions with fast paths, as the fixed bits and their values. The others are random.
-const FLOATS: [(u32, u32); 40] = [
+const FLOATS: [(u32, u32); 52] = [
     (0xffa0_0c00, 0x1e20_0800), // two operands
     (0xffa0_fc00, 0x1e20_4800), // fmax
     (0xffa0_0c00, 0x1e20_0c00), // fcsel
@@ -188,6 +197,29 @@ const FLOATS: [(u32, u32); 40] = [
     (0xbfbf_fc00, 0x0e21_d800), // scvtf
     (0xbfbf_fc00, 0x0ea1_b800), // fcvtzs
     (0xbfbf_fc00, 0x2ea1_f800), // fsqrt
+    (0x9f20_0c00, 0x0e20_0000), // results of another width
+    (0x9f20_0c00, 0x0e20_0000),
+    (0x9f20_0c00, 0x0e20_0000),
+    (0x9f00_0400, 0x0f00_0000), // products by element
+    (0x9f00_0400, 0x0f00_0000),
+    (0x9f80_0400, 0x0f00_0400), // all shifts
+    (0x9f80_e400, 0x0f00_8400), // to half the width
+    (0x9f20_0400, 0x0e20_0400), // everything on three vectors
+    (0x9f20_0400, 0x0e20_0400),
+    (0x9f3e_0c00, 0x0e20_0800), // everything on two
+    (0xffe0_8400, 0x2e00_0000), // ext of halves
+    (0xbfe0_fc00, 0x0e00_0000), // tbl
+];
+
+/// The same for memory: several registers, single lanes and clearing.
+const STRUCTURES: [(u32, u32); 7] = [
+    (0xbfa0_f000, 0x0c00_7000),
+    (0xbfa0_f000, 0x0c80_7000),
+    (0xbfa0_b000, 0x0c80_2000),
+    (0xbfa0_f000, 0x0c80_a000),
+    (0xbfa0_0000, 0x0d00_0000),
+    (0xbfa0_0000, 0x0d80_0000),
+    (0xffff_ffe0, 0xd50b_7420),
 ];
 
 /// The scalar forms of conversions.
@@ -199,6 +231,17 @@ impl Random {
     fn float_word(&mut self, scratch: &mut Memory) -> u32 {
         loop {
             let r = self.next();
+            if r >> 60 == 0 {
+                // Memory, whose addresses are in registers 24 to 29.
+                let (mask, value) = STRUCTURES[(r >> 32) as usize % STRUCTURES.len()];
+                let at = 24 + (r >> 40) as u32 % 6;
+                if value >> 24 == 0xd5 {
+                    return value | at;
+                }
+                let step = if r >> 50 & 1 != 0 { 31 << 16 } else { r as u32 & 7 << 16 };
+                let step = if value >> 23 & 1 != 0 { step } else { 0 };
+                return r as u32 & !mask & !(0x3ff << 5 | 31 << 16) & 0xffff_ffff | r as u32 & !mask & 0x7c00 | value | at << 5 | step;
+            }
             let i = (r >> 32) as usize % (FLOATS.len() + FLOAT_LANES.len());
             let (mask, value) = FLOATS.iter().chain(&FLOAT_LANES).copied().nth(i).unwrap();
             let mut w = r as u32 & !mask | value;

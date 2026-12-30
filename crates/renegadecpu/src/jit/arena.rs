@@ -101,6 +101,17 @@ impl Arena {
         self.base as u64 + self.used as u64
     }
 
+    #[cfg(feature = "profile")]
+    pub fn base(&self) -> u64 {
+        self.base as u64
+    }
+
+    #[cfg(feature = "profile")]
+    pub fn code(&self) -> &[u8] {
+        // SAFETY: everything up to `used` was written.
+        unsafe { std::slice::from_raw_parts(self.base, self.used) }
+    }
+
     /// Copies in code assembled for `next()`. `false` means that the arena is full.
     #[must_use]
     pub fn push(&mut self, code: &[u8]) -> bool {
@@ -111,6 +122,24 @@ impl Arena {
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), self.base.add(self.used), code.len()) };
         self.used = (self.used + code.len()).next_multiple_of(16).min(SIZE);
         true
+    }
+
+    /// Room for code that is read from elsewhere. `None` if there is not enough.
+    pub fn extend(&mut self, length: usize) -> Option<&mut [u8]> {
+        if length > SIZE - self.used {
+            return None;
+        }
+        // SAFETY: the range was just checked, and the memory starts as zeros.
+        let place = unsafe { std::slice::from_raw_parts_mut(self.base.add(self.used), length) };
+        self.used = (self.used + length).next_multiple_of(16).min(SIZE);
+        Some(place)
+    }
+
+    /// All code after the first `skip` bytes.
+    pub fn after(&self, skip: usize) -> &[u8] {
+        assert!(skip <= self.used);
+        // SAFETY: everything up to `used` was written, or is still zero.
+        unsafe { std::slice::from_raw_parts(self.base.add(skip), self.used - skip) }
     }
 
     /// Forgets all code after the first `keep` bytes.

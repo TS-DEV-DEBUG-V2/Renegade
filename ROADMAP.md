@@ -27,18 +27,24 @@ only then Wonder.
 - Balatro starts, plays its intro and reaches its menu, mostly at 60 frames per second
 - One program with a launcher, a menu over the game, gamepads, touchscreens, and keys that can be chosen
 - Guest graphics on a thread of their own, shown without leaving the GPU
+- SuperTuxKart: menus and races with its own lighting, at about 30 frames per second on a GTX 1660
+- Compute programs, storage buffers, images, geometry programs, layered targets, and instances drawn together
+- Pipelines built in the background, and kept on disk together with compiled guest code
+- Longer traces of compiled code, and loops that keep guest registers in host registers
+- Opus, accounts, rumble, motion, an on-screen keyboard, and services for parts of the console that nobody uses
+- GPU counters, draws that depend on them, and shaders that jump by a table
 
 ## Next
 
 1. **More homebrew**: run more programs, and fix what breaks.
-2. **Speed of drawing with the CPU**: hot blocks compiled into longer traces that keep guest registers in host ones.
-   hbmenu draws this way, and gets 13 to 20 frames per second.
-3. **GPU**: 3D, cube and array textures, and the compute engine. Shaders and
-   pipelines should be built in the background.
-4. **Shaders**: the rest of the instructions, and the geometry and tessellation stages.
+2. **Speed of drawing with the CPU**: vector registers kept in host registers. hbmenu draws this way, and gets about 27
+   frames per second.
+3. **GPU**: counters that count what can really be seen, where everything counts as seen now, and results of compute
+   programs that the CPU sees at once.
+4. **Shaders**: the tessellation stages, programs with two vertex shaders, floats of 64 bits, and video instructions.
    Check: Wonder's first frames.
-5. **Services**: `ssl`, sound effects, Opus, sound on Linux, and what else Wonder asks for.
-6. **Speed**: the guest's cores on several host cores, vector registers kept in host registers.
+5. **Services**: sound effects, sound on Linux, and what else Wonder asks for.
+6. **Speed**: the guest's cores on several host cores.
 
 ## Other hosts
 

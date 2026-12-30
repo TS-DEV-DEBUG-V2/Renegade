@@ -66,7 +66,19 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
             p.shared.push(shared);
             reply.copy(Object::Shared(p.shared.len() - 1));
         }
-        100 => reply.u8(1),
+        100 | 200 => reply.u8(1),
+        101 => {}
+        300 => reply.u64((now() - uptime()) as u64),
+        400 | 401 => {
+            let data = snapshot(request.u32(0) as u8);
+            p.mem.write_bytes(request.output(0).0, &data).map_err(|_| result::INVALID_ADDRESS)?;
+        }
+        // The time between two of them, in nanoseconds.
+        500 | 501 => {
+            let time = |i: usize| p.mem.read(request.input(i).0 + 0x40).map(i64::from_le_bytes);
+            let (Ok(first), Ok(second)) = (time(0), time(1)) else { return Err(result::INVALID_ADDRESS) };
+            reply.u64(second.wrapping_sub(first).wrapping_mul(1_000_000_000) as u64);
+        }
         _ => return Err(UNKNOWN_COMMAND),
     }
     Ok(())
@@ -117,6 +129,41 @@ fn days(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468
 }
 
+/// Date and time, and then the day of the week and of the year and the name of the time zone.
+fn calendar(time: i64) -> Vec<u8> {
+    let (day, second) = (time.div_euclid(DAY), time.rem_euclid(DAY));
+    let (year, month, date) = date(day);
+    let mut out = (year as u16).to_le_bytes().to_vec();
+    out.extend([month, date, second / 3600, second / 60 % 60, second % 60, 0].map(|v| v as u8));
+    out.extend_from_slice(&((day + 4).rem_euclid(7) as u32).to_le_bytes());
+    out.extend_from_slice(&((day - days(year, 1, 1)) as u32).to_le_bytes());
+    out.extend_from_slice(b"UTC\0\0\0\0\0");
+    // No daylight saving, and no difference to UTC.
+    out.extend_from_slice(&[0; 8]);
+    out
+}
+
+/// All clocks at one time.
+fn snapshot(kind: u8) -> Vec<u8> {
+    const CALENDAR: usize = 8;
+    let time = now();
+    let mut context = (time - uptime()).to_le_bytes().to_vec();
+    context.extend_from_slice(&[0; 0x18]);
+    let date = calendar(time);
+    let mut out = [&context[..], &context].concat();
+    out.extend_from_slice(&[time.to_le_bytes(), time.to_le_bytes()].concat());
+    for part in [&date[..CALENDAR], &date[..CALENDAR], &date[CALENDAR..], &date[CALENDAR..]] {
+        out.extend_from_slice(part);
+    }
+    out.extend_from_slice(&uptime().to_le_bytes());
+    out.extend_from_slice(&[0; 0x10]);
+    let mut zone = [0; 0x24];
+    zone[..3].copy_from_slice(b"UTC");
+    out.extend_from_slice(&zone);
+    out.extend_from_slice(&[1, kind, 0, 0]);
+    out
+}
+
 fn time_zone(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
         0 => {
@@ -131,18 +178,7 @@ fn time_zone(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<()
             p.mem.write_bytes(at, &vec![0; size.min(0x4000) as usize]).map_err(|_| result::INVALID_ADDRESS)?;
         }
         100 | 101 => {
-            let time = request.u64(0) as i64;
-            let (day, second) = (time.div_euclid(DAY), time.rem_euclid(DAY));
-            let (year, month, date) = date(day);
-            reply.bytes(&(year as u16).to_le_bytes());
-            for v in [month, date, second / 3600, second / 60 % 60, second % 60, 0] {
-                reply.u8(v as u8);
-            }
-            reply.u32((day + 4).rem_euclid(7) as u32);
-            reply.u32((day - days(year, 1, 1)) as u32);
-            reply.bytes(b"UTC\0\0\0\0\0");
-            reply.u32(0);
-            reply.u32(0);
+            reply.bytes(&calendar(request.u64(0) as i64));
         }
         201 | 202 => {
             let date = request.u64(0).to_le_bytes();
@@ -162,7 +198,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calendar() {
+    fn snapshots_have_their_size() {
+        assert_eq!(snapshot(0).len(), 0xd0);
+    }
+
+    #[test]
+    fn dates() {
         for (day, expected) in [(0, (1970, 1, 1)), (11_016, (2000, 2, 29)), (20_816, (2026, 12, 29)), (-1, (1969, 12, 31))] {
             assert_eq!(date(day), expected);
             assert_eq!(days(expected.0, expected.1, expected.2), day);

@@ -31,13 +31,15 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use renegaderender::{AheadRenderer, Gpu, GpuRenderer};
-use renegadekernel::{End, EngineKind, Frame, NetworkAccess, Process};
+use renegaderender::{AheadRenderer, Builder, Gpu, GpuRenderer};
+use renegadekernel::{End, EngineKind, Frame, NetworkAccess, Process, User};
 use renegadelog::counts;
 use renegadeloader::package;
 
+use crate::accounts::Accounts;
 use crate::data;
 use crate::sound::Sound;
 
@@ -55,8 +57,12 @@ pub struct Launcher {
     at_home: bool,
     /// Shared by all programs.
     pub gpu: Option<Gpu>,
+    /// Makes pipelines, and remembers them for next time.
+    builder: Option<Arc<Builder>>,
     sound: Option<Sound>,
     network: NetworkAccess,
+    /// Who can play, the one who does first.
+    pub users: Vec<User>,
 }
 
 impl Launcher {
@@ -71,12 +77,26 @@ impl Launcher {
         let path = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
         let card = match card {
             Some(card) => card.canonicalize().map_err(|e| format!("{}: {e}", card.display()))?,
-            None => path.parent().unwrap_or(&path).to_path_buf(),
+            None => card_of(&path).to_path_buf(),
         };
         let inside = path.strip_prefix(&card).map_err(|_| "the program is not inside the SD card folder")?;
         let parts: Vec<_> = inside.iter().map(|p| p.to_string_lossy()).collect();
         let home = format!("{CARD}{}", parts.join("/"));
-        Ok(Launcher { engine, path, card, home, at_home: true, gpu, sound, network })
+        let builder = gpu.as_ref().map(|g| Builder::open(g.device.clone(), &data::cache("shaders", &path)));
+        Ok(Launcher { engine, path, card, home, at_home: true, gpu, builder, sound, network, users: Accounts::default().users() })
+    }
+
+    /// Makes ready what is known from earlier. Tells how many shaders of how many are done, and stops on `false`.
+    pub fn prepare(&self, mut tell: impl FnMut(usize, usize) -> bool) {
+        let Some(builder) = &self.builder else { return };
+        let (start, mut count) = (Instant::now(), 0);
+        builder.finish(|done, all| {
+            count = all;
+            tell(done, all)
+        });
+        if count != 0 {
+            renegadelog::info!(Shader, "Compiled {count} known pipelines in {} ms", start.elapsed().as_millis());
+        }
     }
 
     fn is_game(&self) -> bool {
@@ -90,7 +110,7 @@ impl Launcher {
 
     pub fn first(&self) -> Result<Process> {
         if self.is_game() {
-            load_game(&self.path, self.engine).map(|p| self.connect(p))
+            load_game(&self.path, self.engine).map(|p| self.connect(p, &self.path))
         } else {
             self.homebrew(&self.path, &format!("\"{}\"", self.home))
         }
@@ -125,22 +145,34 @@ impl Launcher {
         }
         let module = renegadeloader::load(&file).map_err(|e| format!("{}: {e}", path.display()))?;
         let process = Process::homebrew(&module, self.card.clone(), arguments, self.engine)?;
-        Ok(self.connect(process))
+        Ok(self.connect(process, path))
     }
 
-    fn connect(&self, mut process: Process) -> Process {
+    fn connect(&self, mut process: Process, path: &Path) -> Process {
+        process.set_code_cache(data::cache("code", path));
         if let Some(gpu) = self.gpu.clone() {
-            process.set_renderer(match AheadRenderer::new(gpu.device.clone(), gpu.queue.clone()) {
+            let builder = self.builder.clone().unwrap_or_else(|| Builder::new(gpu.device.clone()));
+            process.set_renderer(match AheadRenderer::with(gpu.device.clone(), gpu.queue.clone(), builder.clone()) {
                 Some(renderer) => Box::new(renderer),
-                None => Box::new(GpuRenderer::new(gpu.device, gpu.queue)),
+                None => Box::new(GpuRenderer::with(gpu.device, gpu.queue, builder)),
             });
         }
+        process.set_users(self.users.clone());
         process.set_network(self.network);
         if let Some(sound) = &self.sound {
             process.set_speaker(sound.speaker());
         }
         process
     }
+}
+
+/// The folder that is the card if nobody says. Cards have programs in a `switch` folder and their data beside it, and
+/// downloads are often packed the same way. Otherwise it is the program's own folder.
+fn card_of(program: &Path) -> &Path {
+    let folder = program.parent().unwrap_or(program);
+    let switch = program.ancestors().skip(1).find(|f| f.file_name().is_some_and(|n| n.eq_ignore_ascii_case("switch")));
+    // A whole drive is more than a program should see.
+    switch.and_then(Path::parent).filter(|f| f.parent().is_some()).unwrap_or(folder)
 }
 
 /// Makes sure that a frame has its pixels.

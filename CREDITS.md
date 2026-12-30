@@ -14,7 +14,7 @@
 
 ## Built with
 
-wgpu, egui, winit, gilrs, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their
+wgpu, egui, winit, gilrs, hidapi, ropus, image, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their
 licenses.
 
 Claude by Anthropic helped to write the code and this documentation.

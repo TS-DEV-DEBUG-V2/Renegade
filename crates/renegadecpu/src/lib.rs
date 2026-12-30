@@ -83,6 +83,16 @@ impl Flags {
     }
 }
 
+/// The last exclusive load.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(C)]
+pub struct Exclusive {
+    pub at: u64,
+    /// In bytes. 0 if there is none.
+    pub bytes: u64,
+    pub value: u128,
+}
+
 /// Guest thread state.
 #[derive(Clone, Debug)]
 #[repr(C)]
@@ -96,14 +106,20 @@ pub struct Cpu {
     pub v: [u128; 32],
     pub tpidr: u64,
     pub tpidrro: u64,
-    /// Address, size and value of the last exclusive load. The kernel clears it on a thread switch.
-    pub exclusive: Option<(u64, u8, u128)>,
+    /// The kernel clears it on a thread switch.
+    pub exclusive: Exclusive,
     /// Reads the 19.2 MHz system counter.
     pub counter: fn() -> u64,
     /// Instructions the JIT may still run.
     pub(crate) budget: i64,
     /// Set by JIT helpers when the guest has to stop.
     pub(crate) stop: Option<Stop>,
+    /// Host registers of compiled code while a slow path runs.
+    pub(crate) spill: [u64; 9],
+    /// Address of the JIT's list of slow paths.
+    pub(crate) slow_paths: u64,
+    /// Address of its table of places that indirect jumps went to.
+    pub(crate) jump_cache: u64,
 }
 
 impl Cpu {
@@ -117,10 +133,13 @@ impl Cpu {
             v: [0; 32],
             tpidr: 0,
             tpidrro: 0,
-            exclusive: None,
+            exclusive: Exclusive::default(),
             counter,
             budget: 0,
             stop: None,
+            spill: [0; 9],
+            slow_paths: 0,
+            jump_cache: 0,
         }
     }
 }

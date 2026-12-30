@@ -33,12 +33,13 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use super::{account, Simple};
+use super::{library, Simple};
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::svc::result;
 use crate::{End, Object, Process};
 
 const NO_LAUNCH_PARAMETER: u32 = 128 | 2 << 9;
+const NOT_SUPPORTED: u32 = 128 | 509 << 9;
 const NO_MESSAGES: u32 = 128 | 3 << 9;
 const FOCUS_CHANGED: u32 = 15;
 const IN_FOCUS: u8 = 1;
@@ -55,7 +56,7 @@ pub fn entry(_: &mut Process, request: &Request, reply: &mut Reply) -> Result<()
     Ok(())
 }
 
-fn proxy(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
+pub fn proxy(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
         0 => {
             // The program waits for the message that gives it the focus.
@@ -67,7 +68,7 @@ fn proxy(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u3
         3 => reply.service(Simple { name: "applet audio controller", run: audio_controller }),
         4 => reply.service(Simple { name: "applet display controller", run: nothing }),
         10 => reply.service(Simple { name: "applet winding controller", run: nothing }),
-        11 => reply.service(Simple { name: "applet library creator", run: nothing }),
+        11 => reply.service(Simple { name: "applet library creator", run: library::creator }),
         20 => reply.service(Simple { name: "application functions", run: application_functions }),
         1000 => reply.service(Simple { name: "applet debug functions", run: nothing }),
         _ => return Err(UNKNOWN_COMMAND),
@@ -80,15 +81,19 @@ fn nothing(_: &mut Process, _: &Request, _: &mut Reply) -> Result<(), u32> {
 }
 
 /// Bytes that programs and applets hand to each other.
-struct Parcel {
-    data: Rc<RefCell<Vec<u8>>>,
+pub struct Parcel {
+    pub data: Rc<RefCell<Vec<u8>>>,
     /// Whether this is the interface for reading it, and not the one for opening it.
-    is_open: bool,
+    pub is_open: bool,
 }
 
 impl Service for Parcel {
     fn name(&self) -> &'static str {
         if self.is_open { "applet storage accessor" } else { "applet storage" }
+    }
+
+    fn parcel(&self) -> Option<Rc<RefCell<Vec<u8>>>> {
+        Some(self.data.clone())
     }
 
     fn call(&mut self, p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
@@ -140,13 +145,19 @@ impl Service for CommonState {
             // Virtual reality, the backlight and boosting the processor.
             50 | 55 => reply.u8(0),
             // The last one is about what happens when another program is started.
-            51 | 52 | 66 | 900 => {}
-            91 => reply.u32(0),
+            3 | 4 | 10 | 11 | 20 | 32 | 51..=54 | 59 | 64..=67 | 80 | 90 | 900 => {}
+            // The dock, the kind of display and its copy protection, and the region.
+            40 | 62 | 68 | 91 | 200 | 300 => reply.u32(0),
+            // The console never goes to sleep, so holding it awake always works.
+            13 => {
+                let event = p.new_event(true);
+                reply.copy(event);
+            }
             60 => {
                 reply.u32(1280);
                 reply.u32(720);
             }
-            61 => {
+            14 | 61 | 63 => {
                 let event = p.new_event(false);
                 reply.copy(event);
             }
@@ -160,7 +171,12 @@ fn self_controller(p: &mut Process, request: &Request, reply: &mut Reply) -> Res
     match request.command {
         0 => p.end = Some(End::Exited),
         // Preferences about exiting, notifications, focus, screenshots and dimming.
-        1..=4 | 10..=16 | 18 | 19 | 50 | 51 | 60..=65 | 68 | 80 | 100 => {}
+        1..=4 | 10..=20 | 46 | 50 | 51 | 60..=62 | 64 | 65 | 68 | 70 | 72 | 80 | 100 | 110 | 120 | 130 => {}
+        // Whether it is dark, and whether the console can tell.
+        63 | 66 | 71 => reply.u32(0),
+        67 | 69 => reply.u8(0),
+        21 => reply.u64(p.program_id),
+        41 => return Err(NOT_SUPPORTED),
         9 => {
             let event = p.new_event(true);
             reply.copy(event);
@@ -183,7 +199,7 @@ fn self_controller(p: &mut Process, request: &Request, reply: &mut Reply) -> Res
 
 fn window_controller(_: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
-        1 => reply.u64(RESOURCE_USER_ID),
+        1 | 2 => reply.u64(RESOURCE_USER_ID),
         10..=12 => {}
         _ => return Err(UNKNOWN_COMMAND),
     }
@@ -208,7 +224,7 @@ fn application_functions(p: &mut Process, request: &Request, reply: &mut Reply) 
             }
             const MAGIC: u32 = 0xc794_97ca;
             const SIZE: usize = 0x88;
-            let mut data = [&MAGIC.to_le_bytes()[..], &[1, 0, 0, 0], &account::USER].concat();
+            let mut data = [&MAGIC.to_le_bytes()[..], &[1, 0, 0, 0], &p.system.users.playing().id].concat();
             data.resize(SIZE, 0);
             reply.service(Parcel { data: Rc::new(RefCell::new(data)), is_open: false });
         }
@@ -219,12 +235,35 @@ fn application_functions(p: &mut Process, request: &Request, reply: &mut Reply) 
             reply.u64(SAVE_SIZE);
         }
         21 => reply.bytes(b"en-US\0\0\0"),
-        22 | 66 | 67 => {}
+        // Rules for the home button, recording, crashes, copyright notices and what to tell the next program.
+        22 | 30..=33 | 60 | 66..=68 | 90 | 100..=102 | 121 | 122 | 124 | 131 | 170 | 181 | 190 => {}
+        23 => reply.bytes(b"1.0.0\0\0\0\0\0\0\0\0\0\0\0"),
+        27 => {
+            // Where the cache is, and how much room is missing for it.
+            reply.u32(1);
+            reply.u64(0);
+        }
+        28 => {
+            reply.u64(SAVE_SIZE);
+            reply.u64(SAVE_SIZE);
+        }
+        29 => {
+            reply.u32(8);
+            reply.u64(SAVE_SIZE);
+        }
+        // A number for this console and the maker of the program.
+        50 => reply.bytes(b"Renegade console"),
+        65 => reply.u8(0),
+        70..=72 | 80 => p.end = Some(End::Exited),
+        // Play statistics, the version that is needed, and how the program ended the last time.
+        110 | 111 | 180 | 200 => reply.u32(0),
+        // Nobody sent an invitation or a notification.
+        141 | 151 => return Err(NO_LAUNCH_PARAMETER),
         40 => reply.u8(1),
         // Which part of a title with several programs ran before this one: none.
         123 => reply.u32(u32::MAX),
         // Events for GPU errors, invitations, notifications and the health warning.
-        130 | 131 | 150 | 151 | 160 => {
+        130 | 140 | 150 | 160 => {
             let event = p.new_event(false);
             reply.copy(event);
         }

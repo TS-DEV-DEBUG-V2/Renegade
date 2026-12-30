@@ -113,7 +113,7 @@ impl Controls {
     fn side(&mut self, ui: &mut Ui, bindings: &mut Bindings, held: &Held) -> bool {
         let mut changed = false;
         let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(width, width * 0.66), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(width, (width * 0.66).min(ui.available_height() - 210.0).max(120.0)), Sense::hover());
         if let Some(control) = draw_pad(ui, rect, self.shown, |c| bindings.is_held(c, held.keys, held.pad)) {
             self.shown = Some(control);
         }
@@ -148,13 +148,13 @@ impl Controls {
     }
 
     fn list(&mut self, ui: &mut Ui, bindings: &Bindings, held: &Held) {
-        const ROW: f32 = 40.0;
+        const ROW: f32 = 48.0;
         const CHIP: f32 = 128.0;
         ui.spacing_mut().item_spacing.y = 2.0;
         let columns = |rect: Rect| {
             let chip = |i: f32| {
                 let x = rect.right() - 14.0 - (CHIP + 8.0) * i - CHIP;
-                Rect::from_min_size(pos2(x, rect.center().y - 14.0), vec2(CHIP, 28.0))
+                Rect::from_min_size(pos2(x, rect.center().y - 18.0), vec2(CHIP, 36.0))
             };
             (chip(1.0), chip(0.0))
         };
@@ -199,8 +199,8 @@ impl Controls {
         if response.clicked() {
             self.waiting = (!is_waiting).then_some((control, kind));
         }
-        let rest = Look { fill: Color32::from_white_alpha(18), over: Color32::from_white_alpha(52), radius: 8, ..theme::PLAIN };
-        theme::paint_button(ui, &response, if is_waiting { theme::STRONG } else { rest });
+        let rest = Look { radius: 9, ..theme::PLAIN };
+        let rect = theme::paint_button(ui, &response, if is_waiting { theme::STRONG } else { rest });
         let (text, color) = match name {
             _ if is_waiting => (if kind == Kind::Key { "Press a key" } else { "Press a button" }.to_string(), Color32::WHITE),
             Some(name) => (name, TEXT),

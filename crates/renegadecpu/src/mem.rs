@@ -98,6 +98,12 @@ impl Shared {
         self.size
     }
 
+    pub fn read(&self, at: usize, out: &mut [u8]) {
+        assert!(at + out.len() <= self.size as usize);
+        // SAFETY: just checked, and the guest does not run at the same time.
+        unsafe { std::ptr::copy_nonoverlapping(self.backing.ptr.add(self.offset as usize + at), out.as_mut_ptr(), out.len()) }
+    }
+
     pub fn write(&self, at: usize, data: &[u8]) {
         assert!(at + data.len() <= self.size as usize);
         // SAFETY: just checked, and the guest does not run at the same time.
@@ -349,6 +355,17 @@ impl Memory {
     #[cold]
     fn write_slow(&mut self, addr: u64, data: &[u8]) -> Result<(), Fault> {
         self.store(addr, data, true)
+    }
+
+    /// Everything that the guest can run, with its addresses in order.
+    pub(crate) fn each_code(&self, mut f: impl FnMut(u64, &[u8])) {
+        let mut data = Vec::new();
+        for (&start, region) in self.regions.iter().filter(|(_, r)| r.perm.has(Perm::X)) {
+            data.resize((region.end - start) as usize, 0);
+            if self.read_bytes(start, &mut data).is_ok() {
+                f(start, &data);
+            }
+        }
     }
 
     /// Writes as the guest would, honouring permissions. Nothing is written if any page faults.

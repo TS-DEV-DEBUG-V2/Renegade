@@ -30,7 +30,7 @@
 //! `fsp-srv`: the SD card, which is a folder on the host. Guest paths cannot leave it.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -38,6 +38,7 @@ use std::time::UNIX_EPOCH;
 use renegadeloader::data::Data;
 
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
+use super::files::{Ahead, Kind};
 use super::Simple;
 use crate::svc::result;
 use crate::Process;
@@ -70,13 +71,38 @@ fn host(error: io::Error) -> u32 {
 
 pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
-        1 | 1003 => {}
+        // Who asks, room for saves, and notes about files that were used.
+        1 | 21..=25 | 27 | 28 | 32 | 35 | 1003 | 1004 | 1006 | 1016 => {}
+        // The space for a cache, and for what comes with it.
+        34 => reply.u64(FREE_SPACE),
+        400 => reply.service(Simple { name: "device operator", run: devices }),
+        500 | 501 => reply.service(Simple { name: "card notifier", run: |p, request, reply| {
+            if request.command != 0 {
+                return Err(UNKNOWN_COMMAND);
+            }
+            let event = p.new_event(false);
+            reply.copy(event);
+            Ok(())
+        } }),
+        1011 => {
+            reply.u32(0);
+            reply.u32(1);
+        }
         // Partitions of the built-in storage, which belong to system software that Renegade does not have.
         11 | 12 => return Err(PARTITION_NOT_FOUND),
         18 => reply.service(FileSystem { root: p.system.sd.clone().ok_or(NO_SD_CARD)? }),
-        // What the program itself saved. All users share it, as there is only one.
+        // What the program itself saved, for each user.
         51 | 53 => {
             let folder = p.system.saves.clone().ok_or(NO_DATA)?;
+            // The kind and number come after the program, the user and the number of a system save.
+            let (kind, index) = (request.u32(0x28) as u8, request.u32(0x28) >> 16);
+            let folder = match kind {
+                NEWS => return Err(NO_DATA),
+                DEVICE => beside(folder, "device"),
+                TEMPORARY => beside(folder, "temporary"),
+                CACHE => beside(folder, &format!("cache {index}")),
+                _ => p.system.users.saves(&folder, request.data.get(0x10..0x20)),
+            };
             fs::create_dir_all(&folder).map_err(host)?;
             reply.service(FileSystem { root: folder });
         }
@@ -89,9 +115,34 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
         }
         // Data of the system, which Renegade does not have.
         202 => return Err(NO_DATA),
+        // One program of several in a title. Only the first is here.
+        205 if request.u32(0) as u8 == 0 => reply.service(Storage { data: p.system.data.clone().ok_or(NO_DATA)? }),
+        205 => return Err(NO_DATA),
         // Nothing can be seen that other programs saved.
-        60 | 61 | 68 => reply.service(Simple { name: "save data list", run: no_saves }),
+        60..=62 | 64..=66 | 68 => reply.service(Simple { name: "save data list", run: no_saves }),
         1005 => reply.u32(0),
+        _ => return Err(UNKNOWN_COMMAND),
+    }
+    Ok(())
+}
+
+/// Kinds of saves apart from those of a user.
+const NEWS: u8 = 2;
+const DEVICE: u8 = 3;
+const TEMPORARY: u8 = 4;
+const CACHE: u8 = 5;
+
+/// A folder next to another one.
+fn beside(folder: PathBuf, what: &str) -> PathBuf {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    folder.with_file_name(format!("{name} {what}"))
+}
+
+fn devices(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
+    match request.command {
+        // Whether there is an SD card and a game card.
+        0 => reply.u8(p.system.sd.is_some() as u8),
+        200 => reply.u8(0),
         _ => return Err(UNKNOWN_COMMAND),
     }
     Ok(())
@@ -148,6 +199,12 @@ impl Service for FileSystem {
             // The card itself stays.
             return Err(INVALID_PATH);
         }
+        if matches!(request.command, 0..=6 | 13) {
+            p.system.files.forget();
+        } else if path != self.root && p.system.files.kind(&path) == Kind::Missing {
+            // Programs ask for many files that are not there.
+            return Err(PATH_NOT_FOUND);
+        }
         let name = path.strip_prefix(&self.root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         match request.command {
             0 => {
@@ -172,16 +229,24 @@ impl Service for FileSystem {
                 }
                 fs::rename(path, to).map_err(host)?;
             }
-            7 => reply.u32(fs::metadata(path).map_err(host)?.is_file() as u32),
+            7 => reply.u32(match p.system.files.kind(&path) {
+                Kind::File => 1,
+                Kind::Folder => 0,
+                _ => fs::metadata(path).map_err(host)?.is_file() as u32,
+            }),
             8 => {
                 let write = request.u32(0) & MODE_WRITE != 0;
-                let info = fs::metadata(&path).map_err(host)?;
+                if p.system.files.kind(&path) == Kind::Folder {
+                    return Err(PATH_NOT_FOUND);
+                }
+                let file = OpenOptions::new().read(true).write(write).open(path).map_err(host)?;
+                let info = file.metadata().map_err(host)?;
                 if !info.is_file() {
                     return Err(PATH_NOT_FOUND);
                 }
                 let how = if write { "for writing" } else { "for reading" };
                 renegadelog::once!(Info, Files, "Opened \"{name}\" {how}, {} KB", info.len().div_ceil(1024));
-                reply.service(OpenFile { file: OpenOptions::new().read(true).write(write).open(path).map_err(host)? });
+                reply.service(OpenFile { file, ahead: (!write).then(Ahead::default) });
             }
             9 => {
                 renegadelog::once!(Info, Files, "Listing \"/{name}\"");
@@ -289,6 +354,8 @@ impl Service for Storage {
 
 struct OpenFile {
     file: File,
+    /// For files that nobody can write to while they are open.
+    ahead: Option<Ahead>,
 }
 
 impl Service for OpenFile {
@@ -304,10 +371,9 @@ impl Service for OpenFile {
         match request.command {
             0 => {
                 let (at, space) = request.output(0);
-                self.file.seek(SeekFrom::Start(offset)).map_err(host)?;
-                let mut data = Vec::new();
-                (&self.file).take(size.min(space)).read_to_end(&mut data).map_err(host)?;
-                p.mem.write_bytes(at, &data).map_err(|_| result::INVALID_ADDRESS)?;
+                let mut once = Ahead::default();
+                let data = self.ahead.as_mut().unwrap_or(&mut once).read(&self.file, offset, size.min(space) as usize).map_err(host)?;
+                p.mem.write_bytes(at, data).map_err(|_| result::INVALID_ADDRESS)?;
                 reply.u64(data.len() as u64);
             }
             1 => {
@@ -320,6 +386,7 @@ impl Service for OpenFile {
             2 => self.file.flush().map_err(host)?,
             3 => self.file.set_len(request.u64(0)).map_err(host)?,
             4 => reply.u64(self.file.metadata().map_err(host)?.len()),
+            5 => reply.bytes(&[0; 0x40]),
             _ => return Err(UNKNOWN_COMMAND),
         }
         Ok(())

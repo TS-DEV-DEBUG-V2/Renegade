@@ -1,0 +1,325 @@
+// ==================================================================================================
+//
+//   Renegade Switch Emulator © 2026 TS-DEV-DEBUG-V2
+//   License: AGPL-v3.0
+//
+//   File:    crates/renegaderender/src/render/builder.rs
+//   Part of: renegaderender - drawing through WebGPU, and showing finished pictures
+//
+//   This file is part of Renegade, an emulator for the Nintendo Switch that is written in Rust and
+//   runs on Windows and Linux. All of the console's system software is recreated at a high level,
+//   guest code is compiled while it runs, and all graphics go through WebGPU.
+//
+//   Renegade is free software: you can redistribute it and/or modify it under the terms of version 3
+//   of the GNU Affero General Public License, as published by the Free Software Foundation. If you
+//   let others use a changed version, also over a network, you have to offer them its source code
+//   under the same license.
+//
+//   Renegade is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+//   even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//   Affero General Public License for more details: <https://www.gnu.org/licenses/agpl-3.0.html>.
+//
+//   Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of
+//   Nintendo, and it does not decrypt anything. Only use games that you dumped from your own console.
+//   Renegade is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.
+//
+//   SPDX-License-Identifier: AGPL-3.0-only
+//
+// ==================================================================================================
+
+//! Builds pipelines on threads of its own. Building starts when a draw is announced, which is long before it is sent
+//! to the host, and only what is not ready by then is waited for. So nothing is ever missing in a picture.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use renegademaxwell::render::{Compare, Format, State, Stencil};
+use renegademaxwell::shader::Program;
+use serde::{Deserialize, Serialize};
+
+use super::cache::Cache;
+use super::create_pipeline;
+
+/// Everything that a pipeline is made of, apart from its program.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub(super) enum Recipe {
+    Draw(DrawRecipe),
+    Job,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub(super) struct DrawRecipe {
+    pub state: State,
+    pub formats: Vec<Option<Format>>,
+    pub depth: Option<(Compare, bool, Option<Stencil>)>,
+    /// Which attributes are new for each instance.
+    pub instanced: u32,
+}
+
+pub(super) enum Built {
+    Draw(wgpu::RenderPipeline),
+    Job(wgpu::ComputePipeline),
+}
+
+/// A pipeline that is there now or later.
+pub(super) struct Slot {
+    program: Arc<Program>,
+    /// Hash of the program.
+    number: u64,
+    recipe: Recipe,
+    is_taken: AtomicBool,
+    /// `None` inside if the host does not take it.
+    built: OnceLock<Option<Built>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    slots: Mutex<VecDeque<Arc<Slot>>>,
+    news: Condvar,
+    is_closed: AtomicBool,
+}
+
+/// What the threads need.
+struct Shared {
+    device: wgpu::Device,
+    depth_format: wgpu::TextureFormat,
+    queue: Queue,
+    cache: Option<Cache>,
+    built: AtomicUsize,
+}
+
+pub struct Builder {
+    shared: Arc<Shared>,
+    /// Programs by their address, with their hash. As they stay here, no other one can get the same address.
+    programs: Mutex<HashMap<usize, (Arc<Program>, u64)>>,
+    slots: Mutex<HashMap<(u64, Recipe), Arc<Slot>>>,
+}
+
+impl Builder {
+    pub fn new(device: wgpu::Device) -> Arc<Builder> {
+        Builder::with(device, None)
+    }
+
+    /// One that remembers what it builds in this file, and starts to build what is already in it.
+    pub fn open(device: wgpu::Device, file: &Path) -> Arc<Builder> {
+        let (cache, known) = Cache::open(file);
+        let builder = Builder::with(device, cache);
+        for (program, recipe) in known {
+            builder.request(&program, recipe);
+        }
+        builder
+    }
+
+    fn with(device: wgpu::Device, cache: Option<Cache>) -> Arc<Builder> {
+        let precise = device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
+        let depth_format =
+            if precise { wgpu::TextureFormat::Depth32FloatStencil8 } else { wgpu::TextureFormat::Depth24PlusStencil8 };
+        let shared = Shared { device, depth_format, queue: Queue::default(), cache, built: AtomicUsize::new(0) };
+        let shared = Arc::new(shared);
+        // The guest and the renderer need the others.
+        for _ in 0..(threads() / 2).clamp(1, 4) {
+            let shared = shared.clone();
+            let work = move || {
+                while let Some(slot) = shared.queue.wait() {
+                    shared.build(&slot);
+                }
+            };
+            // Without any thread, whoever needs a pipeline builds it.
+            let _ = std::thread::Builder::new().name("pipelines".into()).spawn(work);
+        }
+        Arc::new(Builder { shared, programs: Mutex::default(), slots: Mutex::default() })
+    }
+
+    pub(super) fn depth_format(&self) -> wgpu::TextureFormat {
+        self.shared.depth_format
+    }
+
+    fn number(&self, program: &Arc<Program>) -> u64 {
+        let make = || (program.clone(), hash(program));
+        self.programs.lock().unwrap().entry(Arc::as_ptr(program) as usize).or_insert_with(make).1
+    }
+
+    /// Has a pipeline built, unless it is already known.
+    pub(super) fn request(&self, program: &Arc<Program>, recipe: Recipe) -> Arc<Slot> {
+        let number = self.number(program);
+        let mut slots = self.slots.lock().unwrap();
+        if let Some(known) = slots.get(&(number, recipe.clone())) {
+            return known.clone();
+        }
+        let slot = Arc::new(Slot {
+            program: program.clone(),
+            number,
+            recipe: recipe.clone(),
+            is_taken: AtomicBool::new(false),
+            built: OnceLock::new(),
+        });
+        slots.insert((number, recipe), slot.clone());
+        self.shared.queue.slots.lock().unwrap().push_back(slot.clone());
+        self.shared.queue.news.notify_one();
+        slot
+    }
+
+    /// The pipeline, for which this may have to wait.
+    pub(super) fn get<'a>(&self, slot: &'a Slot) -> Option<&'a Built> {
+        if let Some(built) = slot.built.get() {
+            return built.as_ref();
+        }
+        let start = Instant::now();
+        // It may still be behind others in the queue.
+        self.shared.build(slot);
+        let built = slot.built.wait().as_ref();
+        renegadelog::debug!(Gpu, "Waited {:.1} ms for a pipeline", start.elapsed().as_secs_f64() * 1000.0);
+        built
+    }
+
+    /// Builds everything that was asked for, with all threads that the host has. Tells how many of how many are done
+    /// until that is all, or until `tell` returns `false`.
+    pub fn finish(&self, mut tell: impl FnMut(usize, usize) -> bool) {
+        const OFTEN: Duration = Duration::from_millis(15);
+        let all: Vec<_> = self.slots.lock().unwrap().values().cloned().collect();
+        let is_cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..threads().saturating_sub(1).max(1) {
+                scope.spawn(|| {
+                    while let Some(slot) = self.shared.queue.next().filter(|_| !is_cancelled.load(Ordering::Relaxed)) {
+                        self.shared.build(&slot);
+                    }
+                });
+            }
+            loop {
+                let done = all.iter().filter(|s| s.built.get().is_some()).count();
+                if !tell(done, all.len()) {
+                    return is_cancelled.store(true, Ordering::Relaxed);
+                }
+                if done == all.len() {
+                    return;
+                }
+                std::thread::sleep(OFTEN);
+            }
+        });
+    }
+}
+
+impl Drop for Builder {
+    fn drop(&mut self) {
+        // Under the lock, so that no thread misses it just before it waits.
+        let mut slots = self.shared.queue.slots.lock().unwrap();
+        slots.clear();
+        self.shared.queue.is_closed.store(true, Ordering::Relaxed);
+        self.shared.queue.news.notify_all();
+    }
+}
+
+impl Queue {
+    fn next(&self) -> Option<Arc<Slot>> {
+        self.slots.lock().unwrap().pop_front()
+    }
+
+    /// Waits for the next one. `None` once there will never be another one.
+    fn wait(&self) -> Option<Arc<Slot>> {
+        let mut slots = self.slots.lock().unwrap();
+        loop {
+            if self.is_closed.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(slot) = slots.pop_front() {
+                return Some(slot);
+            }
+            slots = self.news.wait(slots).unwrap();
+        }
+    }
+}
+
+/// Makes sure that nobody waits for ever, even if building crashes.
+struct Always<'a>(&'a Slot);
+
+impl Drop for Always<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.built.set(None);
+    }
+}
+
+impl Shared {
+    /// Builds it, unless another thread does.
+    fn build(&self, slot: &Slot) {
+        if slot.is_taken.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _always = Always(slot);
+        let program = &*slot.program;
+        let start = Instant::now();
+        let (built, error) = catch(|| match &slot.recipe {
+            Recipe::Draw(recipe) => Built::Draw(create_pipeline(&self.device, program, recipe, self.depth_format)),
+            Recipe::Job => Built::Job(create_job(&self.device, program)),
+        });
+        let number = self.built.fetch_add(1, Ordering::Relaxed) + 1;
+        renegadelog::counts::PIPELINES.add(1);
+        match error {
+            None => {
+                let took = start.elapsed().as_secs_f64() * 1000.0;
+                renegadelog::debug!(Gpu, "Built pipeline {number} in {took:.1} ms");
+                if let Some(cache) = &self.cache {
+                    cache.add(slot.number, program, &slot.recipe);
+                }
+                let _ = slot.built.set(Some(built));
+            }
+            Some(error) => {
+                renegadelog::error!(Shader, "The host does not take a translated shader: {error}\n{}", program.wgsl);
+                let _ = slot.built.set(None);
+            }
+        }
+    }
+}
+
+fn create_job(device: &wgpu::Device, program: &Program) -> wgpu::ComputePipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("job"),
+        source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("job"),
+        layout: None,
+        module: &module,
+        entry_point: Some("compute"),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get())
+}
+
+pub(super) fn hash(program: &Program) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&program.wgsl, &program.attributes, program.colors).hash(&mut hasher);
+    hasher.finish()
+}
+
+thread_local! {
+    /// The first error since this thread started to catch them. wgpu's own scopes are the same for all threads.
+    static CAUGHT: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+/// Also tells what the host did not like about it.
+fn catch<T>(work: impl FnOnce() -> T) -> (T, Option<String>) {
+    CAUGHT.set(Some(None));
+    let done = work();
+    (done, CAUGHT.take().flatten())
+}
+
+/// Takes an error of the host if this thread is catching them.
+pub(super) fn takes(error: &wgpu::Error) -> bool {
+    CAUGHT.with_borrow_mut(|caught| match caught {
+        Some(first) => {
+            first.get_or_insert_with(|| error.to_string());
+            true
+        }
+        None => false,
+    })
+}

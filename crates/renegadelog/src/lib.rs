@@ -30,6 +30,8 @@
 //! What the emulator tells about itself in the terminal: one line for each thing that happens, with a time, how
 //! important it is, and the part that it comes from.
 
+mod look;
+
 use std::collections::{HashSet, VecDeque};
 use std::fmt::{Arguments, Write as _};
 use std::fs::File;
@@ -53,6 +55,7 @@ pub enum Level {
 pub enum Part {
     App,
     Loader,
+    Cpu,
     Kernel,
     Service,
     Files,
@@ -69,15 +72,11 @@ pub enum Part {
 
 pub type Color = (u8, u8, u8);
 
-const DIM: Color = (120, 120, 130);
-const TEXT: Color = (215, 215, 220);
-const VALUE: Color = (255, 205, 110);
-
 static LEVEL: AtomicU8 = AtomicU8::new(Level::Warning as u8);
 static COLORS: AtomicBool = AtomicBool::new(false);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
-static STORY: Mutex<Story> = Mutex::new(Story { file: None, recent: VecDeque::new(), last: None, repeats: 0 });
+static STORY: Mutex<Story> = Mutex::new(Story { file: None, recent: VecDeque::new(), last: None, repeats: 0, shown: None });
 
 /// How many lines are kept for whoever wants to show them.
 const RECENT: usize = 300;
@@ -97,6 +96,8 @@ struct Story {
     last: Option<(Level, Part, String)>,
     /// How often the last line came again without being told.
     repeats: u64,
+    /// The last line in the terminal.
+    shown: Option<look::Before>,
 }
 
 /// What has happened so far, for showing how busy the emulator is.
@@ -217,78 +218,22 @@ impl Story {
     }
 
     fn write(&mut self, entry: Entry) {
-        let text = |colors| line(entry.time, entry.level, entry.part, &entry.message, colors) + "\n";
+        let plain = look::plain(&entry) + "\n";
+        let text = if has_colors() {
+            look::colored(&entry, self.shown.as_ref(), width(), self.file.is_some()) + "\n"
+        } else {
+            plain.clone()
+        };
         // There is nowhere to tell that telling failed.
-        let _ = std::io::stderr().lock().write_all(text(has_colors()).as_bytes());
+        let _ = std::io::stderr().lock().write_all(text.as_bytes());
         if let Some(file) = &mut self.file {
-            let _ = file.write_all(text(false).as_bytes());
+            let _ = file.write_all(plain.as_bytes());
         }
+        self.shown = Some(look::Before { part: entry.part, level: entry.level, time: entry.time });
         if self.recent.len() == RECENT {
             self.recent.pop_front();
         }
         self.recent.push_back(entry);
-    }
-}
-
-fn line(time: Duration, level: Level, part: Part, message: &str, colors: bool) -> String {
-    let seconds = time.as_secs();
-    let time = format!("{:02}:{:02}:{:02}.{:03}", seconds / 3600, seconds / 60 % 60, seconds % 60, time.subsec_millis());
-    let (letter, color) = level_color(level);
-    let name = format!("{:<8}", format!("{part:?}"));
-    // Programs may write anything, also what would control the terminal.
-    let message: String = message.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect();
-    if !colors {
-        return format!("{time} |{letter}| {name} {message}");
-    }
-    let mut out = String::new();
-    paint(&mut out, DIM, &time);
-    paint(&mut out, color, &format!(" |{letter}| "));
-    paint(&mut out, part_color(part), &name);
-    out.push(' ');
-    match level {
-        Level::Error | Level::Warning => paint(&mut out, color, &message),
-        _ => highlight(&mut out, &message),
-    }
-    out.push_str("\x1b[0m");
-    out
-}
-
-/// How a level is shown, by its letter and in which color.
-pub fn level_color(level: Level) -> (&'static str, Color) {
-    match level {
-        Level::Error => ("E", (255, 70, 70)),
-        Level::Warning => ("W", (255, 190, 50)),
-        Level::Info => ("I", (90, 220, 120)),
-        Level::Debug => ("D", (150, 150, 165)),
-    }
-}
-
-pub fn part_color(part: Part) -> Color {
-    match part {
-        Part::App => (255, 85, 85),
-        Part::Loader => (255, 150, 80),
-        Part::Kernel => (190, 140, 255),
-        Part::Service => (90, 170, 255),
-        Part::Files => (230, 210, 120),
-        Part::Gpu => (80, 225, 200),
-        Part::Shader => (255, 120, 200),
-        Part::Display => (120, 200, 255),
-        Part::Sound => (160, 230, 90),
-        Part::Input => (235, 150, 235),
-        Part::Network => (255, 160, 120),
-        Part::Speed => (90, 235, 235),
-        Part::Guest => (240, 240, 240),
-    }
-}
-
-/// Numbers and quoted names stand out from the rest.
-fn highlight(out: &mut String, message: &str) {
-    let mut in_quotes = false;
-    for piece in message.split_inclusive(' ') {
-        let quotes = piece.matches('"').count();
-        let special = in_quotes || quotes > 0 || piece.starts_with(|c: char| c.is_ascii_digit());
-        in_quotes ^= quotes % 2 == 1;
-        paint(out, if special { VALUE } else { TEXT }, piece);
     }
 }
 
@@ -377,24 +322,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lines() {
-        let time = Duration::from_millis(3_723_004);
-        let plain = line(time, Level::Info, Part::Gpu, "New target of 1280x720", false);
-        assert_eq!(plain, "01:02:03.004 |I| Gpu      New target of 1280x720");
-        let colored = line(time, Level::Info, Part::Gpu, "Loading \"Super Haxagon\" now", true);
-        assert!(colored.contains("\x1b[38;2;255;205;110m\"Super ") && colored.contains("\x1b[38;2;255;205;110mHaxagon\" "));
-        assert!(colored.contains("\x1b[38;2;215;215;220mnow") && colored.ends_with("\x1b[0m"));
-    }
-
-    #[test]
-    fn programs_cannot_control_the_terminal() {
-        let text = line(Duration::ZERO, Level::Info, Part::Guest, "\x1b[2Jhi\x07", false);
-        assert!(!text.contains(['\x1b', '\x07']) && text.contains("[2Jhi"));
-    }
-
-    #[test]
     fn repeats_are_counted() {
-        let mut story = Story { file: None, recent: VecDeque::new(), last: None, repeats: 0 };
+        let mut story = Story { file: None, recent: VecDeque::new(), last: None, repeats: 0, shown: None };
         let mut tell = |message: &str| -> Vec<String> {
             let told = story.add(Duration::ZERO, Level::Info, Part::App, message.into());
             told.into_iter().map(|e| e.message).collect()
