@@ -41,6 +41,7 @@ const NUMBER: Color = (255, 190, 92);
 const UNIT: Color = (190, 150, 95);
 const NAME: Color = (134, 226, 155);
 const PATH: Color = (125, 180, 255);
+const MODULE: Color = (150, 128, 178);
 const DARK: Color = (16, 16, 22);
 const RED: Color = (255, 77, 90);
 const YELLOW: Color = (255, 204, 64);
@@ -98,7 +99,7 @@ pub fn plain(entry: &Entry) -> String {
     };
     let name = format!("{:?}", entry.part).to_uppercase();
     let message = clean(&entry.message).replace('\n', &format!("\n{:28}| ", ""));
-    format!("{:>12}  {mark:<5} {name:<7} | {message}", clock(entry.time))
+    format!("{:>12}  {mark:<5} {name:<7} | {}: {message}", clock(entry.time), entry.module)
 }
 
 /// For terminals with that many columns. `in_file` is whether all of it can be read elsewhere.
@@ -127,7 +128,20 @@ pub fn colored(entry: &Entry, before: Option<&Before>, width: usize, in_file: bo
 
     let room = width.saturating_sub(BEFORE + 1).max(24);
     let message = clean(&entry.message);
-    let mut rows: Vec<String> = message.lines().flat_map(|line| wrapped(line, room)).collect();
+    // The module takes its place from the first row, or has one of its own where there is not much.
+    let mut module = entry.module.to_string() + "  ";
+    let mut lines = message.lines();
+    let first = lines.next().unwrap_or("");
+    let mut rows = if module.len() * 2 < room {
+        let mut rows = wrapped(&("x".repeat(module.len()) + first), room);
+        // What the first word does not fit next to is only the space that was kept.
+        rows[0].drain(..module.len());
+        rows
+    } else {
+        std::iter::once(std::mem::take(&mut module)).chain(wrapped(first, room)).collect()
+    };
+    let has_own_row = module.is_empty();
+    rows.extend(lines.flat_map(|line| wrapped(line, room)));
     let more = rows.len().saturating_sub(MOST_ROWS);
     if more > 1 {
         rows.truncate(MOST_ROWS);
@@ -143,12 +157,23 @@ pub fn colored(entry: &Entry, before: Option<&Before>, width: usize, in_file: bo
             out.push_str(&format!("\n{:1$}", "", BEFORE - 3));
         }
         rail(&mut out, "▌");
-        if entry.part == Part::Speed && i == 0 {
+        if i == 0 {
+            let (path, name) = module.rsplit_once("::").map_or(("", module.as_str()), |(path, name)| (path, name));
+            if !path.is_empty() {
+                paint(&mut out, DIM, &format!("{path}::"));
+            }
+            paint(&mut out, MODULE, name);
+            if has_own_row {
+                paint(&mut out, MODULE, row);
+                continue;
+            }
+        }
+        if entry.part == Part::Speed && i == has_own_row as usize {
             gauge(&mut out, row);
         }
         match (loud, entry.level) {
             // What it is about stands out, and the details of it do not.
-            (Some(loud), _) => paint(&mut out, if i == 0 { loud } else { faded(loud) }, row),
+            (Some(loud), _) => paint(&mut out, if i == has_own_row as usize { loud } else { faded(loud) }, row),
             (_, Level::Debug) => paint(&mut out, DIM, row),
             _ => highlight(&mut out, row, &mut in_quotes),
         }
@@ -249,7 +274,7 @@ mod tests {
     use super::*;
 
     fn entry(level: Level, part: Part, message: &str) -> Entry {
-        Entry { time: Duration::from_millis(3_723_004), level, part, message: message.into() }
+        Entry { time: Duration::from_millis(3_723_004), level, part, module: "renegaderender::render", message: message.into() }
     }
 
     /// Without the colors.
@@ -261,19 +286,19 @@ mod tests {
 
     #[test]
     fn files_tell_everything() {
-        assert_eq!(plain(&entry(Level::Info, Part::Gpu, "New target")), " 1:02:03.004        GPU     | New target");
+        assert_eq!(plain(&entry(Level::Info, Part::Gpu, "New target")), " 1:02:03.004        GPU     | renegaderender::render: New target");
         let long = plain(&entry(Level::Error, Part::Shader, &"line\n".repeat(50)));
-        assert!(long.starts_with(" 1:02:03.004  ERROR SHADER  | line\n") && long.lines().count() == 50);
+        assert!(long.starts_with(" 1:02:03.004  ERROR SHADER  | renegaderender::render: line\n") && long.lines().count() == 50);
     }
 
     #[test]
     fn lines_of_one_part_stay_together() {
         let e = entry(Level::Info, Part::Gpu, "Loading \"Super Haxagon\" in 20 ms");
         let first = colored(&e, None, 120, true);
-        assert_eq!(bare(&first), "1:02:03.004      GPU    ▌ Loading \"Super Haxagon\" in 20 ms");
+        assert_eq!(bare(&first), "1:02:03.004      GPU    ▌ renegaderender::render  Loading \"Super Haxagon\" in 20 ms");
         assert!(first.contains("\x1b[38;2;134;226;155mHaxagon\" ") && first.ends_with(RESET));
         let before = Before { part: Part::Gpu, level: Level::Info, time: e.time - Duration::from_millis(12) };
-        assert_eq!(bare(&colored(&e, Some(&before), 120, true)).trim_start(), format!("+12 ms{:13}▌ {}", "", e.message));
+        assert_eq!(bare(&colored(&e, Some(&before), 120, true)).trim_start(), format!("+12 ms{:13}▌ renegaderender::render  {}", "", e.message));
     }
 
     #[test]
@@ -289,7 +314,7 @@ mod tests {
     #[test]
     fn speed_has_a_gauge() {
         let text = |speed| bare(&colored(&entry(Level::Info, Part::Speed, speed), None, 120, true));
-        assert!(text("30.0 FPS").contains("■■■■■■■■■■■■ 30.0 FPS") && !text("Ran for 0:10").contains('■'));
+        assert!(text("30.0 FPS").contains("render  ■■■■■■■■■■■■ 30.0 FPS") && !text("Ran for 0:10").contains('■'));
     }
 
     #[test]

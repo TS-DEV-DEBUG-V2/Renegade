@@ -86,6 +86,17 @@ fn shapes_of_textures() {
     assert_eq!(run(layers(FLOAT), &draw, sample(3), [2, f(0.5), f(0.5)]), short(value(100)), "a drawn layer");
     assert_eq!(run(layers(FLOAT), &[], sample(3), [1, f(0.5), f(0.5)]), short(value(1)), "the layer before it");
 
+    // A slice of a volume. The layer size is that of the whole volume, and says nothing about slices.
+    let draw = [
+        (0x200, vec![0, TEXELS as u32, 1, 1, 0xe5, 1 << 16, 8, 8 * PART as u32 / 4, 5]),
+        (0x360, vec![value(200), 0, 0, 0]),
+        (0x674, vec![0x3c]),
+        (0x205, vec![0, 1, 0, 0]),
+    ];
+    let volume = description(2, FLOAT.0, FLOAT.1, [1, 1, 8]);
+    assert_eq!(run(volume.clone(), &draw, sample(4), [f(0.5), f(0.5), f(5.5 / 8.0)]), short(value(200)), "a drawn slice");
+    assert_eq!(run(volume, &[], sample(4), [f(0.5), f(0.5), f(4.5 / 8.0)]), short(value(4)), "the slice before it");
+
     // A depth buffer, compared and as it is.
     const DEPTH: u32 = TARGET as u32 + 0x8000;
     let mut depth = description(1, 0x29, 2, [4, 4, 1]);
@@ -105,6 +116,23 @@ fn shapes_of_textures() {
     let sampler = [(0x8e0, vec![4, 0, SAMPLERS as u32, 0]), (0x8e4, vec![LESS_OR_EQUAL])];
     assert_eq!(run(depth.clone(), &sampler, compare, [f(0.5), f(0.5), f(0.4)]), short(f(1.0)), "nearer");
     assert_eq!(run(depth.clone(), &sampler, compare, [f(0.5), f(0.5), f(0.8)]), 0, "farther");
+
+    // The stencil is another component of the same texture, with whole numbers.
+    let mut stencil = description(1, 0x29, 2, [4, 4, 1]);
+    let first = 0x29u32 | (2 | 4 << 3 | 2 << 6 | 2 << 9) << 7 | 0b011_011_011_011 << 19;
+    stencil[..4].copy_from_slice(&first.to_le_bytes());
+    stencil[4..8].copy_from_slice(&DEPTH.to_le_bytes());
+    let clear = [
+        (0x3f8, vec![0, DEPTH, 0x14]),
+        (0x48a, vec![4, 4]),
+        (0x54e, vec![1]),
+        (0x200, vec![0; 7]),
+        (0x368, vec![0xc1]),
+        (0x674, vec![2]),
+        (0x54e, vec![0]),
+    ];
+    assert_eq!(run(stencil, &clear, fetch(2), [1, 1, 0]), 0xc1, "a stencil");
+    assert_eq!(run(depth.clone(), &[], sample(2), [f(0.5), f(0.5), 0]), short(f(0.75)), "the depth next to it");
 
     // Two layers of depth, as games have them for shadows near and far.
     const LAYER: u32 = 0x1000;

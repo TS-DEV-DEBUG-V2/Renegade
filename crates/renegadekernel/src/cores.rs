@@ -173,6 +173,7 @@ fn wait_for_rounds(shared: &Shared, index: usize) {
 /// which nobody else touches as long as the thread is marked as running, its own engine, and the memory, which is made for
 /// several threads.
 fn work(loan: Loan, me: usize, kernel: &Mutex<()>) {
+    renegadelog::threads::set(renegadelog::threads::Role::Core(me));
     let lock = || kernel.lock().unwrap_or_else(PoisonError::into_inner);
     let mut guard = lock();
     // SAFETY: the lock is held, and the owner of the process waits for this function.
@@ -185,7 +186,7 @@ fn work(loan: Loan, me: usize, kernel: &Mutex<()>) {
     loop {
         // SAFETY: the lock is held, and this ends before it is let go.
         let p = unsafe { &mut *loan.0 };
-        if p.end.is_some() {
+        if p.end.is_some() || p.recess {
             break;
         }
         // Asking the host for the time takes longer than many of the slices.
@@ -197,6 +198,12 @@ fn work(loan: Loan, me: usize, kernel: &Mutex<()>) {
                 break;
             }
             p.look_around(now);
+            if me == 0 {
+                p.visit(now);
+                if p.recess {
+                    break;
+                }
+            }
         }
         if p.system.nv.gpu.has_news() {
             p.hear_from_gpu();
@@ -242,6 +249,11 @@ fn work(loan: Loan, me: usize, kernel: &Mutex<()>) {
         if let Some(errand) = p.errand.take() {
             p.threads[next].running = true;
             p.wake_workers(me);
+            if me == 0 {
+                // Someone else has to look at the clock for as long as this takes.
+                let idle = p.workers.idle;
+                (idle != 0).then(|| p.workers.alarms[idle.trailing_zeros() as usize].ring());
+            }
             drop(guard);
             errand();
             guard = lock();
@@ -264,7 +276,7 @@ impl Process {
     }
 
     pub(crate) fn work_until(&mut self, give_up: Instant) {
-        self.give_up = give_up;
+        (self.give_up, self.recess) = (give_up, false);
         self.workers.idle = 0;
         self.workers.alarms.iter().for_each(|a| {
             a.reset();
@@ -313,9 +325,12 @@ impl Process {
         let count = self.workers.count() as u32;
         let mine = self.threads.iter().filter(|t| t.core % count == me as u32);
         let thread = mine.filter_map(|t| t.deadline).min();
-        // The first one takes care of what belongs to no thread.
-        let shared = [self.next_vsync(), self.next_sound()].into_iter().flatten().min().filter(|_| me == 0);
-        let first = thread.into_iter().chain(shared).min();
+        // The first one takes care of what belongs to no thread, unless it is busy.
+        let is_first = me == 0;
+        let does_shared = is_first || self.workers.idle & 1 == 0;
+        let shared = [self.next_vsync(), self.next_sound()].into_iter().flatten().min().filter(|_| does_shared);
+        let visit = self.visits.as_ref().map(|v| v.next).filter(|_| is_first);
+        let first = thread.into_iter().chain(shared).chain(visit).min();
         (first, first.is_some() && thread == first)
     }
 
@@ -323,7 +338,8 @@ impl Process {
     fn is_stuck(&self) -> bool {
         let everyone = (1 << self.workers.count()) - 1;
         self.workers.idle == everyone
-            && self.threads.iter().all(|t| t.deadline.is_none() && !t.running)
+            // A worker that was just woken for a thread still counts as idle until it gets the lock.
+            && self.threads.iter().all(|t| t.deadline.is_none() && !t.running && !t.is_waiting_for_turn())
             && self.next_vsync().or(self.next_sound()).is_none()
             && !self.system.nv.gpu.is_busy()
             // Everything waits for what somebody types.

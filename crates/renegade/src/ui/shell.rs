@@ -685,7 +685,7 @@ fn show_loading(ui: &Ui, logo: &Logo, name: &str, time: f32, shaders: (usize, us
     ui.painter().rect_filled(part, 1.5, RED.gamma_multiply(shown));
 }
 
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) -> bool {
+pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, now: &mut T, all: &[(T, &str)]) -> bool {
     let mut changed = false;
     ui.spacing_mut().item_spacing.x = 8.0;
     // The layout goes from right to left.

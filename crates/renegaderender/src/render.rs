@@ -29,11 +29,13 @@
 
 //! Draws what the 3D engine asks for. Draws on the same target are collected and go to the host together.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap as HashMap;
+
 use renegademaxwell::render::{
-    Area, BlendPart, Border, Clear, ColorState, Compare, Cull, Depth, Draw, Factor, Format, Image, Job, Kind, Operation, Part,
+    Area, BlendPart, Border, Clear, ColorState, Compare, Cull, Depth, Draw, Factor, Format, Image, Job, Kept, Kind, Operation, Part,
     Renderer, Sampler, Shape, State, Stencil, StencilFace, StencilOperation, Target, TextureKey, Topology, Wrap,
 };
 use renegademaxwell::shader::{Binding, Program};
@@ -43,10 +45,18 @@ mod builder;
 mod cache;
 mod compute;
 mod counts;
+mod contents;
 mod depths;
+mod groups;
+mod layouts;
+mod narrow;
+mod scaled;
+mod sending;
+mod stencils;
 
 pub(crate) use announcer::Announcer;
 pub use builder::Builder;
+pub use scaled::set_resolution;
 use builder::{Built, DrawRecipe, Recipe, Slot};
 use wgpu::util::DeviceExt;
 
@@ -86,7 +96,7 @@ struct Loaded {
 
 impl Loaded {
     fn new(texture: wgpu::Texture) -> Loaded {
-        Loaded { texture, views: HashMap::new(), parts: HashMap::new() }
+        Loaded { texture, views: HashMap::default(), parts: HashMap::default() }
     }
 
     fn view(&mut self, shape: Shape) -> Option<wgpu::TextureView> {
@@ -127,18 +137,31 @@ struct Waiting {
     area: Area,
     blend_constant: [f32; 4],
     stencil_reference: u8,
-    vertices: u64,
-    has_vertices: bool,
+    /// `None` if there are none.
+    vertices: Option<Mesh>,
     /// The same for what is new for each instance.
     rows: u64,
     has_rows: bool,
     instances: u32,
-    indices: std::ops::Range<u32>,
+    indices: Mesh,
+    /// How many indices.
+    count: u32,
     group: u64,
+}
+
+/// Vertices or indices.
+#[derive(Clone, PartialEq)]
+enum Mesh {
+    /// With the others of the batch, from this byte on.
+    Here(u64),
+    /// They stay with the host.
+    Kept(wgpu::Buffer),
 }
 
 enum Resource {
     Uniform(usize, usize),
+    /// Constants that have a buffer of their own, and their size.
+    Constants(wgpu::Buffer, usize),
     Texture(wgpu::TextureView),
     Sampler(wgpu::Sampler),
     Storage(wgpu::Buffer),
@@ -157,10 +180,13 @@ struct Batch {
     /// Groups of draws that end with this.
     ended: Vec<u64>,
     /// Whether anything in it changes the depth buffer.
+    /// Or the stencil.
     writes_depth: bool,
     uniforms: Vec<u8>,
+    /// Where in there some constants are, by their place in memory, which they keep as long as they are here.
+    placed: HashMap<usize, (Arc<Kept>, usize)>,
     vertices: Vec<u8>,
-    indices: Vec<u32>,
+    indices: Vec<u8>,
 }
 
 pub struct GpuRenderer {
@@ -170,18 +196,22 @@ pub struct GpuRenderer {
     /// By the address of the program, which the builder keeps in place.
     pipelines: HashMap<(usize, DrawRecipe), Arc<Slot>>,
     samplers: HashMap<(Sampler, bool), wgpu::Sampler>,
+    groups: groups::Groups,
     /// By guest address.
     targets: HashMap<u64, Surface>,
     depths: HashMap<(u64, [u32; 2]), DepthSurface>,
     textures: HashMap<TextureKey, Loaded>,
     /// Copies of surfaces that are drawn on while shaders look at them, and which version they have.
     copies: HashMap<u64, (u64, Loaded)>,
+    resizer: scaled::Resizer,
     /// Counts what was drawn.
     versions: u64,
     batch: Batch,
     jobs: compute::Jobs,
     counts: counts::Counts,
     copier: depths::DepthCopier,
+    stencils: stencils::Stencils,
+    sending: sending::Sending,
     fill: Arc<Program>,
     readback: Option<wgpu::Buffer>,
     /// Finished pictures, of which some may still be shown, and the work that made the last one.
@@ -320,17 +350,21 @@ impl GpuRenderer {
             builder,
             device,
             queue,
-            pipelines: HashMap::new(),
-            samplers: HashMap::new(),
-            targets: HashMap::new(),
-            depths: HashMap::new(),
-            textures: HashMap::new(),
-            copies: HashMap::new(),
+            pipelines: HashMap::default(),
+            samplers: HashMap::default(),
+            groups: Default::default(),
+            targets: HashMap::default(),
+            depths: HashMap::default(),
+            textures: HashMap::default(),
+            copies: HashMap::default(),
+            resizer: Default::default(),
             versions: 0,
             batch: Batch::default(),
             jobs: Default::default(),
             counts: Default::default(),
             copier: Default::default(),
+            stencils: Default::default(),
+            sending: Default::default(),
             fill: Arc::new(fill),
             readback: None,
             images: Vec::new(),
@@ -357,9 +391,10 @@ impl GpuRenderer {
 
     fn create_target(&mut self, target: Target) {
         renegadelog::info!(Gpu, "New target {}x{}, {:?}", target.width, target.height, target.format);
+        let [width, height] = self.real_size([target.width, target.height]);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
-            size: extent(target.width, target.height),
+            size: extent(width, height),
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -380,8 +415,9 @@ impl GpuRenderer {
     fn begin(&mut self, targets: &[Option<Target>], depth: Option<(u64, [u32; 2])>) {
         // A pass without depth can go on in one that has it, but not the other way around.
         let same = self.batch.targets == targets && (depth.is_none() || self.batch.depth == depth);
-        if !same {
+        if !same || !self.fits(targets, depth) {
             self.flush();
+            self.fit(targets, depth);
             self.batch.targets = targets.to_vec();
             self.batch.depth = depth;
         }
@@ -389,16 +425,19 @@ impl GpuRenderer {
             if self.targets.get(&target.at).is_some_and(|s| s.target == target) {
                 continue;
             }
+            let old = self.targets.remove(&target.at);
             self.create_target(target);
+            old.into_iter().for_each(|old| self.carry_over(old));
         }
         if let Some(key) = depth {
             // The same the other way around.
             self.targets.remove(&key.0);
+            let [width, height] = self.real_size(key.1);
             let (device, format) = (&self.device, self.builder.depth_format());
             self.depths.entry(key).or_insert_with(|| {
                 let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("depth"),
-                    size: extent(key.1[0], key.1[1]),
+                    size: extent(width, height),
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
@@ -438,21 +477,19 @@ impl GpuRenderer {
                 surface.version = self.versions;
             }
         }
-        if batch.writes_depth || batch.clear_depth.is_some() {
+        if batch.writes_depth || batch.clear_depth.is_some() || batch.clear_stencil.is_some() {
             if let Some(surface) = batch.depth.and_then(|key| self.depths.get_mut(&key)) {
                 surface.version = self.versions;
             }
         }
-        let surfaces: Vec<_> = batch.targets.iter().map(|t| t.and_then(|t| self.targets.get(&t.at))).collect();
-        let buffer = |label, data: &[u8], usage| {
-            // Empty buffers cannot be bound.
-            let contents = if data.is_empty() { &[0; 16] } else { data };
-            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents, usage })
-        };
-        let uniforms = buffer("uniforms", &batch.uniforms, wgpu::BufferUsages::UNIFORM);
-        let vertices = buffer("vertices", &batch.vertices, wgpu::BufferUsages::VERTEX);
-        let index_bytes: Vec<u8> = batch.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        let indices = buffer("indices", &index_bytes, wgpu::BufferUsages::INDEX);
+        let first = batch.targets.iter().flatten().next().map(|t| t.at).or(batch.depth.map(|d| d.0));
+        let ratio = first.map_or(1.0, |at| self.ratio(at));
+        let real = batch.targets.iter().flatten().next().and_then(|t| self.targets.get(&t.at)).map(|s| &s.texture);
+        let real = real.or(batch.depth.and_then(|key| self.depths.get(&key)).map(|s| &s.texture));
+        let real = real.map_or([0; 2], |t| [t.width(), t.height()]);
+        let uniforms = self.put(&batch.uniforms);
+        let vertices = self.put(&batch.vertices);
+        let indices = self.put(&batch.indices);
         let groups: Vec<_> = batch.draws.iter().map(|d| self.bind(d, &uniforms)).collect();
 
         let counting = counts::Counting::new(&self.device, batch.draws.iter().map(|d| d.group));
@@ -462,10 +499,10 @@ impl GpuRenderer {
                 left_out.push(draw.group);
             }
         }
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        let counting = self.record(|this, encoder| {
+            let surfaces: Vec<_> = batch.targets.iter().map(|t| t.and_then(|t| this.targets.get(&t.at))).collect();
             let color = |[r, g, b, a]: [f32; 4]| wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: a as f64 };
-            let depth_view = batch.depth.and_then(|key| self.depths.get(&key)).map(|d| &d.view);
+            let depth_view = batch.depth.and_then(|key| this.depths.get(&key)).map(|d| &d.view);
             let attachments: Vec<_> = (surfaces.iter().enumerate())
                 .map(|(i, surface)| {
                     let clear = batch.clear_color.filter(|_| i == 0);
@@ -497,7 +534,7 @@ impl GpuRenderer {
                 ..Default::default()
             });
             let mut counted = None;
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            let mut last = None;
             for (i, (draw, group)) in batch.draws.iter().zip(&groups).enumerate() {
                 let number = numbers.as_ref().and_then(|n| n[i]);
                 if number != counted {
@@ -509,57 +546,94 @@ impl GpuRenderer {
                     }
                     counted = number;
                 }
-                pass.set_pipeline(self.render_pipeline(draw));
-                pass.set_bind_group(0, group, &[]);
-                let [x, y, w, h] = draw.area;
-                pass.set_scissor_rect(x, y, w, h);
-                pass.set_blend_constant(color(draw.blend_constant));
-                pass.set_stencil_reference(draw.stencil_reference as u32);
-                if draw.has_vertices {
-                    pass.set_vertex_buffer(0, vertices.slice(draw.vertices..));
+                // Only what is different from the draw before.
+                let before = i.checked_sub(1).map(|i| (&batch.draws[i], &groups[i]));
+                let is_new = |same: fn(&Waiting, &Waiting) -> bool| !before.is_some_and(|(b, _)| same(b, draw));
+                if is_new(|a, b| Arc::ptr_eq(&a.pipeline, &b.pipeline)) {
+                    pass.set_pipeline(this.render_pipeline(draw));
+                }
+                if !before.is_some_and(|(_, before)| before == group) {
+                    pass.set_bind_group(0, &group.group, &group.offsets);
+                }
+                if is_new(|a, b| a.area == b.area) {
+                    let [x, y, w, h] = scaled::real_area(draw.area, ratio, real);
+                    pass.set_scissor_rect(x, y, w, h);
+                }
+                if is_new(|a, b| a.blend_constant == b.blend_constant) {
+                    pass.set_blend_constant(color(draw.blend_constant));
+                }
+                if is_new(|a, b| a.stencil_reference == b.stencil_reference) {
+                    pass.set_stencil_reference(draw.stencil_reference as u32);
+                }
+                match &draw.vertices {
+                    Some(Mesh::Here(at)) => pass.set_vertex_buffer(0, vertices.from(*at)),
+                    Some(Mesh::Kept(buffer)) => pass.set_vertex_buffer(0, buffer.slice(..)),
+                    None => {}
                 }
                 if draw.has_rows {
-                    pass.set_vertex_buffer(draw.has_vertices as u32, vertices.slice(draw.rows..));
+                    pass.set_vertex_buffer(draw.vertices.is_some() as u32, vertices.from(draw.rows));
                 }
-                pass.draw_indexed(draw.indices.clone(), 0, 0..draw.instances);
+                // Indices of the batch are all in one buffer.
+                let (source, first) = match &draw.indices {
+                    Mesh::Here(at) => (Mesh::Here(0), (at / 4) as u32),
+                    kept => (kept.clone(), 0),
+                };
+                if last.as_ref() != Some(&source) {
+                    let data = if let Mesh::Kept(buffer) = &source { buffer.slice(..) } else { indices.from(0) };
+                    pass.set_index_buffer(data, wgpu::IndexFormat::Uint32);
+                    last = Some(source);
+                }
+                pass.draw_indexed(first..first + draw.count, 0, 0..draw.instances);
             }
             if counted.is_some() {
                 pass.end_occlusion_query();
             }
-        }
-        let counting = counting.map(|(c, _)| {
-            let buffer = self.resolve(&mut encoder, &c);
-            (c, buffer)
+            drop(pass);
+            counting.map(|(c, _)| {
+                let buffer = this.resolve(encoder, &c);
+                (c, buffer)
+            })
         });
-        self.queue.submit([encoder.finish()]);
+        if counting.is_some() {
+            // Results can only be waited for once they are on their way.
+            self.send();
+        } else {
+            self.passed();
+        }
         self.sent(counting, batch.ended, left_out);
     }
 
     fn render_pipeline<'a>(&self, draw: &'a Waiting) -> &'a wgpu::RenderPipeline {
         match self.builder.get(&draw.pipeline) {
-            Some(Built::Draw(pipeline)) => pipeline,
+            Some(Built::Draw(pipeline, _)) => pipeline,
             _ => unreachable!("draws without a pipeline were left out"),
         }
     }
 
-    fn bind(&self, draw: &Waiting, uniforms: &wgpu::Buffer) -> wgpu::BindGroup {
-        self.group(&self.render_pipeline(draw).get_bind_group_layout(0), &draw.resources, uniforms)
+    fn bind(&mut self, draw: &Waiting, uniforms: &sending::Place) -> groups::Bound {
+        match self.builder.get(&draw.pipeline) {
+            Some(Built::Draw(_, Some(layout))) => self.groups.bind(&self.device, layout, &draw.resources, uniforms),
+            _ => {
+                let layout = self.render_pipeline(draw).get_bind_group_layout(0);
+                groups::Bound { group: self.group(&layout, &draw.resources, uniforms), offsets: Vec::new() }
+            }
+        }
     }
 
-    fn group(&self, layout: &wgpu::BindGroupLayout, resources: &[Resource], uniforms: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn group(&self, layout: &wgpu::BindGroupLayout, resources: &[Resource], uniforms: &sending::Place) -> wgpu::BindGroup {
         let entries: Vec<_> = (0..)
             .zip(resources)
             .map(|(binding, resource)| wgpu::BindGroupEntry {
                 binding,
                 resource: match resource {
                     Resource::Uniform(at, size) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: uniforms,
-                        offset: *at as u64,
+                        buffer: &uniforms.buffer,
+                        offset: uniforms.at + *at as u64,
                         size: wgpu::BufferSize::new(*size as u64),
                     }),
                     Resource::Texture(view) => wgpu::BindingResource::TextureView(view),
                     Resource::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
-                    Resource::Storage(buffer) => buffer.as_entire_binding(),
+                    Resource::Storage(buffer) | Resource::Constants(buffer, _) => buffer.as_entire_binding(),
                 },
             })
             .collect();
@@ -578,12 +652,30 @@ impl GpuRenderer {
         Resource::Uniform(at, data.len())
     }
 
+    /// Those that come again and again get a buffer of their own, and the others are not put away twice.
+    fn add_constants(&mut self, data: &Arc<Kept>) -> Resource {
+        if let Some(own) = own_constants(&self.device, data) {
+            return own;
+        }
+        if let Some(&(_, at)) = self.batch.placed.get(&(Arc::as_ptr(data) as usize)) {
+            return Resource::Uniform(at, data.len());
+        }
+        let added = self.add_uniform(data);
+        if let Resource::Uniform(at, _) = added {
+            self.batch.placed.insert(Arc::as_ptr(data) as usize, (data.clone(), at));
+        }
+        added
+    }
+
     /// The depth buffer at an address that was drawn on last.
     fn depth_at(&self, at: u64) -> Option<(u64, [u32; 2])> {
         self.depths.iter().filter(|(k, _)| k.0 == at).max_by_key(|(_, d)| d.version).map(|(k, _)| *k)
     }
 
     fn texture(&mut self, key: &TextureKey, shape: Shape, is_target: bool) -> Option<wgpu::TextureView> {
+        if key.format == Format::Stencil {
+            return self.stencil_view(key.at, shape);
+        }
         if key.layers == 1 && key.levels == 1 && !key.is_volume {
             if self.targets.contains_key(&key.at) || self.depth_at(key.at).is_some() {
                 return self.surface_view(key, shape, is_target);
@@ -600,41 +692,59 @@ impl GpuRenderer {
             (_, Some(d)) => (self.depths[&d].texture.clone(), self.depths[&d].version),
             _ => return None,
         };
-        if !is_target {
+        // What the program thinks it is.
+        let own = self.targets.get(&key.at).map(|s| [s.target.width, s.target.height]);
+        let size = own.or(depth.map(|d| d.1)).unwrap_or([texture.width(), texture.height()]);
+        let part = narrow::part([key.width, key.height], size, key.format);
+        if !is_target && part.is_none() {
             let other = self.targets.get(&key.at).and_then(|s| sibling(s.target.format)).filter(|&f| f == key.format);
             if shape == Shape::Flat && other.is_none() && depth.is_none() {
                 return self.targets.get(&key.at).map(|s| s.view.clone());
             }
-            if let Some(format) = other {
-                return Some(texture.create_view(&wgpu::TextureViewDescriptor {
-                    format: Some(host_format(format)),
+            if let Some(format) = other.map(host_format) {
+                let description = wgpu::TextureViewDescriptor {
+                    format: Some(format),
                     dimension: (shape == Shape::Layers).then_some(wgpu::TextureViewDimension::D2Array),
                     ..Default::default()
-                }));
+                };
+                return Some(self.groups.view((texture, Some(format), shape, false), |t| t.create_view(&description)));
             }
-            return (!shape.is_cube() && shape != Shape::Volume).then(|| shaped_view(&texture, shape));
+            let is_possible = !shape.is_cube() && shape != Shape::Volume;
+            return is_possible.then(|| self.groups.view((texture, None, shape, false), |t| shaped_view(t, shape)));
         }
         let is_depth = texture.format().has_depth_aspect();
-        let known = self.copies.get(&key.at).is_some_and(|c| c.0 == version && c.1.texture.size() == texture.size());
+        let ratio = self.ratio(key.at);
+        let real = [texture.width(), texture.height()];
+        let part = part.map(|p| std::array::from_fn(|i| ((p[i] as f32 * ratio).round() as u32).min(real[i])));
+        let [width, height] = part.unwrap_or(real);
+        let size = extent(width, height);
+        // One without the curve for screens can be read with it, and the other way around.
+        let format = match self.targets.get(&key.at).map(|s| s.target.format) {
+            _ if is_depth => depths::FORMAT,
+            Some(f) if f == key.format || sibling(f) == Some(key.format) => host_format(key.format),
+            _ => texture.format(),
+        };
+        let fits = |c: &(u64, Loaded)| c.0 == version && c.1.texture.size() == size && c.1.texture.format() == format;
+        let known = self.copies.get(&key.at).is_some_and(fits);
         if !known {
             let copy = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("copy"),
-                size: texture.size(),
+                size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: if is_depth { depths::FORMAT } else { texture.format() },
+                format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | if is_depth { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::COPY_DST },
                 view_formats: &[],
             });
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            if is_depth {
-                self.copier.copy(&self.device, &mut encoder, &texture, &copy, (0, 0));
-            } else {
-                encoder.copy_texture_to_texture(texture.as_image_copy(), copy.as_image_copy(), texture.size());
-            }
-            self.queue.submit([encoder.finish()]);
+            self.record(|this, encoder| {
+                if is_depth {
+                    this.copier.copy(&this.device, encoder, &texture, &copy, (0, 0));
+                } else {
+                    encoder.copy_texture_to_texture(texture.as_image_copy(), copy.as_image_copy(), size);
+                }
+            });
             self.copies.insert(key.at, (version, Loaded::new(copy)));
         }
         self.copies.get_mut(&key.at)?.1.view(shape)
@@ -674,6 +784,55 @@ impl GpuRenderer {
         };
         self.samplers.entry((s, compares)).or_insert_with(make).clone()
     }
+    /// Copies what was drawn into the parts of a texture.
+    fn compose_parts(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        key: TextureKey,
+        parts: &[Part],
+        native: &HashMap<u64, wgpu::Texture>,
+    ) {
+        for part in parts {
+            let (texture, version) = match (self.targets.get(&part.at), self.depth_at(part.at)) {
+                (Some(s), _) if key.format != Format::Depth => (s.texture.clone(), s.version),
+                (_, Some(d)) if key.format == Format::Depth => (self.depths[&d].texture.clone(), self.depths[&d].version),
+                _ => continue,
+            };
+            let texture = native.get(&part.at).cloned().unwrap_or(texture);
+            let loaded = self.textures.entry(key).or_insert_with(|| {
+                // Drawn parts decide the format, as nothing else may be copied into it.
+                let is_depth = key.format == Format::Depth;
+                let mut description = description(&key, if is_depth { depths::FORMAT } else { texture.format() });
+                if is_depth {
+                    description.usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
+                }
+                Loaded::new(self.device.create_texture(&description))
+            });
+            let place = (part.layer, part.level);
+            if loaded.parts.get(&place) == Some(&(part.at, version)) {
+                continue;
+            }
+            let size = extent((key.width >> part.level).max(1), (key.height >> part.level).max(1));
+            let fits = texture.size().width >= size.width && texture.size().height >= size.height;
+            let is_depth = texture.format().has_depth_aspect();
+            let same = is_depth || texture.format().remove_srgb_suffix() == loaded.texture.format().remove_srgb_suffix();
+            if !fits || !same {
+                self.report("a texture whose parts were drawn differently");
+                continue;
+            }
+            loaded.parts.insert(place, (part.at, version));
+            if is_depth {
+                self.copier.copy(&self.device, encoder, &texture, &loaded.texture, place);
+                continue;
+            }
+            let to = wgpu::TexelCopyTextureInfo {
+                mip_level: part.level,
+                origin: wgpu::Origin3d { x: 0, y: 0, z: part.layer },
+                ..loaded.texture.as_image_copy()
+            };
+            encoder.copy_texture_to_texture(texture.as_image_copy(), to, size);
+        }
+    }
 
     fn pipeline(&mut self, program: &Arc<Program>, state: State, depth: Option<Depth>, instanced: u32) -> Arc<Slot> {
         let recipe = recipe(state, &self.batch.targets, depth, self.batch.depth.is_some(), instanced);
@@ -696,6 +855,29 @@ fn recipe(state: State, targets: &[Option<Target>], depth: Option<Depth>, has_de
         None => has_depth.then_some((Compare::Always, false, None)),
     };
     DrawRecipe { state, formats: targets.iter().map(|t| t.map(|t| t.format)).collect(), depth, instanced }
+}
+
+/// A buffer only for some constants, if they come often enough.
+fn own_constants(device: &wgpu::Device, data: &Kept) -> Option<Resource> {
+    const OFTEN: u32 = 6;
+    let usage = wgpu::BufferUsages::UNIFORM;
+    let make = |contents: &[u8]| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("constants"), contents, usage })
+    };
+    data.on_host(OFTEN, make).map(|buffer| Resource::Constants(buffer.clone(), data.len()))
+}
+
+/// Puts something where draws can read it: into a buffer of its own if it comes again and again, or else into the batch.
+fn mesh(device: &wgpu::Device, data: &Kept, usage: wgpu::BufferUsages, batch: &mut Vec<u8>) -> Mesh {
+    let make = |contents: &[u8]| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("mesh"), contents, usage })
+    };
+    if let Some(buffer) = (!data.is_empty()).then(|| data.on_host(1, make)).flatten() {
+        return Mesh::Kept(buffer.clone());
+    }
+    let at = batch.len() as u64;
+    batch.extend_from_slice(data);
+    Mesh::Here(at)
 }
 
 impl Renderer for GpuRenderer {
@@ -747,20 +929,21 @@ impl Renderer for GpuRenderer {
             depth: at.map(|(at, _)| Depth { at, compare: Compare::Always, write: clear.depth.is_some(), stencil }),
             area: clear.area,
             blend_constant: [0.0; 4],
-            constants: vec![constants],
+            setup: constants,
+            constants: Vec::new(),
             textures: Vec::new(),
             storage: Vec::new(),
             images: Vec::new(),
             instanced: 0,
             rows: Vec::new(),
             instances: 1,
-            vertices: Vec::new(),
-            indices: vec![0, 1, 2],
+            vertices: Default::default(),
+            indices: renegademaxwell::render::numbers(&[0, 1, 2]),
             group: 0,
         });
     }
 
-    fn draw(&mut self, draw: Draw) {
+    fn draw(&mut self, mut draw: Draw) {
         let depth = draw.depth.map(|d| (d.at, draw.size));
         self.begin(&draw.targets, depth);
         // Shaders may look at what is drawn on, and then see what was there before this draw.
@@ -771,7 +954,7 @@ impl Renderer for GpuRenderer {
         let own: Vec<bool> = draw.textures.iter().map(|(key, _)| is_target(key)).collect();
         let changed = draw.textures.iter().zip(&own).any(|((key, _), &own)| {
             let is_color = self.targets.contains_key(&key.at);
-            let clears = self.batch.clear_depth.is_some() || self.batch.clear_color.is_some();
+            let clears = self.batch.clear_depth.is_some() || self.batch.clear_stencil.is_some() || self.batch.clear_color.is_some();
             own && (clears || if is_color { !self.batch.draws.is_empty() } else { self.batch.writes_depth })
         });
         // What it writes to must not be used by others in the same pass.
@@ -787,14 +970,15 @@ impl Renderer for GpuRenderer {
         let mut storage = draw.storage.into_iter();
         let mut images = draw.images.iter();
         let mut resources = Vec::new();
-        if let Some(setup) = constants.next() {
-            resources.push(self.add_uniform(setup));
-        }
+        let target = draw.targets.iter().flatten().next().map(|t| t.at).or(draw.depth.map(|d| d.at));
+        let ratio = target.map_or(1.0, |at| self.ratio(at));
+        self.tell_sizes(&draw.program, &mut draw.setup, &draw.textures, ratio);
+        resources.push(self.add_uniform(&draw.setup));
         for binding in &draw.program.bindings {
             match binding {
                 Binding::Constants { .. } => {
                     let Some(data) = constants.next() else { return };
-                    resources.push(self.add_uniform(data));
+                    resources.push(self.add_constants(data));
                 }
                 Binding::Texture { shape, sampler: compares } => {
                     let Some(((key, sampler), own)) = textures.next() else { return };
@@ -820,11 +1004,9 @@ impl Renderer for GpuRenderer {
             }
         }
         let batch = &mut self.batch;
-        batch.writes_depth |= draw.depth.is_some_and(|d| d.write);
-        let first = batch.indices.len() as u32;
-        batch.indices.extend_from_slice(&draw.indices);
-        let vertices = batch.vertices.len() as u64;
-        batch.vertices.extend_from_slice(&draw.vertices);
+        batch.writes_depth |= draw.depth.is_some_and(|d| d.write || d.stencil.is_some_and(|s| s.write_mask != 0));
+        let indices = mesh(&self.device, &draw.indices, wgpu::BufferUsages::INDEX, &mut batch.indices);
+        let vertices = mesh(&self.device, &draw.vertices, wgpu::BufferUsages::VERTEX, &mut batch.vertices);
         let rows = batch.vertices.len() as u64;
         batch.vertices.extend_from_slice(&draw.rows);
         batch.draws.push(Waiting {
@@ -833,12 +1015,12 @@ impl Renderer for GpuRenderer {
             area: draw.area,
             blend_constant: draw.blend_constant,
             stencil_reference: draw.depth.and_then(|d| d.stencil).map_or(0, |s| s.reference),
-            vertices,
-            has_vertices: !draw.vertices.is_empty(),
+            vertices: (!draw.vertices.is_empty()).then_some(vertices),
             rows,
             has_rows: !draw.rows.is_empty(),
             instances: draw.instances,
-            indices: first..batch.indices.len() as u32,
+            indices,
+            count: draw.indices.len() as u32 / 4,
             group: draw.group,
         });
         if !draw.images.is_empty() {
@@ -926,50 +1108,20 @@ impl Renderer for GpuRenderer {
         if parts.iter().any(|p| waits(p.at)) {
             self.flush();
         }
-        let mut encoder = None;
+        // Parts have the size that the program thinks.
+        let mut native = HashMap::default();
         for part in parts {
-            let (texture, version) = match (self.targets.get(&part.at), self.depth_at(part.at)) {
-                (Some(s), _) if key.format != Format::Depth => (s.texture.clone(), s.version),
-                (_, Some(d)) if key.format == Format::Depth => (self.depths[&d].texture.clone(), self.depths[&d].version),
-                _ => continue,
-            };
-            let loaded = self.textures.entry(key).or_insert_with(|| {
-                // Drawn parts decide the format, as nothing else may be copied into it.
-                let is_depth = key.format == Format::Depth;
-                let mut description = description(&key, if is_depth { depths::FORMAT } else { texture.format() });
-                if is_depth {
-                    description.usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
-                }
-                Loaded::new(self.device.create_texture(&description))
-            });
-            let place = (part.layer, part.level);
-            if loaded.parts.get(&place) == Some(&(part.at, version)) {
+            if !self.resizer.is_used || self.ratio(part.at) == 1.0 {
                 continue;
             }
-            let size = extent((key.width >> part.level).max(1), (key.height >> part.level).max(1));
-            let fits = texture.size().width >= size.width && texture.size().height >= size.height;
-            let is_depth = texture.format().has_depth_aspect();
-            let same = is_depth || texture.format().remove_srgb_suffix() == loaded.texture.format().remove_srgb_suffix();
-            if !fits || !same {
-                self.report("a texture whose parts were drawn differently");
-                continue;
+            let version = self.targets.get(&part.at).map(|s| s.version);
+            let version = version.or(self.depth_at(part.at).map(|d| self.depths[&d].version)).unwrap_or(0);
+            let known = self.textures.get(&key).and_then(|t| t.parts.get(&(part.layer, part.level)));
+            if known != Some(&(part.at, version)) {
+                native.extend(self.native(part.at).map(|t| (part.at, t)));
             }
-            loaded.parts.insert(place, (part.at, version));
-            let encoder = encoder.get_or_insert_with(|| self.device.create_command_encoder(&Default::default()));
-            if is_depth {
-                self.copier.copy(&self.device, encoder, &texture, &loaded.texture, place);
-                continue;
-            }
-            let to = wgpu::TexelCopyTextureInfo {
-                mip_level: part.level,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: part.layer },
-                ..loaded.texture.as_image_copy()
-            };
-            encoder.copy_texture_to_texture(texture.as_image_copy(), to, size);
         }
-        if let Some(encoder) = encoder {
-            self.queue.submit([encoder.finish()]);
-        }
+        self.record(|this, encoder| this.compose_parts(encoder, key, parts, &native));
     }
 
     fn written(&mut self, at: u64, size: u64) {
@@ -984,6 +1136,7 @@ impl Renderer for GpuRenderer {
     fn image(&mut self, at: u64) -> Option<(Image, [u32; 2])> {
         let target = self.screen(at)?;
         self.flush();
+        self.groups.next_picture();
         let texture = &self.targets[&at].texture;
         let format = texture.format().remove_srgb_suffix();
         // One that nobody shows any more.
@@ -1001,11 +1154,11 @@ impl Renderer for GpuRenderer {
                 view_formats: &[],
             })),
         };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_texture(texture.as_image_copy(), image.as_image_copy(), texture.size());
-        let done = self.queue.submit([encoder.finish()]);
+        let texture = texture.clone();
+        self.record(|_, encoder| encoder.copy_texture_to_texture(texture.as_image_copy(), image.as_image_copy(), texture.size()));
+        let done = self.send();
         // Stays no more than a frame ahead of the GPU.
-        if let Some(before) = self.last_image.replace(done) {
+        if let Some(before) = std::mem::replace(&mut self.last_image, done) {
             self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(before));
         }
         const KEPT: usize = 4;
@@ -1014,11 +1167,17 @@ impl Renderer for GpuRenderer {
         Some((image, [target.width, target.height]))
     }
 
+    fn contents(&mut self, at: u64) -> Option<renegademaxwell::render::Contents> {
+        self.bring_back(at)
+    }
+
     fn picture(&mut self, at: u64, pixels: &mut Vec<u8>) -> Option<(u32, u32)> {
-        let target = self.screen(at)?;
+        self.screen(at)?;
         self.flush();
-        read_texture(&self.device, &self.queue, &self.targets[&at].texture, &mut self.readback, pixels)?;
-        Some((target.width, target.height))
+        self.send();
+        let texture = &self.targets[&at].texture;
+        read_texture(&self.device, &self.queue, texture, &mut self.readback, pixels)?;
+        Some((texture.width(), texture.height()))
     }
 }
 
@@ -1099,6 +1258,7 @@ fn host_format(format: Format) -> wgpu::TextureFormat {
         Format::Bc7 => F::Bc7RgbaUnorm,
         Format::Bc7Srgb => F::Bc7RgbaUnormSrgb,
         Format::Depth => F::Depth32FloatStencil8,
+        Format::Stencil => F::R8Uint,
         Format::Rgba8Snorm => F::Rgba8Snorm,
         Format::Rgba8Uint => F::Rgba8Uint,
         Format::Rgba8Sint => F::Rgba8Sint,
@@ -1200,7 +1360,9 @@ fn create_pipeline(
     program: &Program,
     key: &DrawRecipe,
     depth_format: wgpu::TextureFormat,
+    layout: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
+    let layout = layout.map(|layout| layouts::pipeline(device, layout));
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("guest"),
         source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
@@ -1240,7 +1402,7 @@ fn create_pipeline(
         .collect();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("guest"),
-        layout: None,
+        layout: layout.as_ref(),
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vertex"),

@@ -74,6 +74,11 @@ impl Layout {
         ((z >> self.block_depth_log2) * rows_per_slab + y / self.block_lines()) * self.row_size()
     }
 
+    /// Where slice `z` starts. Those of a block follow each other, and are not whole on their own.
+    pub fn slice(&self, z: usize) -> usize {
+        self.row(0, z) + ((z & ((1 << self.block_depth_log2) - 1)) << self.block_height_log2) * GOB_SIZE
+    }
+
     pub fn size(&self) -> usize {
         self.row(self.height - 1, self.depth - 1) + self.row_size()
     }
@@ -157,6 +162,7 @@ mod tests {
             assert_eq!(found, Some(expected), "{x} {y} {z}");
         }
         assert_eq!(layout.size(), 0x4000);
+        assert_eq!([0, 1, 2, 3].map(|z| layout.slice(z)), [0, 0x400, 0x2000, 0x2400]);
     }
 
     #[test]

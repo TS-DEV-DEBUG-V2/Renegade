@@ -37,6 +37,7 @@ use crate::launch::Speed;
 use crate::settings::Settings;
 use crate::ui::controls::{Controls, Held};
 use crate::ui::logo::Logo;
+use crate::ui::looks;
 use crate::ui::theme::{self, DIM, LINE, PANEL, RED};
 
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
@@ -68,6 +69,8 @@ pub struct Menu {
     pub is_new: bool,
     /// Nothing is chosen yet for gamepads and arrow keys to start from.
     needs_focus: bool,
+    /// Where the window was the last time.
+    screen: Option<egui::Rect>,
     since: Option<Instant>,
 }
 
@@ -95,7 +98,8 @@ impl Message {
     }
 }
 
-pub fn show_speed(context: &egui::Context, speed: Speed) {
+/// `made` is how many pictures are shown in a second if some are made between those of the program.
+pub fn show_speed(context: &egui::Context, speed: Speed, made: Option<f32>) {
     let color = match speed.rate {
         r if r >= 55.0 => Color32::from_rgb(110, 230, 140),
         r if r >= 28.0 => Color32::from_rgb(255, 205, 110),
@@ -106,6 +110,9 @@ pub fn show_speed(context: &egui::Context, speed: Speed) {
         Frame::new().fill(PANEL.gamma_multiply(0.85)).corner_radius(9).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{:.0} FPS", speed.rate)).color(color).font(theme::title(16.0)));
+                if let Some(made) = made {
+                    ui.label(RichText::new(format!("shown as {made:.0}")).color(DIM).font(theme::title(16.0)));
+                }
                 let rest = format!("{} ms   {} draws", speed.longest.as_millis(), speed.draws);
                 ui.label(RichText::new(rest).color(DIM));
             });
@@ -145,6 +152,11 @@ impl Menu {
         if shown < 1.0 {
             context.request_repaint();
         }
+        // Its place comes from its size the last time, which changes with the window.
+        if self.screen != Some(screen) {
+            self.screen = Some(screen);
+            context.request_repaint();
+        }
         let below = context.layer_painter(egui::LayerId::new(egui::Order::Background, "shade".into()));
         below.rect_filled(screen, 0.0, Color32::from_black_alpha((185.0 * shown) as u8));
         let size = (screen.size() - egui::Vec2::splat(MARGIN * 2.0)).min(egui::vec2(1180.0, 640.0));
@@ -169,6 +181,12 @@ impl Menu {
     }
 
     fn page(&mut self, ui: &mut egui::Ui, settings: &mut Settings, held: &Held, wishes: &mut Vec<Wish>) {
+        // With the shoulder buttons of a gamepad.
+        for (key, page) in [(egui::Key::PageUp, Page::Settings), (egui::Key::PageDown, Page::Controls)] {
+            if ui.input(|i| i.key_pressed(key)) {
+                self.page = page;
+            }
+        }
         ui.horizontal(|ui| {
             for (page, name) in [(Page::Settings, "Settings"), (Page::Controls, "Controls")] {
                 let is_here = self.page == page;
@@ -179,7 +197,15 @@ impl Menu {
         });
         ui.add_space(8.0);
         let changed = match self.page {
-            Page::Settings => while_playing(ui, settings),
+            Page::Settings => {
+                let area = egui::ScrollArea::vertical().auto_shrink(false);
+                area.show(ui, |ui| {
+                    let changed = while_playing(ui, settings);
+                    theme::keep_focus_visible(ui);
+                    changed
+                })
+                .inner
+            }
             Page::Controls => self.controls.show(ui, &mut settings.bindings, held),
         };
         if changed {
@@ -237,6 +263,7 @@ pub fn while_playing(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     changed |= theme::setting(ui, "Volume", "", |ui| {
         ui.add(egui::Slider::new(&mut settings.volume, 0..=100).suffix(" %")).changed()
     });
+    changed |= looks::show(ui, settings);
     changed |= theme::setting(ui, "Show the speed", "F3 does the same while you play.", |ui| {
         theme::switch(ui, &mut settings.shows_speed, "Show the speed").changed()
     });
@@ -273,7 +300,7 @@ mod tests {
             let input = egui::RawInput { focused: true, events, screen_rect: Some(screen), ..Default::default() };
             let mut wishes = Vec::new();
             let _ = context.run(input, |c| {
-                let held = Held { keys: &[], pad: &pad, leaving: 0.0 };
+                let held = Held { keys: &[], pad: &pad, motion: Default::default(), leaving: 0.0 };
                 wishes.extend(menu.show(c, &logo, "Game", true, &mut settings, &held));
             });
             wishes

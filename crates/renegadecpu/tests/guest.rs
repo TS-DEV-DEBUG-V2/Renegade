@@ -319,6 +319,10 @@ fn compare(seed: u64, floats: bool) {
             // Default NaNs, flushing to zero and the rounding mode.
             a.fpcr = random.next() as u32 & 0xf << 22;
         }
+        if floats && round % 8 % 3 == 1 {
+            // Those that compiled code knows.
+            a.fpcr = random.next() as u32 & 3 << 24;
+        }
         a.flags = renegadecpu::Flags::from_nzcv(random.next() as u32 & 15);
         let data: Vec<u8> = (0..DATA_SIZE).map(|_| random.next() as u8).collect();
         mem_a.write_bytes(DATA, &data).unwrap();
@@ -337,7 +341,8 @@ fn compare(seed: u64, floats: bool) {
             assert_eq!(a.flags, b.flags, "round {round}\n{}", context());
         }
         assert_eq!(a.x, b.x, "round {round}\n{}", context());
-        assert_eq!(a.v, b.v, "round {round}\n{}", context());
+        let other: Vec<_> = (0..32).filter(|&i| a.v[i] != b.v[i]).map(|i| format!("v{i} {:032x} {:032x}\n", a.v[i], b.v[i])).collect();
+        assert!(other.is_empty(), "round {round}, fpcr {:x}\n{}{}", a.fpcr, other.concat(), context());
         let (mut out_a, mut out_b) = (data.clone(), data);
         mem_a.read_bytes(DATA, &mut out_a).unwrap();
         mem_b.read_bytes(DATA, &mut out_b).unwrap();

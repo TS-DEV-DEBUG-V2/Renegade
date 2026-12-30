@@ -63,9 +63,16 @@ pub(super) fn steps(
     fallback: Option<[u32; 2]>,
 ) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
-    for layer in 0..layers {
-        let targets = order.iter().map(|&i| target(r, host, i, layer)).collect::<Result<Vec<_>, _>>()?;
-        let buffer = depth_buffer(r, host, layer);
+    let mut numbers: Vec<u32> = (0..layers).collect();
+    // What goes to the layer after the last one ends up in the first one. Tables of colors in volumes rely on it.
+    let is_volume = |&i: &usize| r[0x205 + i.min(7) * 0x10] >> 16 & 1 != 0;
+    if layers > 1 && order.iter().any(is_volume) {
+        numbers.push(layers);
+    }
+    for layer in numbers {
+        let place = layer % layers;
+        let targets = order.iter().map(|&i| target(r, host, i, place)).collect::<Result<Vec<_>, _>>()?;
+        let buffer = depth_buffer(r, host, place);
         let mut sizes: Vec<[u32; 2]> = Vec::new();
         for size in targets.iter().flatten().map(|t| [t.width, t.height]) {
             if !sizes.contains(&size) {
@@ -75,7 +82,8 @@ pub(super) fn steps(
         let depth = buffer.map(|b| b.0);
         if sizes.is_empty() {
             let Some(size) = buffer.map(|(_, size)| size).or(fallback) else {
-                return Err("a draw without anything to draw on".into());
+                // Nobody would see it, and it changes nothing.
+                return Ok(Vec::new());
             };
             let targets = if buffer.is_none() { vec![Some(nowhere(size))] } else { targets };
             steps.push(Step { targets, size, depth, layer });

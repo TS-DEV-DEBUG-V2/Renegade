@@ -287,6 +287,8 @@ impl Monitor {
             renegadelog::info!(Speed, "{rate:.1} FPS, {draws} draws a frame, longest frame {} ms", longest.as_millis());
         } else if longest > SHORT.max(usual * STUTTER) {
             renegadelog::info!(Speed, "A frame took {} ms", longest.as_millis());
+        } else {
+            renegadelog::debug!(Speed, "Still {rate:.1} FPS, {draws} draws a frame, longest frame {} ms", longest.as_millis());
         }
     }
 

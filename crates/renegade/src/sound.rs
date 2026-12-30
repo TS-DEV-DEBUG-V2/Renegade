@@ -158,10 +158,10 @@ mod windows {
     const DONE: u32 = 1;
     const HEADER_SIZE: u32 = size_of::<WaveHeader>() as u32;
     /// Pieces of sound that can wait, and how many samples each has.
-    const PIECES: usize = 24;
+    const PIECES: usize = 32;
     const SAMPLES: usize = 480;
     /// Silence before the first sound, so that small delays are not heard.
-    const HEAD_START: usize = 8;
+    const HEAD_START: usize = 12;
 
     pub struct Device {
         handle: *mut c_void,

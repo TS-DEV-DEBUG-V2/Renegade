@@ -179,7 +179,10 @@ impl Process {
                     out = Some(self.add_handle(Object::Shared(self.shared.len() - 1)) as u64);
                     OK
                 }
-                Err(e) => code(Err(e)),
+                Err(e) => {
+                    renegadelog::warn!(Kernel, "{:#x} bytes at {:#x} cannot be shared: {e:?}", x[2], x[1]);
+                    code(Err(e))
+                }
             },
             0x16 => self.close_handle(w[0]),
             0x17 => match self.event(w[0]) {

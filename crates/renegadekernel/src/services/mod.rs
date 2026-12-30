@@ -32,6 +32,7 @@
 mod account;
 mod addons;
 mod applet;
+mod archives;
 pub mod audio;
 mod device;
 mod effects;

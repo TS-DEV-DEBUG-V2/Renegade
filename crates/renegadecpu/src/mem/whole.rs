@@ -200,14 +200,15 @@ impl Memory {
         self.space().each_code(f);
     }
 
-    /// Starts to notice writes to a range. `false` if that is not possible there.
-    pub fn watch(&self, addr: u64, size: u64) -> bool {
+    /// Starts to notice writes to a range, and gives the number of the watch. It stays the same until someone writes.
+    /// `None` if that is not possible there.
+    pub fn watch(&self, addr: u64, size: u64) -> Option<u64> {
         self.space().watch(addr, size)
     }
 
-    /// Whether nothing wrote to the range since `watch` was called for it.
-    pub fn unchanged(&self, addr: u64, size: u64) -> bool {
-        self.space().unchanged(addr, size)
+    /// Whether nothing wrote to the range since `watch` gave this number for it.
+    pub fn unchanged(&self, addr: u64, size: u64, watch: u64) -> bool {
+        self.space().unchanged(addr, size, watch)
     }
 
     /// First-level read and write tables, for code that walks them itself.
@@ -295,10 +296,10 @@ mod tests {
         assert!(mem.compare_exchange(BASE, 4, 0, 1).is_err());
         assert!(mem.compare_exchange(BASE + 0x1000, 8, 0, 1).is_err());
         mem.protect(BASE, 0x1000, Perm::RW).unwrap();
-        assert!(mem.watch(BASE, 0x1000));
+        let watch = mem.watch(BASE, 0x1000).unwrap();
         assert_eq!(mem.compare_exchange(BASE, 2, 7, 1), Ok(false));
         assert_eq!(mem.compare_exchange(BASE, 2, 0, 1), Ok(true));
-        assert!(!mem.unchanged(BASE, 0x1000));
+        assert!(!mem.unchanged(BASE, 0x1000, watch));
         assert_eq!(mem.read(BASE), Ok([1u8, 0, 0]));
     }
 }

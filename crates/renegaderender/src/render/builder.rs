@@ -43,7 +43,7 @@ use renegademaxwell::shader::Program;
 use serde::{Deserialize, Serialize};
 
 use super::cache::Cache;
-use super::create_pipeline;
+use super::{create_pipeline, layouts};
 
 /// Everything that a pipeline is made of, apart from its program.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -62,8 +62,9 @@ pub(super) struct DrawRecipe {
 }
 
 pub(super) enum Built {
-    Draw(wgpu::RenderPipeline),
-    Job(wgpu::ComputePipeline),
+    /// With its layout, if that has places for constants.
+    Draw(wgpu::RenderPipeline, Option<wgpu::BindGroupLayout>),
+    Job(wgpu::ComputePipeline, Option<wgpu::BindGroupLayout>),
 }
 
 /// A pipeline that is there now or later.
@@ -125,6 +126,7 @@ impl Builder {
         for _ in 0..(threads() / 2).clamp(1, 4) {
             let shared = shared.clone();
             let work = move || {
+                renegadelog::threads::set(renegadelog::threads::Role::Background);
                 while let Some(slot) = shared.queue.wait() {
                     shared.build(&slot);
                 }
@@ -254,8 +256,14 @@ impl Shared {
         let program = &*slot.program;
         let start = Instant::now();
         let (built, error) = catch(|| match &slot.recipe {
-            Recipe::Draw(recipe) => Built::Draw(create_pipeline(&self.device, program, recipe, self.depth_format)),
-            Recipe::Job => Built::Job(create_job(&self.device, program)),
+            Recipe::Draw(recipe) => {
+                let layout = layouts::layout(&self.device, program, wgpu::ShaderStages::VERTEX_FRAGMENT);
+                Built::Draw(create_pipeline(&self.device, program, recipe, self.depth_format, layout.as_ref()), layout)
+            },
+            Recipe::Job => {
+                let layout = layouts::layout(&self.device, program, wgpu::ShaderStages::COMPUTE);
+                Built::Job(create_job(&self.device, program, layout.as_ref()), layout)
+            }
         });
         let number = self.built.fetch_add(1, Ordering::Relaxed) + 1;
         renegadelog::counts::PIPELINES.add(1);
@@ -276,14 +284,15 @@ impl Shared {
     }
 }
 
-fn create_job(device: &wgpu::Device, program: &Program) -> wgpu::ComputePipeline {
+fn create_job(device: &wgpu::Device, program: &Program, layout: Option<&wgpu::BindGroupLayout>) -> wgpu::ComputePipeline {
+    let layout = layout.map(|layout| layouts::pipeline(device, layout));
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("job"),
         source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
     });
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("job"),
-        layout: None,
+        layout: layout.as_ref(),
         module: &module,
         entry_point: Some("compute"),
         compilation_options: Default::default(),

@@ -72,17 +72,29 @@ pub struct Frame {
 #[derive(Clone)]
 pub struct Shown {
     pub image: Image,
-    /// Left, top, width and height of the part to show.
+    /// The size that the program thinks the image has. It can have more or fewer pixels.
+    pub size: [u32; 2],
+    /// Left, top, width and height of the part to show, by that size.
     pub area: [u32; 4],
     /// Sideways and upside down.
     pub mirrored: [bool; 2],
+}
+
+impl Shown {
+    /// The part to show of an image that really has this size.
+    pub fn real_area(&self, real: [u32; 2]) -> [u32; 4] {
+        let side = |v: u32, i: usize| (v as u64 * real[i] as u64 / self.size[i].max(1) as u64) as u32;
+        let [x, y, w, h] = self.area;
+        let (left, top) = (side(x, 0), side(y, 1));
+        [left, top, (side(x + w, 0) - left).max(1), (side(y + h, 1) - top).max(1)]
+    }
 }
 
 impl Frame {
     /// Replaces the image by its pixels, which hold all of it.
     pub fn fill(&mut self, pixels: Vec<u8>, [width, height]: [u32; 2]) {
         let Some(shown) = self.image.take() else { return };
-        let [x, y, w, h] = shown.area.map(|v| v as i32);
+        let [x, y, w, h] = shown.real_area([width, height]).map(|v| v as i32);
         self.pixels = pixels;
         (self.width, self.height) = cut(&mut self.pixels, (width, height), [x, y, x + w, y + h]);
         mirror(self, shown.mirrored);
@@ -239,7 +251,6 @@ impl Process {
         display.slots[next].state = SlotState::Shown;
         let (surface, crop, transform) = (display.slots[next].surface, display.slots[next].crop, display.slots[next].transform);
         let old = std::mem::take(&mut display.frame);
-        let free = display.free_event;
         // The old picture stays if there is no new one.
         let (frame, new) = match surface {
             Some(s) => self.read_surface(s, drawn, crop, mirrored(transform), old),
@@ -249,8 +260,20 @@ impl Process {
         if new {
             self.system.display.shown += 1;
         }
-        self.signal(free);
+        self.tell_of_free_buffers();
         true
+    }
+
+    /// Programs wait for this event before they ask for a buffer. If it stayed on while there is none, they would ask again and
+    /// again, tens of thousands of times a second.
+    fn tell_of_free_buffers(&mut self) {
+        let display = &self.system.display;
+        let mut known = display.slots.iter().filter(|s| s.surface.is_some()).peekable();
+        let is_free = known.peek().is_none() || known.any(|s| s.state == SlotState::Free);
+        match display.free_event {
+            Some(Object::Event(i)) if !is_free => self.events[i] = false,
+            event => self.signal(event),
+        }
     }
 
     pub(crate) fn signal(&mut self, event: Option<Object>) {
@@ -272,7 +295,7 @@ impl Process {
             let (xs, ys) = shown_part((width as usize, height as usize), crop);
             let area = [xs.start, ys.start, xs.len(), ys.len()].map(|v| v as u32);
             frame.pixels.clear();
-            (frame.width, frame.height, frame.image) = (area[2], area[3], Some(Shown { image, area, mirrored }));
+            (frame.width, frame.height, frame.image) = (area[2], area[3], Some(Shown { image, size: [width, height], area, mirrored }));
             return (frame, true);
         }
         let size = self.fill_frame(s, crop, &mut frame.pixels);
@@ -518,6 +541,7 @@ impl Service for Binder {
                 let mut parcel = vec![0; size.min(MAX_PARCEL) as usize];
                 p.mem.read_bytes(at, &mut parcel).map_err(|_| result::INVALID_ADDRESS)?;
                 let answer = transact(p, request.u32(4), Reader::new(&parcel)).finish(&[]);
+                p.tell_of_free_buffers();
                 let (at, size) = request.output(0);
                 let size = answer.len().min(size as usize);
                 p.mem.write_bytes(at, &answer[..size]).map_err(|_| result::INVALID_ADDRESS)?;
@@ -526,6 +550,7 @@ impl Service for Binder {
             2 => {
                 let event = p.system.display.free_event.unwrap_or_else(|| p.new_event(true));
                 p.system.display.free_event = Some(event);
+                p.tell_of_free_buffers();
                 reply.copy(event);
             }
             _ => return Err(UNKNOWN_COMMAND),
@@ -641,8 +666,6 @@ fn transact(p: &mut Process, code: u32, mut input: Reader) -> Parcel {
             }
             display.queued.retain(|q| q.0 != i);
             status(&mut out, 0);
-            let free = display.free_event;
-            p.signal(free);
         }
         _ => {
             renegadelog::warn!(Display, "The buffer queue has no transaction {code} yet");

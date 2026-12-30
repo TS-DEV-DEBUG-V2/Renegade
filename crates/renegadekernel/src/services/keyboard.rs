@@ -207,6 +207,16 @@ fn answer(text: Option<&[u8]>) -> Vec<u8> {
     answer
 }
 
+/// A text that the program looks at first. Its size counts the zero at the end, as programs copy no more than that and
+/// then read until there is a zero.
+fn to_check(mut text: Vec<u8>, is_utf8: bool) -> Vec<u8> {
+    text.resize(text.len() + if is_utf8 { 1 } else { 2 }, 0);
+    let mut check = (text.len() as u64).to_le_bytes().to_vec();
+    check.extend_from_slice(&text);
+    check.resize(8 + MOST, 0);
+    check
+}
+
 impl Process {
     /// Shows a question, or answers it if nobody would see it.
     pub(super) fn ask(&mut self, asked: Asked) {
@@ -239,10 +249,7 @@ impl Process {
         let Some(mut asked) = self.system.keyboard.asked.take() else { return };
         let Some(text) = text.filter(|_| asked.is_checked) else { return asked.finish(self, text) };
         // The program looks at it first, and then says what it thinks.
-        let bytes = asked.encode(text);
-        let mut check = (bytes.len() as u64).to_le_bytes().to_vec();
-        check.extend_from_slice(&bytes);
-        check.resize(8 + MOST, 0);
+        let check = to_check(asked.encode(text), asked.is_utf8);
         asked.question.text = text.into();
         asked.answers.borrow_mut().interactive.push_back(check);
         signal(self, asked.events.interactive);
@@ -255,12 +262,14 @@ impl Process {
         const SILENT: u32 = 3;
         let Some(mut asked) = self.system.unchecked.take() else { return };
         let what = u32_at(verdict, 0);
+        let reason = text_at(verdict, 4, MOST / 2);
+        if what != FINE {
+            renegadelog::info!(Service, "The program does not accept the text: \"{reason}\"");
+        }
         if what == FINE || !self.system.keyboard.is_shown {
             let text = asked.question.text.clone();
             return asked.finish(self, Some(&text));
         }
-        let reason = text_at(verdict, 4, MOST / 2);
-        renegadelog::info!(Service, "The program does not accept the text: \"{reason}\"");
         asked.question.number = number();
         asked.question.problem = (what != SILENT).then_some(reason);
         self.system.keyboard.asked = Some(asked);
@@ -297,5 +306,9 @@ mod tests {
         let done = answer(Some(b"Zu"));
         assert_eq!((&done[..7], done.len()), (&[0, 0, 0, 0, b'Z', b'u', 0][..], 0x7d8));
         assert_eq!(answer(None)[..5], [1, 0, 0, 0, 0]);
+        // The size of a text to check has the zero at the end in it.
+        let check = to_check(vec![b'Z', 0, b'u', 0], false);
+        assert_eq!((&check[..14], check.len()), (&[6, 0, 0, 0, 0, 0, 0, 0, b'Z', 0, b'u', 0, 0, 0][..], 0x7dc));
+        assert_eq!(to_check(b"Zu".to_vec(), true)[0], 3);
     }
 }

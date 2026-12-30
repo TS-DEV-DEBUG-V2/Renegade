@@ -135,7 +135,7 @@ pub fn print(time: Duration) {
     });
 }
 
-/// Looks at where the thread that runs the guest is, about a thousand times a second.
+/// Looks at where all threads of this program are, some hundred times a second.
 #[cfg(windows)]
 pub mod sampler {
     use std::ffi::c_void;
@@ -144,48 +144,91 @@ pub mod sampler {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThreadId() -> u32;
+        fn GetCurrentProcessId() -> u32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CreateToolhelp32Snapshot(what: u32, process: u32) -> *mut c_void;
+        fn Thread32First(snapshot: *mut c_void, entry: *mut [u32; 7]) -> i32;
+        fn Thread32Next(snapshot: *mut c_void, entry: *mut [u32; 7]) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
         fn OpenThread(access: u32, inherit: i32, id: u32) -> *mut c_void;
         fn SuspendThread(thread: *mut c_void) -> u32;
         fn ResumeThread(thread: *mut c_void) -> u32;
         fn GetThreadContext(thread: *mut c_void, context: *mut Context) -> i32;
+        fn ReadProcessMemory(process: *mut c_void, from: u64, to: *mut c_void, size: usize, read: *mut usize) -> i32;
     }
 
     #[repr(C, align(16))]
     struct Context([u8; 1232]);
 
-    /// Addresses, and those of the first callers inside this program.
-    static SAMPLES: Mutex<Vec<[u64; 6]>> = Mutex::new(Vec::new());
+    /// Addresses, those of the first callers inside this program, and the thread.
+    static SAMPLES: Mutex<Vec<[u64; 12]>> = Mutex::new(Vec::new());
 
-    /// Starts looking at the current thread.
-    pub fn start() {
+    /// Threads by their handles and numbers, without this one.
+    fn threads() -> Vec<(usize, u32)> {
+        const THREADS: u32 = 4;
         const SUSPEND_AND_READ: u32 = 0x0002 | 0x0008;
-        const CONTROL: u32 = 0x0010_0001;
-        // SAFETY: the thread is only stopped for reading its registers, and nothing is locked or allocated meanwhile.
-        let thread = unsafe { OpenThread(SUSPEND_AND_READ, 0, GetCurrentThreadId()) } as usize;
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            let mut context = Context([0; 1232]);
-            context.0[0x30..0x34].copy_from_slice(&CONTROL.to_le_bytes());
-            let mut stack = [0u64; 400];
-            let read = unsafe {
-                SuspendThread(thread as *mut c_void);
-                let read = GetThreadContext(thread as *mut c_void, &mut context);
-                let rsp = u64::from_le_bytes(context.0[0x98..0xa0].try_into().unwrap());
-                if read != 0 {
-                    std::ptr::copy_nonoverlapping(rsp as *const u64, stack.as_mut_ptr(), stack.len());
+        let mut all = Vec::new();
+        // SAFETY: the entry has the size that it says.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(THREADS, 0);
+            let mut entry = [28u32, 0, 0, 0, 0, 0, 0];
+            let mut more = Thread32First(snapshot, &mut entry);
+            while more != 0 {
+                if entry[3] == GetCurrentProcessId() && entry[2] != GetCurrentThreadId() {
+                    all.push((OpenThread(SUSPEND_AND_READ, 0, entry[2]) as usize, entry[2]));
                 }
-                ResumeThread(thread as *mut c_void);
-                read
-            };
-            if read != 0 {
-                let rip = u64::from_le_bytes(context.0[0xf8..0x100].try_into().unwrap());
-                let own = start as *const () as u64 >> 26;
-                let mut sample = [rip, 0, 0, 0, 0, 0];
-                let callers = stack.into_iter().filter(|a| a >> 26 == own);
-                sample[1..].iter_mut().zip(callers).for_each(|(s, a)| *s = a);
-                SAMPLES.lock().unwrap().push(sample);
+                more = Thread32Next(snapshot, &mut entry);
             }
+            CloseHandle(snapshot);
+        }
+        all
+    }
+
+    /// Starts looking after some seconds, once.
+    pub fn start() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        let Some(after) = std::env::var("RENEGADE_SAMPLES_AFTER").ok().and_then(|v| v.parse().ok()) else { return };
+        ONCE.call_once(|| {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(after));
+                let all = threads();
+                loop {
+                    all.iter().for_each(|&(thread, id)| look(thread, id));
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            });
         });
+    }
+
+    fn look(thread: usize, id: u32) {
+        const CONTROL: u32 = 0x0010_0001;
+        let mut context = Context([0; 1232]);
+        context.0[0x30..0x34].copy_from_slice(&CONTROL.to_le_bytes());
+        let mut stack = [0u64; 400];
+        // SAFETY: the thread is only stopped for reading its registers, and nothing is locked or allocated meanwhile.
+        let read = unsafe {
+            SuspendThread(thread as *mut c_void);
+            let read = GetThreadContext(thread as *mut c_void, &mut context);
+            let rsp = u64::from_le_bytes(context.0[0x98..0xa0].try_into().unwrap());
+            if read != 0 {
+                // The stack may end sooner.
+                for (i, piece) in stack.chunks_mut(50).enumerate() {
+                    let from = rsp + i as u64 * 400;
+                    ReadProcessMemory(GetCurrentProcess(), from, piece.as_mut_ptr() as *mut c_void, 400, std::ptr::null_mut());
+                }
+            }
+            ResumeThread(thread as *mut c_void);
+            read
+        };
+        if read != 0 {
+            let own = start as *const () as u64 >> 26;
+            let mut sample = [0; 12];
+            sample[0] = u64::from_le_bytes(context.0[0xf8..0x100].try_into().unwrap());
+            let callers = stack.into_iter().filter(|a| a >> 26 == own);
+            sample[1..11].iter_mut().zip(callers).for_each(|(s, a)| *s = a);
+            sample[11] = id as u64;
+            SAMPLES.lock().unwrap().push(sample);
+        }
     }
 
     /// Writes the samples and the compiled code into `folder`.

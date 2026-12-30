@@ -110,10 +110,15 @@ impl Rumble {
 
     /// A short one, to feel how strong it is.
     pub fn try_out(&self) {
+        self.shake([0.7, 0.7], Duration::from_millis(250));
+    }
+
+    /// Shakes with the heavy and the light motor for some time.
+    pub fn shake(&self, [low, high]: [f32; 2], long: Duration) {
         let rumble = self.clone();
         std::thread::spawn(move || {
-            rumble.set(Vibration { low: 0.7, high: 0.7 });
-            std::thread::sleep(Duration::from_millis(250));
+            rumble.set(Vibration { low, high });
+            std::thread::sleep(long);
             rumble.set(Vibration::default());
         });
     }

@@ -197,12 +197,19 @@ impl Drop for Gpu {
 }
 
 fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, mut renderer: Option<Box<dyn Renderer + Send>>) {
-    let mut channels: HashMap<usize, Channel> = HashMap::new();
+    renegadelog::threads::set(renegadelog::threads::Role::Commands);
+    // With the memory that each one saw last.
+    let mut channels: HashMap<usize, (Channel, Arc<Space>)> = HashMap::new();
     for job in jobs {
         match job {
-            Job::Renderer(new) => renderer = Some(new),
+            Job::Renderer(new) => {
+                complete(&mut channels, memory, progress, clock, &mut renderer);
+                renderer = Some(new);
+            }
             Job::Run { channel, space, entries, increment } => {
-                let channel = channels.entry(channel).or_default();
+                let known = channels.entry(channel).or_insert_with(|| (Channel::default(), space.clone()));
+                known.1 = space.clone();
+                let channel = &mut known.0;
                 let mut bus = Bus { memory, space: &space, progress, clock, renderer: &mut renderer };
                 for entry in entries {
                     if progress.quit.load(Ordering::Relaxed) {
@@ -211,11 +218,11 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
                     channel.run(&mut bus, Entry::from(entry));
                 }
                 if let Some(id) = increment {
-                    channel.finish(&mut bus);
-                    bus.increment_syncpoint(id);
+                    channel.end(&mut bus, id);
                 }
             }
             Job::Close(channel) => {
+                complete(&mut channels, memory, progress, clock, &mut renderer);
                 channels.remove(&channel);
             }
             Job::Show { ticket, at } => {
@@ -223,8 +230,25 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
                 progress.pictures.lock().unwrap_or_else(PoisonError::into_inner).insert(ticket, drawn);
             }
         }
+        // With nothing else to do there is time to wait.
+        if progress.unfinished.load(Ordering::Acquire) == 1 {
+            complete(&mut channels, memory, progress, clock, &mut renderer);
+        }
         progress.unfinished.fetch_sub(1, Ordering::AcqRel);
         progress.tell();
+    }
+}
+
+/// Waits for what the channels have not told their programs yet.
+fn complete(
+    channels: &mut HashMap<usize, (Channel, Arc<Space>)>,
+    memory: &Memory,
+    progress: &Progress,
+    clock: Clock,
+    renderer: &mut Option<Box<dyn Renderer + Send>>,
+) {
+    for (channel, space) in channels.values_mut().filter(|c| c.0.is_waiting()) {
+        channel.complete(&mut Bus { memory, space, progress, clock, renderer });
     }
 }
 
@@ -265,7 +289,10 @@ impl Host for Bus<'_> {
     }
 
     fn time(&self) -> u64 {
-        self.clock.ticks()
+        // Games lower their resolution when drawing seems to take long, which does not help this computer: most of the
+        // time goes into other things than pixels.
+        const FASTER: u64 = 256;
+        self.clock.ticks() / FASTER
     }
 
     fn locate(&self, at: u64) -> Option<u64> {
@@ -277,12 +304,12 @@ impl Host for Bus<'_> {
         found
     }
 
-    fn watch(&mut self, at: u64, size: usize) -> bool {
-        self.piece(at, size).is_some_and(|from| self.memory.watch(from, size as u64))
+    fn watch(&mut self, at: u64, size: usize) -> Option<u64> {
+        self.memory.watch(self.piece(at, size)?, size as u64)
     }
 
-    fn unchanged(&self, at: u64, size: usize) -> bool {
-        self.piece(at, size).is_some_and(|from| self.memory.unchanged(from, size as u64))
+    fn unchanged(&self, at: u64, size: usize, watch: Option<u64>) -> bool {
+        watch.is_some_and(|watch| self.piece(at, size).is_some_and(|from| self.memory.unchanged(from, size as u64, watch)))
     }
 
     fn renderer(&mut self) -> Option<&mut dyn Renderer> {

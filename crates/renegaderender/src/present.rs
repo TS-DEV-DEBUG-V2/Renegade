@@ -145,6 +145,11 @@ impl Presenter {
         (place[2] > 0.0 && place[3] > 0.0).then_some(place)
     }
 
+    /// The texture of the picture, which part of it shows, and whether it is mirrored.
+    pub fn source(&self) -> Option<(&wgpu::Texture, [u32; 4], [bool; 2])> {
+        self.picture.as_ref().map(|p| (&p.texture, p.area, p.mirrored))
+    }
+
     /// Forgets the picture.
     pub fn clear(&mut self) {
         (self.own, self.picture) = (None, None);

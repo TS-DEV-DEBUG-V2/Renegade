@@ -34,13 +34,14 @@
 //! Where the host can, a window also shows all memory at its guest addresses, for compiled code.
 //! Executable pages are never in the write table, so that writes to code are always noticed.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::host::{Backing, Window};
 
+mod marks;
 mod whole;
 
 pub use whole::Memory;
@@ -89,31 +90,50 @@ pub struct Fault {
 /// Memory that is not tied to an address, for shared and transfer memory.
 #[derive(Clone)]
 pub struct Shared {
-    backing: Arc<Backing>,
-    offset: u64,
+    /// Host memory, where in it, and how much. Guests can share what they got in several steps.
+    parts: Vec<(Arc<Backing>, u64, u64)>,
     size: u64,
 }
 
 impl Shared {
     pub fn new(size: u64) -> Shared {
         let size = size.max(1).next_multiple_of(PAGE_SIZE);
-        Shared { backing: Arc::new(Backing::new(size)), offset: 0, size }
+        Shared { parts: vec![(Arc::new(Backing::new(size)), 0, size)], size }
     }
 
     pub fn size(&self) -> u64 {
         self.size
     }
 
+    /// Calls `each` with the host's address, position and length of every piece of a range.
+    fn walk(&self, at: usize, len: usize, mut each: impl FnMut(*mut u8, usize, usize)) {
+        assert!(at.checked_add(len).is_some_and(|end| end <= self.size as usize));
+        let (mut start, mut done) = (0, 0);
+        for (backing, offset, size) in &self.parts {
+            let end = start + *size as usize;
+            let from = at + done;
+            if done < len && from < end {
+                let count = (end - from).min(len - done);
+                // SAFETY: the part lies inside of its backing.
+                each(unsafe { backing.ptr.add(*offset as usize + from - start) }, done, count);
+                done += count;
+            }
+            start = end;
+        }
+    }
+
     pub fn read(&self, at: usize, out: &mut [u8]) {
-        assert!(at + out.len() <= self.size as usize);
-        // SAFETY: just checked, and guests expect that others write at the same time.
-        unsafe { std::ptr::copy_nonoverlapping(self.backing.ptr.add(self.offset as usize + at), out.as_mut_ptr(), out.len()) }
+        self.walk(at, out.len(), |from, done, count| {
+            // SAFETY: `walk` checked it, and guests expect that others write at the same time.
+            unsafe { std::ptr::copy_nonoverlapping(from, out[done..].as_mut_ptr(), count) }
+        });
     }
 
     pub fn write(&self, at: usize, data: &[u8]) {
-        assert!(at + data.len() <= self.size as usize);
-        // SAFETY: just checked, and guests expect that others write at the same time.
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.backing.ptr.add(self.offset as usize + at), data.len()) }
+        self.walk(at, data.len(), |to, done, count| {
+            // SAFETY: `walk` checked it, and guests expect that others write at the same time.
+            unsafe { std::ptr::copy_nonoverlapping(data[done..].as_ptr(), to, count) }
+        });
     }
 }
 
@@ -226,10 +246,8 @@ struct Space {
     tables: Arc<Tables>,
     regions: BTreeMap<u64, Region>,
     window: Option<Window>,
-    /// Ranges that were not written since someone asked, by start and size.
-    watches: HashSet<(u64, u64)>,
-    /// Pages where the next write takes the slow path, because of the watches.
-    guarded: BTreeSet<u64>,
+    /// Pages where the next write takes the slow path, because someone wants to know about it.
+    marks: marks::Marks,
     /// Memory that was taken away, and when.
     leaving: Vec<(Instant, Arc<Backing>)>,
 }
@@ -243,8 +261,7 @@ impl Space {
             tables: Arc::new(tables),
             regions: BTreeMap::new(),
             window: Window::new(ADDR_END + MARGIN),
-            watches: HashSet::new(),
-            guarded: BTreeSet::new(),
+            marks: Default::default(),
             leaving: Vec::new(),
         }
     }
@@ -306,18 +323,22 @@ impl Space {
     fn map_shared(&mut self, addr: u64, shared: &Shared, perm: Perm, state: u32) -> Result<(), Error> {
         let end = check_range(addr, shared.size)?;
         self.check_free(addr, end)?;
-        self.insert(addr, Region { end, perm, state, backing: shared.backing.clone(), offset: shared.offset });
+        let mut at = addr;
+        for (backing, offset, size) in &shared.parts {
+            self.insert(at, Region { end: at + size, perm, state, backing: backing.clone(), offset: *offset });
+            at += size;
+        }
         Ok(())
     }
 
-    /// The memory behind a range, if it is one mapping.
     fn share(&self, addr: u64, size: u64) -> Result<Shared, Error> {
         let end = check_range(addr, size)?;
-        let (&start, r) = self.regions.range(..=addr).next_back().ok_or(Error::NotMapped)?;
-        if r.end < end {
-            return Err(Error::NotMapped);
-        }
-        Ok(Shared { backing: r.backing.clone(), offset: r.offset + (addr - start), size })
+        self.check_mapped(addr, end)?;
+        let parts = self.overlapping(addr, end).into_iter().map(|(start, region)| {
+            let (from, to) = (start.max(addr), region.end.min(end));
+            (region.backing.clone(), region.offset + (from - start), to - from)
+        });
+        Ok(Shared { parts: parts.collect(), size })
     }
 
     fn unmap(&mut self, addr: u64, size: u64) -> Result<(), Error> {
@@ -417,26 +438,49 @@ impl Space {
         Ok(())
     }
 
-    /// Starts to notice writes to a range. `false` if that is not possible there.
-    fn watch(&mut self, addr: u64, size: u64) -> bool {
-        let Some(end) = addr.checked_add(size).filter(|&end| size != 0 && end <= ADDR_END) else { return false };
+    /// Starts to notice writes to a range, and gives the number of the watch. It stays the same until someone writes.
+    /// `None` if that is not possible there.
+    fn watch(&mut self, addr: u64, size: u64) -> Option<u64> {
+        let end = addr.checked_add(size).filter(|&end| size != 0 && end <= ADDR_END)?;
         let (from, to) = (addr & !(PAGE_SIZE - 1), end.next_multiple_of(PAGE_SIZE));
-        let region = self.regions.range(..=from).next_back().filter(|(_, r)| to <= r.end);
-        let Some((&start, region)) = region else { return false };
-        // The same memory at another address could change without a sign here.
-        let (offset, backing) = (region.offset + (from - start), Arc::as_ptr(&region.backing));
-        let shared = self.regions.iter().any(|(&s, r)| {
-            let overlaps = r.offset < offset + (to - from) && offset < r.offset + (r.end - s);
-            s != start && Arc::as_ptr(&r.backing) == backing && overlaps
-        });
-        if shared || region.perm.has(Perm::X) {
+        // Programs get their memory in many pieces, and what they put there does not care.
+        self.check_mapped(from, to).ok()?;
+        let pieces = self.overlapping(from, to);
+        if pieces.iter().any(|(start, region)| !self.can_watch(*start, region, from.max(*start)..to.min(region.end))) {
+            return None;
+        }
+        if !pieces.iter().all(|(start, region)| self.guard(region.perm, from.max(*start), to.min(region.end))) {
+            return None;
+        }
+        Some(self.marks.now())
+    }
+
+    /// Whether every write to part of a region would show. The region is a copy of the one that is mapped.
+    fn can_watch(&self, start: u64, region: &Region, part: std::ops::Range<u64>) -> bool {
+        /// The region that is mapped, and its copy.
+        const ONLY_HERE: usize = 2;
+        if region.perm.has(Perm::X) {
             return false;
         }
-        if region.perm.has(Perm::W) {
+        if Arc::strong_count(&region.backing) <= ONLY_HERE {
+            return true;
+        }
+        // The same memory at another address could change without a sign here.
+        let (offset, backing) = (region.offset + (part.start - start), Arc::as_ptr(&region.backing));
+        let is_shared = self.regions.iter().any(|(&s, r)| {
+            let overlaps = r.offset < offset + (part.end - part.start) && offset < r.offset + (r.end - s);
+            s != start && Arc::as_ptr(&r.backing) == backing && overlaps
+        });
+        !is_shared
+    }
+
+    /// Makes the next write to each of these pages take the slow path. They are all in one region.
+    fn guard(&mut self, perm: Perm, from: u64, to: u64) -> bool {
+        if perm.has(Perm::W) {
             // Whole runs of pages at once, since the host is slow at this.
             let mut at = from;
             while at < to {
-                let guarded = |page: u64| self.guarded.contains(&(page >> PAGE_BITS));
+                let guarded = |at: u64| self.marks.is_guarded(at >> PAGE_BITS);
                 let mut next = at + PAGE_SIZE;
                 if !guarded(at) {
                     while next < to && !guarded(next) {
@@ -447,37 +491,26 @@ impl Space {
                     }
                     for page in at >> PAGE_BITS..next >> PAGE_BITS {
                         self.tables.write.set(page, std::ptr::null_mut());
-                        self.guarded.insert(page);
                     }
+                    self.marks.guard(at >> PAGE_BITS..next >> PAGE_BITS);
                 }
                 at = next;
             }
         } else {
-            self.guarded.extend(from >> PAGE_BITS..to >> PAGE_BITS);
+            self.marks.guard(from >> PAGE_BITS..to >> PAGE_BITS);
         }
-        self.watches.insert((addr, size));
         true
     }
 
-    /// Whether nothing wrote to the range since `watch` was called for it.
-    fn unchanged(&self, addr: u64, size: u64) -> bool {
-        self.watches.contains(&(addr, size))
+    /// Whether nothing wrote to the range since `watch` gave this number for it.
+    fn unchanged(&self, addr: u64, size: u64, watch: u64) -> bool {
+        self.marks.are_same(addr >> PAGE_BITS..(addr + size).div_ceil(PAGE_SIZE), watch)
     }
 
     /// Ends all watches of the pages in a range.
     fn touch(&mut self, start: u64, end: u64) {
-        if self.guarded.is_empty() {
-            return;
-        }
-        let pages = start >> PAGE_BITS..end.div_ceil(PAGE_SIZE);
-        let hit: Vec<u64> = self.guarded.range(pages).copied().collect();
-        let (Some(&first), Some(&last)) = (hit.first(), hit.last()) else { return };
-        let (from, to) = (first << PAGE_BITS, (last + 1) << PAGE_BITS);
-        self.watches.retain(|&(at, size)| at >= to || at + size <= from);
+        let hit = self.marks.take(start >> PAGE_BITS..end.div_ceil(PAGE_SIZE));
         for run in hit.chunk_by(|a, b| a + 1 == *b) {
-            for &page in run {
-                self.guarded.remove(&page);
-            }
             let (from, to) = (run[0] << PAGE_BITS, (run[run.len() - 1] + 1) << PAGE_BITS);
             for (start, region) in self.overlapping(from, to) {
                 if region.perm.has(Perm::W) && !region.perm.has(Perm::X) {
@@ -652,27 +685,54 @@ mod tests {
     fn watches_notice_writes() {
         for m in [Memory::new(), Memory::without_window()] {
             m.map(BASE, 0x5000, Perm::RW, 0).unwrap();
+            let numbers = std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+            let start = |at: u64, size: u64| {
+                let number = m.watch(at, size);
+                numbers.borrow_mut().insert((at, size), number);
+                number.is_some()
+            };
+            let same = |at: u64, size: u64| {
+                let number = numbers.borrow().get(&(at, size)).copied().flatten();
+                number.is_some_and(|n| m.unchanged(at, size, n))
+            };
             let (a, b) = ((BASE + 0x100, 0x1800), (BASE + 0x1900, 0x700));
-            assert!(!m.unchanged(a.0, a.1));
-            assert!(m.watch(a.0, a.1) && m.watch(b.0, b.1));
+            assert!(!same(a.0, a.1));
+            assert!(start(a.0, a.1) && start(b.0, b.1));
             m.write(BASE + 0x2000, [1u8]).unwrap();
-            assert!(m.unchanged(a.0, a.1) && m.unchanged(b.0, b.1));
+            assert!(same(a.0, a.1) && same(b.0, b.1));
             m.write(BASE + 0x20, [2u8]).unwrap();
-            assert!(!m.unchanged(a.0, a.1) && m.unchanged(b.0, b.1), "pages count as a whole");
-            assert!(m.watch(a.0, a.1));
+            assert!(!same(a.0, a.1) && same(b.0, b.1), "pages count as a whole");
+            assert!(start(a.0, a.1));
             m.write_forced(BASE + 0x1000, &[3; 8]).unwrap();
-            assert!(!m.unchanged(a.0, a.1) && !m.unchanged(b.0, b.1));
+            assert!(!same(a.0, a.1) && !same(b.0, b.1));
             assert_eq!((m.read(BASE + 0x20), m.read(BASE + 0x1007)), (Ok([2u8]), Ok([3u8])));
             // Changes to mappings end watches as well.
-            assert!(m.watch(b.0, b.1));
+            assert!(start(b.0, b.1));
             m.alias(0x1_0000, BASE + 0x1000, 0x1000, Perm::RW, 0).unwrap();
-            assert!(!m.unchanged(b.0, b.1) && !m.watch(b.0, b.1), "the other address can change it");
+            assert!(!same(b.0, b.1) && !start(b.0, b.1), "the other address can change it");
             m.unmap(0x1_0000, 0x1000).unwrap();
-            assert!(m.watch(b.0, b.1));
+            assert!(start(b.0, b.1));
             m.protect(BASE + 0x4000, 0x1000, Perm::R).unwrap();
-            assert!(!m.unchanged(b.0, b.1));
+            assert!(!same(b.0, b.1));
             m.write(BASE + 0x1900, [4u8]).unwrap();
-            assert!(!m.watch(BASE + 0x4000, 0x2000), "not mapped");
+            assert!(!start(BASE + 0x4000, 0x2000), "not mapped");
+            // Whoever looked before a write does not take the watch of somebody who looked after it for theirs.
+            let early = m.watch(a.0, a.1).unwrap();
+            m.write(a.0, [7u8]).unwrap();
+            let late = m.watch(a.0, a.1).unwrap();
+            assert!(!m.unchanged(a.0, a.1, early) && m.unchanged(a.0, a.1, late));
+            assert_eq!(m.watch(a.0, a.1), Some(late));
+            // Memory that was mapped in two pieces.
+            m.map(BASE + 0x5000, 0x3000, Perm::RW, 0).unwrap();
+            m.protect(BASE + 0x4000, 0x1000, Perm::RW).unwrap();
+            let both = (BASE + 0x4800, 0x1000);
+            for at in [0x4900, 0x5700] {
+                assert!(start(both.0, both.1) && same(both.0, both.1));
+                m.write(BASE + 0x6000, [5u8]).unwrap();
+                assert!(same(both.0, both.1));
+                m.write(BASE + at, [6u8]).unwrap();
+                assert!(!same(both.0, both.1), "{at:#x}");
+            }
         }
     }
 

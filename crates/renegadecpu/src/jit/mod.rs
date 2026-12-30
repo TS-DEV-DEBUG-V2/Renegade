@@ -49,6 +49,7 @@ pub mod profile;
 mod interleaved;
 mod lanes;
 mod loops;
+mod modes;
 mod ordered;
 mod shared;
 mod structures;
@@ -159,10 +160,6 @@ fn empty_jump_cache() -> Box<[JumpEntry]> {
 
 impl Jit {
     pub fn new() -> std::io::Result<Jit> {
-        #[cfg(all(feature = "profile", windows))]
-        if std::env::var_os("RENEGADE_SAMPLES").is_some() {
-            profile::sampler::start();
-        }
         let mut arena = Arena::new()?;
         let mut a = Asm::new(arena.next());
         const SAVED: [u8; 6] = [RBX, RBP, R12, R13, 14, 15];
@@ -243,6 +240,8 @@ impl Jit {
 
     /// Runs up to `limit` instructions, like `interp::run`.
     pub fn run(&mut self, cpu: &mut Cpu, mem: &Memory, limit: u64) -> Option<Stop> {
+        #[cfg(all(feature = "profile", windows))]
+        profile::sampler::start();
         #[cfg(feature = "profile")]
         {
             let start = std::time::Instant::now();
@@ -308,7 +307,9 @@ impl Jit {
             cpu.slow_paths = &*shared.slow_paths as *const _ as u64;
             cpu.jump_cache = self.jump_cache.as_ptr() as u64;
             // SAFETY: `code` is a live block, compiled for exactly this register convention.
+            modes::set(cpu.fpcr);
             link = fault::guarded(&shared.sites, || unsafe { (shared.enter)(cpu, code, read, write, mem) });
+            modes::set(0);
             if let Some(stop) = cpu.stop.take() {
                 return Some(stop);
             }
@@ -337,7 +338,13 @@ unsafe extern "sysv64" fn interpret(cpu: *mut Cpu, mem: *const Memory, word: u32
     cpu.pc = pc;
     #[cfg(feature = "profile")]
     let _timer = profile::Timer::new(word);
-    match interp::execute(cpu, mem, decode(word)) {
+    let (inst, fpcr) = (decode(word), cpu.fpcr);
+    let done = interp::execute(cpu, mem, inst);
+    // The next blocks count on it.
+    if cpu.fpcr != fpcr {
+        modes::set(cpu.fpcr);
+    }
+    match done {
         Ok(()) => (mem.code_version() != cpu.code_version) as u32,
         Err(stop) => {
             cpu.stop = Some(stop);

@@ -90,6 +90,20 @@ fn primitives(topology: u32, vertices: u64) -> u64 {
     }
 }
 
+const RELEASE: u32 = 0;
+const COUNTER: u32 = 2;
+
+/// The payload of a report that only says that everything before it is done, and when. Programs measure time with
+/// reports that count something unknown here.
+pub fn signal(r: &Registers, value: u32) -> Option<u64> {
+    match (value & 3, value >> 23 & 0x1f) {
+        (RELEASE, _) => Some(r[0x6c2] as u64),
+        (COUNTER, 1..=3 | 5 | 0x12) => None,
+        (COUNTER, _) => Some(0),
+        _ => None,
+    }
+}
+
 impl Counters {
     pub fn add(&mut self, r: &Registers, vertices: u32) {
         let (w, h) = (r[AREA] >> 16, r[AREA + 1] >> 16);
@@ -181,8 +195,6 @@ impl Counters {
 
     /// The semaphore of the 3D and compute engines, which can also report these.
     pub fn report(&mut self, r: &Registers, host: &mut dyn Host, value: u32) {
-        const RELEASE: u32 = 0;
-        const COUNTER: u32 = 2;
         let at = address(r, 0x6c0);
         let short = value >> 28 & 1 != 0;
         let count = match value >> 23 & 0x1f {
@@ -192,7 +204,6 @@ impl Counters {
             _ => 0,
         };
         match value & 3 {
-            RELEASE => release(host, at, r[0x6c2] as u64, short),
             COUNTER => {
                 release(host, at, count, short);
                 if value >> 23 & 0x1f == 2 {

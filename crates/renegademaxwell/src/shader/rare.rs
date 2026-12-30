@@ -96,6 +96,16 @@ impl Translator<'_> {
                 self.emit(format_args!("}}"));
             }
             0x50e0..=0x50e7 => {}
+            // The value of another thread of the group, and whether there is such a thread. The only one is this one.
+            0xef10..=0xef17 if self.stage == Stage::Compute => {
+                let other = if bit(w, 28) { format!("{}u", bits(w, 20, 5)) } else { self.reg(bits(w, 20, 8)) };
+                let x = self.reg(bits(w, 8, 8));
+                if bits(w, 48, 3) as u8 != TRUE {
+                    let p = self.predicate(bits(w, 48, 3), false);
+                    self.emit(format_args!("{p} = {other} == 0u;"));
+                }
+                self.set(dst, &x);
+            }
             // A constant of 8 or 16 bits: without and with a sign.
             0xef90..=0xef97 if bits(w, 44, 2) == 0 && bits(w, 48, 3) < 4 => {
                 let (from, buffer, kind) = ((bits(w, 20, 16) << 16) as i32 >> 16, bits(w, 36, 5), bits(w, 48, 3));

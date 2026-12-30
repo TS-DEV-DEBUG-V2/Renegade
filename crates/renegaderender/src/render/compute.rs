@@ -29,6 +29,8 @@
 
 //! Compute jobs and storage buffers on the host's GPU.
 
+use std::sync::mpsc::{channel, Sender};
+
 use renegademaxwell::render::Storage;
 
 use super::*;
@@ -39,6 +41,8 @@ pub(super) struct Jobs {
     buffers: HashMap<u64, wgpu::Buffer>,
     /// For places where a program expects a buffer and there is none.
     nothing: Option<wgpu::Buffer>,
+    /// Jobs that were not recorded yet. They all go in one pass, as each pass takes the host a while.
+    waiting: Vec<(wgpu::ComputePipeline, groups::Bound, [u32; 3])>,
 }
 
 impl GpuRenderer {
@@ -48,6 +52,9 @@ impl GpuRenderer {
             let description = wgpu::util::BufferInitDescriptor { label: Some("storage"), contents, usage };
             self.device.create_buffer_init(&description)
         };
+        if let Some(kept) = &storage.kept {
+            return Resource::Storage(kept.on_host(1, make).cloned().unwrap_or_else(|| make(kept)));
+        }
         if storage.size == 0 {
             return Resource::Storage(self.jobs.nothing.get_or_insert_with(|| make(&[0; 16])).clone());
         }
@@ -61,7 +68,21 @@ impl GpuRenderer {
 
     /// Everything at once, as waiting for the GPU takes the longest.
     pub(super) fn read_storage(&mut self, wanted: &[(u64, u32)]) -> Vec<Option<Vec<u8>>> {
+        let (answer, answered) = channel();
+        self.send_storage(wanted, answer);
+        self.wait();
+        answered.recv().unwrap_or_default()
+    }
+
+    /// Waits until the host has done everything, so that all answers are there.
+    pub fn wait(&mut self) {
+        self.device.poll(wgpu::Maintain::Wait);
+    }
+
+    /// Asks for the contents of storage buffers. The answer comes from whatever makes the host look for news.
+    pub fn send_storage(&mut self, wanted: &[(u64, u32)], answer: Sender<Vec<Option<Vec<u8>>>>) {
         self.flush();
+        self.send();
         let mut total = 0;
         let places: Vec<_> = wanted
             .iter()
@@ -73,7 +94,8 @@ impl GpuRenderer {
             })
             .collect();
         if total == 0 {
-            return vec![None; wanted.len()];
+            let _ = answer.send(vec![None; wanted.len()]);
+            return;
         }
         let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -86,15 +108,18 @@ impl GpuRenderer {
             encoder.copy_buffer_to_buffer(buffer, 0, &copy, *to, *size);
         }
         self.queue.submit([encoder.finish()]);
-        let slice = copy.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::Maintain::Wait);
-        let data = slice.get_mapped_range();
-        places.iter().map(|p| p.map(|(_, from, size)| data[from as usize..(from + size) as usize].to_vec())).collect()
+        let parts: Vec<_> = places.iter().map(|p| p.map(|(_, from, size)| from as usize..(from + size) as usize)).collect();
+        let mapped = copy.clone();
+        copy.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            if result.is_ok() {
+                let data = mapped.slice(..).get_mapped_range();
+                let _ = answer.send(parts.into_iter().map(|p| p.map(|part| data[part].to_vec())).collect());
+            }
+        });
     }
 
     /// A copy of a texture that programs can write to, unless it is one already.
-    fn storable(&self, texture: &wgpu::Texture) -> Option<wgpu::Texture> {
+    fn storable(&mut self, texture: wgpu::Texture) -> Option<wgpu::Texture> {
         if texture.usage().contains(wgpu::TextureUsages::STORAGE_BINDING) {
             return None;
         }
@@ -115,15 +140,15 @@ impl GpuRenderer {
             usage,
             view_formats: if other == format { &[] } else { std::slice::from_ref(&other) },
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for level in 0..texture.mip_level_count() {
-            let from = wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() };
-            let to = wgpu::TexelCopyTextureInfo { mip_level: level, ..new.as_image_copy() };
-            let mut size = texture.size().mip_level_size(level, texture.dimension());
-            size.width = size.width.max(1);
-            encoder.copy_texture_to_texture(from, to, size);
-        }
-        self.queue.submit([encoder.finish()]);
+        self.record(|_, encoder| {
+            for level in 0..texture.mip_level_count() {
+                let from = wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() };
+                let to = wgpu::TexelCopyTextureInfo { mip_level: level, ..new.as_image_copy() };
+                let mut size = texture.size().mip_level_size(level, texture.dimension());
+                size.width = size.width.max(1);
+                encoder.copy_texture_to_texture(from, to, size);
+            }
+        });
         Some(new)
     }
 
@@ -134,20 +159,28 @@ impl GpuRenderer {
             let target = Target { at: key.at, width: key.width, height: key.height, format: key.format };
             let fits = |s: &Surface| {
                 let same = s.target.format == key.format || sibling(s.target.format) == Some(key.format);
-                same && [s.target.width, s.target.height] == [key.width, key.height]
+                let (all, own) = ([s.target.width, s.target.height], [key.width, key.height]);
+                same && (all == own || narrow::part(own, all, key.format).is_some())
             };
             if !self.targets.get(&key.at).is_some_and(fits) {
                 self.create_target(target);
+                if let Some(native) = self.native(key.at) {
+                    self.replace(key.at, native);
+                }
                 // It may come from memory.
                 let from = self.textures.get(key).map(|t| t.texture.clone());
-                if let (Some(from), Some(to)) = (from, self.targets.get(&key.at).and_then(|s| self.storable(&s.texture))) {
-                    let mut encoder = self.device.create_command_encoder(&Default::default());
-                    encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), to.size());
-                    self.queue.submit([encoder.finish()]);
+                let texture = self.targets.get(&key.at).map(|s| s.texture.clone());
+                if let (Some(from), Some(to)) = (from, texture.and_then(|t| self.storable(t))) {
+                    self.record(|_, encoder| encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), to.size()));
                     self.replace(key.at, to);
                 }
             }
-            if let Some(new) = self.targets.get(&key.at).and_then(|s| self.storable(&s.texture)) {
+            let is_larger = self.resizer.is_used && self.ratio(key.at) != 1.0;
+            if let Some(native) = is_larger.then(|| self.native(key.at)).flatten() {
+                self.replace(key.at, native);
+            }
+            let texture = self.targets.get(&key.at).map(|s| s.texture.clone());
+            if let Some(new) = texture.and_then(|t| self.storable(t)) {
                 self.replace(key.at, new);
             }
             self.versions += 1;
@@ -157,11 +190,14 @@ impl GpuRenderer {
             let format = plain(surface.texture.format());
             let dimension = if shape.has_layers() { wgpu::TextureViewDimension::D2Array } else { wgpu::TextureViewDimension::D2 };
             let dimension = Some(dimension);
-            return Some(surface.texture.create_view(&wgpu::TextureViewDescriptor { format, dimension, ..Default::default() }));
+            let description = wgpu::TextureViewDescriptor { format, dimension, ..Default::default() };
+            let look = (surface.texture.clone(), format, shape, true);
+            return Some(self.groups.view(look, |texture| texture.create_view(&description)));
         }
         // A program that samples it may see more of its sizes.
         let known = self.textures.keys().find(|k| TextureKey { levels: 1, ..**k } == *key).copied()?;
-        if let Some(new) = self.textures.get(&known).and_then(|t| self.storable(&t.texture)) {
+        let texture = self.textures.get(&known).map(|t| t.texture.clone());
+        if let Some(new) = texture.and_then(|t| self.storable(t)) {
             self.textures.insert(known, Loaded::new(new));
         }
         let texture = &self.textures.get(&known)?.texture;
@@ -180,7 +216,7 @@ impl GpuRenderer {
     }
 
     /// Puts another texture in the place of a surface's.
-    fn replace(&mut self, at: u64, texture: wgpu::Texture) {
+    pub(super) fn replace(&mut self, at: u64, texture: wgpu::Texture) {
         if let Some(surface) = self.targets.get_mut(&at) {
             let format = Some(host_format(surface.target.format));
             surface.view = texture.create_view(&wgpu::TextureViewDescriptor { format, ..Default::default() });
@@ -188,12 +224,13 @@ impl GpuRenderer {
         }
     }
 
-    pub(super) fn run(&mut self, job: Job) {
+    pub(super) fn run(&mut self, mut job: Job) {
         // What was drawn before comes first.
         self.flush();
         let slot = self.builder.request(&job.program, Recipe::Job);
-        let Some(Built::Job(pipeline)) = self.builder.get(&slot) else { return };
-        let pipeline = pipeline.clone();
+        let Some(Built::Job(pipeline, layout)) = self.builder.get(&slot) else { return };
+        let (pipeline, layout) = (pipeline.clone(), layout.clone());
+        self.tell_sizes(&job.program, &mut job.setup, &job.textures, 1.0);
         let mut uniforms = Vec::new();
         let mut add = |data: &[u8]| {
             let at = uniforms.len();
@@ -205,12 +242,12 @@ impl GpuRenderer {
         let mut textures = job.textures.iter();
         let mut storage = job.storage.into_iter();
         let mut images = job.images.iter();
-        let mut resources: Vec<Resource> = constants.next().map(|setup| add(setup)).into_iter().collect();
+        let mut resources: Vec<Resource> = vec![add(&job.setup)];
         for binding in &job.program.bindings {
             match binding {
                 Binding::Constants { .. } => {
                     let Some(data) = constants.next() else { return };
-                    resources.push(add(data));
+                    resources.push(own_constants(&self.device, data).unwrap_or_else(|| add(data)));
                 }
                 Binding::Texture { shape, sampler: compares } => {
                     let Some((key, sampler)) = textures.next() else { return };
@@ -237,21 +274,36 @@ impl GpuRenderer {
                 }
             }
         }
-        let description = wgpu::util::BufferInitDescriptor {
-            label: Some("uniforms"),
-            contents: &uniforms,
-            usage: wgpu::BufferUsages::UNIFORM,
+        let uniforms = self.put(&uniforms);
+        let bound = match &layout {
+            Some(layout) => self.groups.bind(&self.device, layout, &resources, &uniforms),
+            None => {
+                let group = self.group(&pipeline.get_bind_group_layout(0), &resources, &uniforms);
+                groups::Bound { group, offsets: Vec::new() }
+            }
         };
-        let uniforms = self.device.create_buffer_init(&description);
-        let group = self.group(&pipeline.get_bind_group_layout(0), &resources, &uniforms);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            let [x, y, z] = job.groups;
-            pass.dispatch_workgroups(x, y, z);
+        self.jobs.waiting.push((pipeline, bound, job.groups));
+        // The host should start early, as the program often waits for the last one.
+        const MOST: usize = 40;
+        if self.jobs.waiting.len() >= MOST {
+            self.send();
         }
-        self.queue.submit([encoder.finish()]);
+    }
+
+    /// Records the jobs that wait, before anything that comes after them.
+    pub(super) fn record_jobs(&mut self) {
+        if self.jobs.waiting.is_empty() {
+            return;
+        }
+        let jobs = std::mem::take(&mut self.jobs.waiting);
+        self.record(|_, encoder| {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            for (pipeline, bound, [x, y, z]) in &jobs {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &bound.group, &bound.offsets);
+                pass.dispatch_workgroups(*x, *y, *z);
+            }
+        });
+        self.passed();
     }
 }

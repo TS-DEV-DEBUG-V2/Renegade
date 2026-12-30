@@ -72,8 +72,11 @@ impl Side {
         Some(Side::Tiled { at, layout, x, y, z: r[t + 4] as usize })
     }
 
-    fn read(&self, host: &dyn Host, line: usize, count: usize) -> Option<Buffer> {
+    fn read(&self, host: &mut dyn Host, line: usize, count: usize) -> Option<Buffer> {
         let mut out = Buffer::new(line * count);
+        if self.read_drawn(host, line, &mut out).is_some() {
+            return Some(out);
+        }
         // The surface may be narrower than its lines.
         if matches!(self, Side::Tiled { .. }) {
             out.fill(0);
@@ -95,6 +98,16 @@ impl Side {
             }
         }
         Some(out)
+    }
+
+    /// The same if it was drawn, as memory does not have it then. Copies know nothing about pixels but their size.
+    fn read_drawn(&self, host: &mut dyn Host, line: usize, out: &mut [u8]) -> Option<()> {
+        let Side::Tiled { at, x, y, z: 0, .. } = *self else { return None };
+        let drawn = crate::two_d::contents(host, at)?;
+        for (i, part) in out.chunks_exact_mut(line).enumerate() {
+            part.copy_from_slice(drawn.line(y + i).get(x..x + line)?);
+        }
+        Some(())
     }
 
     fn write(&self, host: &mut dyn Host, line: usize, data: &[u8]) -> Option<()> {

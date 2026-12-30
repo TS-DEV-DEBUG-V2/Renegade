@@ -32,15 +32,17 @@
 use super::*;
 
 const JOB: u64 = 0x3_8000;
-const BUFFER: u64 = 0x3_9000;
-const EXIT: u64 = 0xe300_0000_0007_000f;
+pub const BUFFER: u64 = 0x3_9000;
+pub const EXIT: u64 = 0xe300_0000_0007_000f;
 
 /// Launches a program in groups of 4 by 1 by 1, with `DATA` bytes of storage at `BUFFER`.
-fn launch(m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)]) {
-    launch_on(&mut Channel::default(), m, code, groups, after, true);
+pub fn launch(m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)]) {
+    let mut channel = Channel::default();
+    launch_on(&mut channel, m, code, groups, after, true);
+    channel.complete(m);
 }
 
-fn launch_on(channel: &mut Channel, m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)], semaphore: bool) {
+pub fn launch_on(channel: &mut Channel, m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)], semaphore: bool) {
     const DATA: u32 = 0x100;
     // Without a header.
     m.write(CODE, &shader(&[], code)[80..]);
@@ -78,7 +80,7 @@ fn launch_on(channel: &mut Channel, m: &mut Machine, code: &[u64], groups: [u32;
     channel.run(m, Entry { at: COMMANDS, words: commands.len() });
 }
 
-fn machine() -> Option<Machine> {
+pub fn machine() -> Option<Machine> {
     let Some((device, queue)) = pollster::block_on(renegaderender::open()) else {
         eprintln!("no GPU here, so this is not tested");
         return None;
@@ -96,7 +98,7 @@ fn special(r: u64, which: u64) -> u64 {
 }
 
 /// r8 = the number of the invocation in the whole job, r2 = its address in the buffer, r3 the upper half of that.
-fn start() -> Vec<u64> {
+pub fn start() -> Vec<u64> {
     vec![
         special(4, 0x21),
         special(5, 0x25),

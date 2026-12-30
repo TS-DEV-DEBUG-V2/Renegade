@@ -26,4 +26,7 @@ Claude by Anthropic helped to write the code and this documentation.
 FlappyBirdNX, Super Haxagon, hbmenu, ftpd, ftpd-classic, ftpsrv, NX-Shell, Checkpoint, Moonlight, pNES and DevilutionX.
 Thank you to everyone who writes homebrew.
 
+Pokémon Violet is by Game Freak and published by Nintendo and The Pokémon Company. The copy used for testing was dumped from the
+developer's own console, too.
+
 Balatro is by LocalThunk and published by Playstack. The copy used for testing was dumped from the developer's own console.

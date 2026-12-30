@@ -42,6 +42,20 @@ pub const DATA: usize = 0x1b4 / 4;
 
 const MAX_UPLOAD: usize = 1 << 26;
 
+/// Where an upload that is launched with a value goes, as address and size.
+pub fn target(r: &Registers, launch: u32) -> (u64, u64) {
+    let at = address(r, OFFSET_OUT);
+    let size = if launch & 1 != 0 {
+        r[PITCH_OUT] as u64 * (r[LINE_COUNT] as u64).saturating_sub(1) + r[LINE_LENGTH] as u64
+    } else {
+        // Tiles are at most this much larger than what is in them.
+        const BLOCK: u64 = 512 * 32;
+        let [width, height, depth] = [1, 2, 3].map(|i| r[BLOCK_SIZE + i] as u64);
+        width.next_multiple_of(64) * (height.next_multiple_of(256)) * depth.max(1).next_multiple_of(32) + BLOCK
+    };
+    (at, size)
+}
+
 /// An upload that waits for its data.
 #[derive(Default)]
 pub struct Upload {

@@ -38,13 +38,16 @@ only then Wonder.
 - Tessellation, programs with two vertex shaders, and floats of 64 bits. Tessellation together with a geometry program is not
   done, control programs share out at most 16 parts on a side, and fractional spacing uses equal parts
 - Updates and add-ons of games, sound effects and splitters
+- **Pokémon Violet** starts, plays its story and its films, and lets you walk around, at up to 40 frames per second
+- Internal resolution and frame generation, both changed while a game runs
 
 ## Next
 
-1. **More homebrew**: run more programs, and fix what breaks.
+1. **Pokémon Violet further**: the world outside, and more speed where many people stand together.
 2. **Speed of drawing with the CPU**: vector registers kept in host registers. hbmenu draws this way, and gets about 27
    frames per second.
-3. **Films**: decoding what the console's video chip does. Such films stay dark now.
+3. **Films**: decoding what the console's video chip does. Such films stay dark now. Films that
+   games decode themselves work.
 4. **Shaders**: video instructions, and the limits of tessellation above. Check: Wonder's first frames.
 5. **Services**: sound on Linux, and what else Wonder asks for.
 6. **Real games**: updates, add-ons and all that was only checked with small tests so far.

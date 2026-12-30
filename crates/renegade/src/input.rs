@@ -226,6 +226,17 @@ impl Bindings {
         self.pad.insert(control, button);
     }
 
+    /// The same for menus of Renegade, where the letters on the gamepad count. Only Nintendo has A on the right.
+    pub fn for_menus(&self, pad: &Pad) -> Bindings {
+        let mut bindings = self.clone();
+        let is_like = |name: &String| ["nintendo", "switch", "pro controller", "joy-con"].iter().any(|n| name.to_lowercase().contains(n));
+        if pad.name.as_ref().is_some_and(|name| !is_like(name)) {
+            bindings.pad.retain(|c, b| !matches!(c, A | B) && !matches!(b, Button::South | Button::East));
+            bindings.pad.extend([(A, Button::South), (B, Button::East)]);
+        }
+        bindings
+    }
+
     /// What is held or tilted now.
     pub fn is_held(&self, control: Control, keys: &[KeyCode], pad: &Pad) -> bool {
         const TILTED: f32 = 0.5;
@@ -424,6 +435,18 @@ fn listen(shared: &Pads, changed: impl Fn(Option<Button>) -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menus_go_by_the_letters() {
+        let pad = |name: &str| Pad { name: Some(name.into()), ..Pad::default() };
+        let of = |name| {
+            let bindings = Bindings::default().for_menus(&pad(name));
+            (bindings.pad[&A], bindings.pad[&B])
+        };
+        assert_eq!(of("Xbox 360 Controller for Windows"), (Button::South, Button::East));
+        assert_eq!(of("Nintendo Switch Pro Controller"), (Button::East, Button::South));
+        assert_eq!(Bindings::default().for_menus(&Pad::default()), Bindings::default());
+    }
 
     #[test]
     fn keys_and_sticks_become_one_controller() {

@@ -29,33 +29,46 @@
 
 //! The 3D engine: reads its registers and guest memory, and tells the renderer what to draw.
 
-use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap as HashMap;
+
 use crate::buffer::Buffer;
-use crate::render::*;
+use crate::render::{numbers as numbers_of, *};
 use crate::shader::{self, Binding, Handle, Program, Purpose, Shader, Stage};
 use crate::tiling::Layout;
 use crate::{address, Host, Registers};
+use code::Code;
 
+mod code;
 mod compute;
+mod constants;
 mod geometry;
+mod later;
+mod merge;
+mod meshes;
 pub mod repeat;
 mod packed;
 mod spread;
 mod stages;
+mod feedback;
+pub use feedback::is_report as is_feedback_report;
+mod points;
+mod ranges;
+mod recorded;
 mod storage;
 mod vertices;
 
 /// The last one is for compute jobs.
 const STAGES: usize = 6;
 const CONSTANT_BUFFERS: usize = 18;
+const MOST_VERTICES: u32 = 1 << 22;
 
 struct Compiled {
-    code: Vec<u8>,
+    code: Code,
     /// With a number of its own. `None` if it cannot be translated.
     shader: Option<(usize, Rc<Shader>)>,
 }
@@ -75,8 +88,12 @@ pub struct ThreeD {
     programs: HashMap<([usize; 4], u32, Option<shader::Grid>, Purpose), Arc<Program>>,
     compute_programs: HashMap<(usize, Purpose, shader::Group), Arc<Program>>,
     storage: storage::Buffers,
-    /// When textures were last looked at, and the hash of what they held.
-    textures: HashMap<TextureKey, (u64, u64)>,
+    meshes: meshes::Meshes,
+    inputs: recorded::Inputs,
+    kept_constants: constants::Constants,
+    feedback: feedback::Feedback,
+    /// When textures were last looked at, the hash of what they held, and what tells of writes since then.
+    textures: HashMap<TextureKey, (u64, u64, Option<u64>)>,
     /// Goes up when textures may have changed.
     pub epoch: u64,
     /// Which instance of a draw this is.
@@ -182,8 +199,7 @@ impl ThreeD {
     fn try_draw(&mut self, r: &Registers, host: &mut dyn Host, indexed: bool) -> Result<(), String> {
         // Which target each output of the shader goes to.
         let order: Vec<usize> = (0..(r[0x487] & 15).min(8)).map(|i| (r[0x487] >> (4 + i * 3) & 7) as usize).collect();
-        let mut vertices = if indexed { indices(r, host)? } else { (r[0x35d]..r[0x35d] + r[0x35e]).collect() };
-        if vertices.is_empty() {
+        if r[if indexed { 0x5f8 } else { 0x35e }] == 0 {
             return Ok(());
         }
         let restart = (r[0x591] & 1 != 0 && indexed).then_some(r[0x592]);
@@ -191,7 +207,16 @@ impl ThreeD {
         // Whether there are stages between vertices and pixels.
         let has_middle = has_grid || r[0x840] & 1 != 0;
         let (mut topology, mut corners) = (Topology::Triangles, 0);
-        let list = if has_grid {
+        let known = if has_middle { None } else { Some(self.list(r, host, indexed)?) };
+        let mut vertices = match known {
+            Some(_) => Vec::new(),
+            None if indexed => indices(r, host)?,
+            None => (r[0x35d]..r[0x35d] + r[0x35e]).collect(),
+        };
+        let list = if let Some(known) = &known {
+            topology = known.topology;
+            Vec::new()
+        } else if has_grid {
             let (count, list) = stages::patches(r, &vertices, restart)?;
             corners = count;
             list
@@ -205,7 +230,7 @@ impl ThreeD {
             list
         };
         vertices.clear();
-        if list.is_empty() {
+        if known.as_ref().map_or(list.is_empty(), |k| k.indices.is_empty()) {
             return Ok(());
         }
 
@@ -215,6 +240,16 @@ impl ThreeD {
         let mut stages = vec![(Stage::Vertex, &*vertex.1)];
         stages.extend(middle.stages());
         stages.push((Stage::Fragment, &*fragment.1));
+        self.settle_constants(r, host, &stages);
+        if feedback::is_on(r) {
+            match &known {
+                Some(list) => self.record(r, host, &vertex, list, indexed)?,
+                None => self.report("points recorded after a geometry program".into()),
+            }
+            if !feedback::draws(r) {
+                return Ok(());
+            }
+        }
         // Without a target there can still be something that shaders write to.
         let writes = stages.iter().any(|(_, s)| !s.images.is_empty() || s.uses_storage().1);
         let [x, y, w, h] = viewport_area(r);
@@ -239,11 +274,30 @@ impl ThreeD {
             }
             images.extend(self.images(r, host, stage, shader)?);
         }
+        // Vertices are renumbered from the first one that is used.
+        let (first, last) = match &known {
+            Some(known) => (known.first, known.last),
+            None => (list.iter().copied().min().unwrap_or(0), list.iter().copied().max().unwrap_or(0)),
+        };
+        if last - first >= MOST_VERTICES {
+            return Err("too many vertices".into());
+        }
+        let mut indices: Vec<u32> = list.iter().map(|i| i - first).collect();
+        let base = if indexed { r[0x50d] } else { 0 };
+        let numbers = first.wrapping_add(base)..last.wrapping_add(base).wrapping_add(1);
+        // Those that a shader wrote stay where they are, unless something else needs them.
+        let points = if middle.is_none() && !writes {
+            self.points(r, host, &shader::attributes(&vertex.1), &numbers)
+        } else {
+            self.settle_streams(r, host, &shader::attributes(&vertex.1));
+            points::Points::default()
+        };
         let purpose = Purpose {
             textures: found.iter().map(|f| f.kind).collect(),
             targets: kinds.iter().map(|f| f.map_or(Kind::Float, Format::kind)).collect(),
             alpha: if r[0x4bb] & 1 != 0 { Some(comparison(r[0x4c5])?) } else { None },
             images: images.iter().map(|i: &TextureKey| i.format).collect(),
+            points: points.all.clone(),
         };
         let ([one, two], grid) = middle.numbers();
         let program = self.programs.entry(([vertex.0, one, two, fragment.0], corners, grid, purpose));
@@ -252,40 +306,28 @@ impl ThreeD {
         };
         let program = program.or_insert_with_key(link).clone();
 
-        // Vertices are renumbered from the first one that is used.
-        let first = list.iter().copied().min().unwrap_or(0);
-        let last = list.iter().copied().max().unwrap_or(0);
-        const MOST_VERTICES: u32 = 1 << 22;
-        if last - first >= MOST_VERTICES {
-            return Err("too many vertices".into());
-        }
-        let mut indices: Vec<u32> = list.iter().map(|i| i - first).collect();
-        let base = if indexed { r[0x50d] } else { 0 };
-        let numbers = first.wrapping_add(base)..last.wrapping_add(base).wrapping_add(1);
         let instance = [self.instance, r[0x50e]];
         let ids = [numbers.start, self.instance.wrapping_add(r[0x50e])];
-        let attributes = shader::attributes(&vertex.1);
+        let attributes = points.others(shader::attributes(&vertex.1));
         let is_instanced = |&attribute: &u32| {
             let a = r[0x458 + attribute as usize];
             a >> 6 & 1 == 0 && r[0x620 + (a & 0x1f) as usize] & 1 != 0
         };
         let (once, each): (Vec<u32>, Vec<u32>) = attributes.iter().partition(|a| middle.is_none() && is_instanced(a));
         let instanced = (0..).zip(&program.attributes).filter(|(_, a)| once.contains(a)).map(|(i, _)| 1 << i).sum();
-        let mut vertices = fetch(r, host, &each, numbers, instance)?;
+        let kept = if known.is_some() { Some(self.vertices(r, host, &each, numbers.clone(), instance)?) } else { None };
+        let mut vertices = if kept.is_none() { fetch(r, host, &each, numbers, instance)? } else { Vec::new() };
         let rows = fetch(r, host, &once, 0..1, instance)?;
 
-        let mut constants = vec![setup(r, steps[0].size, ids, 0)];
-        for binding in &program.bindings {
-            if let Binding::Constants { stage, buffer, size } = *binding {
-                constants.push(self.read_constants(host, stage, buffer, 0, size as usize));
-            }
-        }
+        let mut own = setup(r, steps[0].size, ids, 0);
+        let constants = self.constants_for(host, &program);
         // Where the components of each texture come from is part of the first buffer.
         for source in found.iter().flat_map(|f| f.sources) {
-            constants[0].extend_from_slice(&source.to_le_bytes());
+            own.extend_from_slice(&source.to_le_bytes());
         }
         let textures: Vec<_> = found.iter().map(|f| (f.key, f.sampler)).collect();
-        let mut storage = self.storage(host, &stages, &mut constants[0]);
+        let mut storage = self.storage(host, &stages, &mut own);
+        points.add(&mut storage, &mut own);
         if let stages::Middle::Tessellation { control, grid, .. } = &middle {
             let (buffer, points) = stages::grids(r, *grid, control.is_some(), corners, &indices, &vertices, self.instance);
             storage.push(buffer);
@@ -339,10 +381,13 @@ impl ThreeD {
         };
         let blend_constant = std::array::from_fn(|i| float(r, 0x4c7 + i));
         // Only simple draws can wait for more instances.
-        let is_simple = steps.len() == 1 && middle.is_none() && !writes;
+        let is_simple = middle.is_none() && !writes;
+        let mut held = Vec::new();
+        let vertices = kept.unwrap_or_else(|| Arc::new(vertices.into()));
+        let indices = known.map_or_else(|| numbers_of(&indices), |known| known.indices.clone());
         for step in steps {
             let draw_setup = setup(r, step.size, ids, step.layer);
-            constants[0][..draw_setup.len()].copy_from_slice(&draw_setup);
+            own[..draw_setup.len()].copy_from_slice(&draw_setup);
             let draw = Draw {
                 program: program.clone(),
                 state: state.clone(),
@@ -351,6 +396,7 @@ impl ThreeD {
                 depth: depth_at(step.depth),
                 area: area_of(step.size),
                 blend_constant,
+                setup: own.clone(),
                 constants: constants.clone(),
                 textures: textures.clone(),
                 storage: storage.clone(),
@@ -365,12 +411,15 @@ impl ThreeD {
             // The renderer has what is in them from now on.
             storage.iter_mut().for_each(|s| s.data = None);
             if is_simple {
-                self.hold(r, host, draw, once, indexed);
-                break;
+                held.push(draw);
+                continue;
             }
             if let Some(renderer) = host.renderer() {
                 renderer.draw(draw);
             }
+        }
+        if !held.is_empty() {
+            self.hold(r, host, held, once, indexed);
         }
         self.wrote(&stages);
         Ok(())
@@ -378,16 +427,8 @@ impl ThreeD {
 
     /// Part of a constant buffer. What is not there is zero.
     fn read_constants(&self, host: &dyn Host, stage: Stage, buffer: u32, from: u32, size: usize) -> Vec<u8> {
-        let stage = match stage {
-            Stage::Vertex => 0,
-            Stage::Control => 1,
-            Stage::Evaluation => 2,
-            Stage::Geometry => 3,
-            Stage::Fragment => 4,
-            Stage::Compute => 5,
-        };
         let mut data = vec![0; size];
-        if let Some(&(at, length)) = self.constants[stage].get(buffer as usize) {
+        if let Some(&(at, length)) = self.constants[stage_index(stage)].get(buffer as usize) {
             let size = size.min(length.saturating_sub(from) as usize);
             if size != 0 && !host.read(at + from as u64, &mut data[..size]) {
                 data.fill(0);
@@ -396,19 +437,22 @@ impl ThreeD {
         data
     }
 
-    fn shader(&mut self, r: &Registers, host: &dyn Host, stage: Stage, at: usize) -> Result<(usize, Rc<Shader>), String> {
-        if r[at] & 1 == 0 {
+    fn shader(&mut self, r: &Registers, host: &mut dyn Host, stage: Stage, at: usize) -> Result<(usize, Rc<Shader>), String> {
+        if r[at] & 1 == 0 && stage == Stage::Fragment {
+            return Ok((0, Rc::new(Shader::nothing())));
+        }
+        // The vertex stage is always on, whatever its switch says.
+        if r[at] & 1 == 0 && stage != Stage::Vertex {
             return Err(format!("a program without a {stage:?} stage"));
         }
         self.shader_at(host, stage, address(r, 0x582).wrapping_add(r[at + 1] as u64))
     }
 
-    fn shader_at(&mut self, host: &dyn Host, stage: Stage, from: u64) -> Result<(usize, Rc<Shader>), String> {
+    fn shader_at(&mut self, host: &mut dyn Host, stage: Stage, from: u64) -> Result<(usize, Rc<Shader>), String> {
         const UNTRANSLATED: &str = "a shader that could not be translated";
         let key = (from, stage);
-        if let Some(known) = self.shaders.get(&key) {
-            let mut code = Buffer::new(known.code.len());
-            if host.read(from, &mut code) && code[..] == known.code[..] {
+        if let Some(known) = self.shaders.get_mut(&key) {
+            if known.code.is_same(host, from) {
                 return known.shader.clone().ok_or_else(|| UNTRANSLATED.into());
             }
         }
@@ -428,10 +472,11 @@ impl ThreeD {
             Err(error) => {
                 code.truncate(PIECE);
                 self.report(format!("a {stage:?} shader: {error}"));
+                renegadelog::debug!(Shader, "It is at {from:#x}, starts with {:x?}", &code[..code.len().min(0x90)]);
                 None
             }
         };
-        self.shaders.insert(key, Compiled { code, shader: shader.clone() });
+        self.shaders.insert(key, Compiled { code: code.into(), shader: shader.clone() });
         shader.ok_or_else(|| UNTRANSLATED.into())
     }
 
@@ -450,7 +495,7 @@ impl ThreeD {
         const FACES: u32 = 6;
         let layers = if is_volume { 1 } else { FACES };
         let key = TextureKey { at: 0, width: 1, height: 1, format: Format::Rgba8, levels: 1, layers, is_volume };
-        if self.textures.insert(key, (0, 0)).is_none() {
+        if self.textures.insert(key, (0, 0, None)).is_none() {
             if let Some(renderer) = host.renderer() {
                 renderer.upload(key, &[0; 4 * FACES as usize][..4 * layers as usize]);
             }
@@ -475,8 +520,21 @@ impl ThreeD {
             return Ok(self.empty(host, shape == Shape::Volume));
         }
         let sampler = sampler(&s);
-        let (format, packing) = texture_format(t[0] & 0x7f, t[0] >> 7 & 7, t[4] >> 22 & 1 != 0)?;
+        let (mut format, packing) = texture_format(t[0] & 0x7f, t[0] >> 7 & 7, t[4] >> 22 & 1 != 0)?;
         let mut sources: [u32; 4] = std::array::from_fn(|i| t[0] >> (19 + i * 3) & 7);
+        if format == Format::Depth {
+            // Depth and stencil are different components, and only the stencil has whole numbers.
+            const FIRST: u32 = 2;
+            const UINT: u32 = 4;
+            if let Some(&used) = sources.iter().find(|s| (FIRST..FIRST + 4).contains(*s)) {
+                if t[0] >> (7 + (used - FIRST) * 3) & 7 == UINT {
+                    format = Format::Stencil;
+                }
+                sources.iter_mut().filter(|s| **s == used).for_each(|s| *s = FIRST);
+            }
+        }
+        // How much larger or smaller the size to read from is than usual. Hosts have no place for it in a sampler.
+        sources[0] |= (level_bias(&s) as u16 as u32) << 16;
         const VOLUME: u32 = 2;
         const CUBE: u32 = 3;
         const LINES: u32 = 4;
@@ -591,17 +649,31 @@ impl ThreeD {
         };
         let found = |key: TextureKey, kind: Kind| Found { key, sampler, sources, kind };
 
-        if let Some(renderer) = host.renderer().filter(|_| !is_volume) {
-            if key.layers == 1 && key.levels == 1 {
+        if format == Format::Stencil {
+            // Only the one of a single depth buffer.
+            let is_drawn = key.layers == 1 && !is_volume && host.renderer().is_some_and(|r| r.surface(key.at) == Some(Kind::Depth));
+            let empty = self.empty(host, is_volume);
+            return Ok(if is_drawn { found(TextureKey { levels: 1, ..key }, Kind::Uint) } else { Found { sampler, ..empty } });
+        }
+        if let Some(renderer) = host.renderer().filter(|_| !is_volume || format != Format::Depth) {
+            if key.layers == 1 && key.levels == 1 && !is_volume {
                 if let Some(kind) = renderer.surface(key.at) {
                     return Ok(found(key, kind));
                 }
             } else if renderer.has_surfaces(at, raw.max(1) as u64) {
                 let mut parts = Vec::new();
                 let mut drawn = None;
-                for layer in 0..layers {
-                    for level in first..=last {
-                        let at = at + (layer as usize * stride + offset(level)) as u64;
+                let mut wanted = 0;
+                for level in first..=last {
+                    // Smaller levels of a volume have fewer slices.
+                    let count = if is_volume { size(deep, level) } else { layers };
+                    wanted += count;
+                    for layer in 0..count {
+                        let inside = match layouts.get(level as usize).filter(|_| is_volume) {
+                            Some((_, layout)) => layout.slice(layer as usize),
+                            None => layer as usize * stride,
+                        };
+                        let at = at + (inside + offset(level)) as u64;
                         if let Some(kind) = renderer.surface(at) {
                             drawn = drawn.or(Some(kind));
                             parts.push(Part { at, level: level - first, layer });
@@ -610,11 +682,11 @@ impl ThreeD {
                 }
                 if let Some(drawn) = drawn {
                     // One size of something flat was drawn, and the smaller ones never are.
-                    if layers == 1 && parts.len() == 1 && parts[0].level == 0 {
+                    if key.layers == 1 && !is_volume && parts.len() == 1 && parts[0].level == 0 {
                         return Ok(found(TextureKey { levels: 1, ..key }, drawn));
                     }
                     let key = if drawn == Kind::Depth { TextureKey { format: Format::Depth, ..key } } else { key };
-                    let is_whole = parts.len() as u32 == key.layers * key.levels;
+                    let is_whole = parts.len() as u32 == wanted;
                     if !is_whole && key.format != Format::Depth {
                         self.load(host, start, raw, key, |data| {
                             unpack(data, &layouts, first..=last, stride, layers, pitch, &sizes, (width, height), packing, format)
@@ -649,29 +721,39 @@ impl ThreeD {
     ) -> Result<(), String> {
         self.settle_for(host, [(at, raw as u64)]);
         let known = self.textures.get(&key).copied();
-        if known.is_some_and(|(epoch, _)| epoch == self.epoch) {
+        if known.is_some_and(|k| k.0 == self.epoch) {
             return Ok(());
         }
-        if let Some((_, hash)) = known.filter(|_| host.unchanged(at, raw)) {
-            self.textures.insert(key, (self.epoch, hash));
+        if let Some((_, hash, watch)) = known.filter(|k| host.unchanged(at, raw, k.2)) {
+            self.textures.insert(key, (self.epoch, hash, watch));
             return Ok(());
         }
         // Before reading, so that nothing gets lost in between.
-        host.watch(at, raw);
+        let watch = host.watch(at, raw);
         let mut data = Buffer::new(raw);
         if !host.read(at, &mut data) {
             return Err("a texture that is not mapped".into());
         }
-        let mut hasher = DefaultHasher::new();
-        data.hash(&mut hasher);
-        let hash = hasher.finish();
-        if self.textures.insert(key, (self.epoch, hash)).is_none_or(|(_, old)| old != hash) {
+        let hash = crate::fingerprint::of(&data);
+        if self.textures.insert(key, (self.epoch, hash, watch)).is_none_or(|k| k.1 != hash) {
             let pixels = unpack(&data)?;
             if let Some(renderer) = host.renderer() {
                 renderer.upload(key, &pixels);
             }
         }
         Ok(())
+    }
+}
+
+/// Where the constant buffers of a stage are.
+fn stage_index(stage: Stage) -> usize {
+    match stage {
+        Stage::Vertex => 0,
+        Stage::Control => 1,
+        Stage::Evaluation => 2,
+        Stage::Geometry => 3,
+        Stage::Fragment => 4,
+        Stage::Compute => 5,
     }
 }
 
@@ -763,6 +845,11 @@ fn unpack(
         }
     }
     Ok(all)
+}
+
+/// What a sampler adds to the level, with 8 bits after the point.
+fn level_bias(s: &[u32; 8]) -> i16 {
+    ((s[1] >> 12 << 19) as i32 >> 19) as i16
 }
 
 fn sampler(s: &[u32; 8]) -> Sampler {
@@ -915,13 +1002,14 @@ fn viewport_area(r: &Registers) -> Area {
 fn setup(r: &Registers, [width, height]: [u32; 2], [vertex, instance]: [u32; 2], layer: u32) -> Vec<u8> {
     let (w, h) = (width as f32 / 2.0, height as f32 / 2.0);
     let (down, middle) = vertical(r);
-    let scale = [float(r, 0x280) / w, -down / h, float(r, 0x282), 0.0];
+    // The last number is how many times larger the target is here, which only the renderer knows.
+    let scale = [float(r, 0x280) / w, -down / h, float(r, 0x282), 1.0];
     let offset = [float(r, 0x283) / w - 1.0, 1.0 - middle / h, float(r, 0x285), 0.0];
     let floats = scale.iter().chain(&offset).map(|v| v.to_bits());
     floats.chain([vertex, instance, r[0x4c4], layer]).flat_map(|v| v.to_le_bytes()).collect()
 }
 
-fn target(r: &Registers, host: &dyn Host, index: usize, layer: u32) -> Result<Option<Target>, String> {
+pub(crate) fn target(r: &Registers, host: &dyn Host, index: usize, layer: u32) -> Result<Option<Target>, String> {
     let r = &r[0x200 + index.min(7) * 0x10..];
     use Format::*;
     let format = match r[4] {
@@ -973,11 +1061,20 @@ fn target(r: &Registers, host: &dyn Host, index: usize, layer: u32) -> Result<Op
         format => return Err(format!("a color target of format {format:#x}")),
     };
     let bytes = if matches!(r[4], 0xe8 | 0xe9 | 0xf8) { 2 } else { format.bytes() };
-    // One layer of several.
-    let layer = (r[8] as u64 + layer as u64) * (r[7] as u64 * 4);
-    let Some(at) = host.locate(address(r, 0) + layer) else { return Err("a color target that is not mapped".into()) };
     // Lines that follow each other in memory give their width in bytes.
-    let width = if r[5] >> 12 & 1 != 0 { r[2] / bytes } else { r[2] };
+    let is_linear = r[5] >> 12 & 1 != 0;
+    let width = if is_linear { r[2] / bytes } else { r[2] };
+    // One layer of several, or one slice of a volume.
+    let layer = r[8] as u64 + layer as u64;
+    let layer = if r[5] >> 16 & 1 != 0 && !is_linear {
+        let (tall, thick) = (r[5] >> 4 & 7, r[5] >> 8 & 7);
+        let depth = (r[6] as usize & 0xffff).max(layer as usize + 1);
+        let layout = Layout::new((width * bytes) as usize, r[3] as usize, depth, tall, thick);
+        layout.ok_or("a color target of a bad size")?.slice(layer as usize) as u64
+    } else {
+        layer * (r[7] as u64 * 4)
+    };
+    let Some(at) = host.locate(address(r, 0) + layer) else { return Err("a color target that is not mapped".into()) };
     const MOST: u32 = 8192;
     if !(1..=MOST).contains(&width) || !(1..=MOST).contains(&r[3]) {
         return Err("a color target of a bad size".into());
@@ -1071,7 +1168,7 @@ fn fetch(
     let count = numbers.len();
     let stride_out = attributes.len() * 16;
     let mut out = vec![0; count * stride_out];
-    let mut buffers: HashMap<usize, (Vec<u8>, usize)> = HashMap::new();
+    let mut buffers: HashMap<usize, (Vec<u8>, usize)> = HashMap::default();
     for (slot, &attribute) in attributes.iter().enumerate() {
         let a = r[0x458 + attribute as usize];
         let (buffer, offset) = ((a & 0x1f) as usize, (a >> 7 & 0x3fff) as usize);

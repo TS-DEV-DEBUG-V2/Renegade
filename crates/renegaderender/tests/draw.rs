@@ -33,12 +33,18 @@ use renegaderender::{AheadRenderer, GpuRenderer};
 use renegademaxwell::render::Renderer;
 use renegademaxwell::{Channel, Entry, Host};
 
+#[path = "parts/copies.rs"]
+mod copies;
 #[path = "parts/counts.rs"]
 mod counts;
 #[path = "parts/doubles.rs"]
 mod doubles;
+#[path = "parts/feedback.rs"]
+mod feedback;
 #[path = "parts/jobs.rs"]
 mod jobs;
+#[path = "parts/later.rs"]
+mod later;
 #[path = "parts/patches.rs"]
 mod patches;
 #[path = "parts/rare.rs"]
@@ -199,7 +205,9 @@ fn draws_with_constants_blending_and_textures() {
     set(0x585, &[0]);
     let bytes: Vec<u8> = commands.iter().flat_map(|c| c.to_le_bytes()).collect();
     m.write(COMMANDS, &bytes);
-    Channel::default().run(&mut m, Entry { at: COMMANDS, words: commands.len() });
+    let mut channel = Channel::default();
+    channel.run(&mut m, Entry { at: COMMANDS, words: commands.len() });
+    channel.complete(&mut m);
 
     let mut pixels = Vec::new();
     assert_eq!(m.renderer.picture(TARGET, &mut pixels), Some((SIDE, SIDE)));
@@ -271,7 +279,9 @@ fn run_after(m: &mut Machine, before: &[(u32, Vec<u32>)], instructions: &[u64], 
     set(0x35d, &[0, 3]);
     let bytes: Vec<u8> = commands.iter().flat_map(|c| c.to_le_bytes()).collect();
     m.write(COMMANDS, &bytes);
-    Channel::default().run(m, Entry { at: COMMANDS, words: commands.len() });
+    let mut channel = Channel::default();
+    channel.run(m, Entry { at: COMMANDS, words: commands.len() });
+    channel.complete(m);
     let mut pixels = Vec::new();
     m.renderer.picture(TARGET, &mut pixels).expect("something was drawn");
     // Pictures have no alpha, so the highest byte is lost.
@@ -488,7 +498,9 @@ fn targets_stencil_instances_and_levels() {
     set(0x35d, &[3, 4]);
     let bytes: Vec<u8> = commands.iter().flat_map(|c| c.to_le_bytes()).collect();
     m.write(COMMANDS, &bytes);
-    Channel::default().run(&mut m, Entry { at: COMMANDS, words: commands.len() });
+    let mut channel = Channel::default();
+    channel.run(&mut m, Entry { at: COMMANDS, words: commands.len() });
+    channel.complete(&mut m);
 
     for target in [TARGET, SECOND] {
         let mut pixels = Vec::new();

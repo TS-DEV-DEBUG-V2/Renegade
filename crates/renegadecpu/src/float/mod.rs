@@ -265,6 +265,10 @@ fn scalar(cpu: &mut Cpu, w: u32) -> Option<()> {
 fn scalar_precision(cpu: &mut Cpu, w: u32) -> Option<()> {
     let v = cpu.v[reg(w, 5)];
     let fpcr = cpu.fpcr;
+    // To the same size is no instruction.
+    if bits(w, 22, 2) == bits(w, 15, 2) {
+        return None;
+    }
     let v = match bits(w, 22, 2) {
         0 => real::widen(v as u32, fpcr),
         1 => v as u64,
@@ -751,7 +755,7 @@ fn two_registers_float(cpu: &mut Cpu, w: u32, scalar: bool) -> Option<()> {
                 (false, false) if !scalar => {
                     build(1, 4, |i| real::double_to_half(real::widen(lane(n, 2, i) as u32, fpcr), fpcr) as u64)
                 }
-                (true, true) => build(2, if scalar { 1 } else { 2 }, |i| narrow_to_odd(lane(n, 3, i), fpcr) as u64),
+                (true, true) => build(2, if scalar { 1 } else { 2 }, |i| single::flush(narrow_to_odd(lane(n, 3, i), fpcr), fpcr) as u64),
                 _ => return None,
             };
             write_narrow(cpu, rd, high, r);
@@ -818,6 +822,7 @@ fn two_registers_float(cpu: &mut Cpu, w: u32, scalar: bool) -> Option<()> {
 
 /// Narrows by cutting off, with the last bit telling whether anything was lost.
 fn narrow_to_odd(v: u64, fpcr: u32) -> u32 {
+    let v = double::flush(v, fpcr);
     let x = f64::from_bits(v);
     let r = real::narrow(v, fpcr);
     let back = f32::from_bits(r) as f64;

@@ -42,8 +42,8 @@ const MOST_INDICES: usize = 1 << 24;
 
 /// A vertex program of two parts, with the code of both.
 pub(super) struct Double {
-    first: Vec<u8>,
-    second: Vec<u8>,
+    first: Code,
+    second: Code,
     shader: Option<(usize, Rc<Shader>)>,
 }
 
@@ -144,7 +144,7 @@ pub(super) fn grids(
 }
 
 impl ThreeD {
-    pub(super) fn middle(&mut self, r: &Registers, host: &dyn Host) -> Result<Middle, String> {
+    pub(super) fn middle(&mut self, r: &Registers, host: &mut dyn Host) -> Result<Middle, String> {
         let [control, evaluation, geometry] = [0x820, 0x830, 0x840].map(|at| r[at] & 1 != 0);
         Ok(match (evaluation, geometry) {
             (true, true) => return Err("a program with both tessellation and geometry".into()),
@@ -159,19 +159,15 @@ impl ThreeD {
     }
 
     /// The vertex program, which may have a part before it.
-    pub(super) fn vertex_shader(&mut self, r: &Registers, host: &dyn Host) -> Result<(usize, Rc<Shader>), String> {
+    pub(super) fn vertex_shader(&mut self, r: &Registers, host: &mut dyn Host) -> Result<(usize, Rc<Shader>), String> {
         if r[0x800] & 1 == 0 {
             return self.shader(r, host, Stage::Vertex, 0x810);
         }
         const UNTRANSLATED: &str = "a double vertex shader that could not be translated";
         let base = address(r, 0x582);
         let places = [base.wrapping_add(r[0x801] as u64), base.wrapping_add(r[0x811] as u64)];
-        if let Some(known) = self.doubles.get(&places) {
-            let same = |at: u64, code: &[u8]| {
-                let mut now = Buffer::new(code.len());
-                host.read(at, &mut now) && now[..] == *code
-            };
-            if same(places[0], &known.first) && same(places[1], &known.second) {
+        if let Some(known) = self.doubles.get_mut(&places) {
+            if known.first.is_same(host, places[0]) && known.second.is_same(host, places[1]) {
                 return known.shader.clone().ok_or_else(|| UNTRANSLATED.into());
             }
         }
@@ -194,7 +190,7 @@ impl ThreeD {
                 None
             }
         };
-        self.doubles.insert(places, Double { first, second, shader: shader.clone() });
+        self.doubles.insert(places, Double { first: first.into(), second: second.into(), shader: shader.clone() });
         shader.ok_or_else(|| UNTRANSLATED.into())
     }
 }

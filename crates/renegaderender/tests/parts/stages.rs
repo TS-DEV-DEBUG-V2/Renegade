@@ -74,7 +74,9 @@ pub fn white_triangle(m: &mut Machine, before: &[(u32, Vec<u32>)]) {
     set(0x35d, &[0, 3]);
     let bytes: Vec<u8> = commands.iter().flat_map(|c| c.to_le_bytes()).collect();
     m.write(COMMANDS, &bytes);
-    Channel::default().run(m, Entry { at: COMMANDS, words: commands.len() });
+    let mut channel = Channel::default();
+    channel.run(m, Entry { at: COMMANDS, words: commands.len() });
+    channel.complete(m);
 }
 
 /// Whether pixels near the middle of each side are white: at the top, left, right and bottom.

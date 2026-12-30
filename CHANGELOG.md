@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-30
 
-Everything that was known to stand in the way of large games such as Pokémon Violet. None of it was tried with such a game yet.
+Pokémon Violet runs: title, character, story, films, and walking around at home.
 
 ### Added
 
+- **Internal resolution** from 0.5x to 6x, in the settings and in the menu over a game. It counts at once
+- **Frame generation**: mixing, following motion, and following it finely, with 2 to 8 pictures for each one of the game
+- Menus can be used with the left stick, and go on while a direction is held. On gamepads that are not Nintendo's, the printed
+  A and B count in menus
+- A place to try out vibration and motion on the Controls page
+- The log tells which module of the source a line is from
+- `--resolution`, `--cores`
 - Game updates: `game.update.nsp` next to a game, or a folder `update` inside of its folder
 - Add-ons (DLC): `game.dlc.nsp`, or a folder `dlc`
 - The threads of a program run on up to four threads of this computer at once. `--cores` says how many
@@ -13,11 +20,23 @@ Everything that was known to stand in the way of large games such as Pokémon Vi
 - The GPU counts what could really be seen, without waiting for it
 - Sound: splitters, effects (echo, halls, filters, limiters, compressors, and sound that programs change themselves), and
   lists that only have the mixes that changed, without which later games would be silent
-- Lists of saves, and devices for films. Films are not decoded yet and stay dark
+- Lists of saves, and devices for films. Films for the video chip are not decoded yet and stay dark
 - A button for Renegade's page on GitHub in the launcher
+
+### Faster
+
+- Vulkan is used where there is one
+- Threads of the emulator are placed on cores by what they do
+- Draws that belong together are merged, and vertices, constants and texture descriptions are kept while nothing changes them
+- Memory that the GPU uses is watched with a map of pages instead of a list
 
 ### Fixed
 
+- People, tables and other things of large games that were invisible, as their vertices come from storage buffers
+- A black disc instead of the sun, and light that slid to the left with every blur
+- Textures that were too blurry, as their choice of a smaller size was not followed
+- Sound that was cut and pictures that stuttered in films, as the console waited for files
+- The English entry in Violet's list of languages, and names typed on the keyboard
 - Results of compute programs reach the CPU before it is told that the work is done
 - Draws wait for results of compute programs only if they read them, and for all of them at once
 

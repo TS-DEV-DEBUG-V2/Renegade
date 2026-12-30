@@ -31,12 +31,15 @@
 
 use serde::{Deserialize, Serialize};
 use std::any::Any;
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
 use crate::shader::Program;
 
 mod jobs;
-pub use jobs::{Job, Storage};
+mod kept;
+pub use jobs::{Contents, Job, Storage};
+pub use kept::{numbers, Kept};
 
 /// A picture that stays with the host's GPU, and only means something to who made it and to who shows it.
 pub type Image = Arc<dyn Any + Send + Sync>;
@@ -48,6 +51,12 @@ pub trait Renderer {
     fn compute(&mut self, job: Job);
     /// What storage buffers hold now, once all jobs are done, by address and size.
     fn storage(&mut self, buffers: &[(u64, u32)]) -> Vec<Option<Vec<u8>>>;
+    /// The same without waiting: the answer comes once the host is done. `None` if it cannot do that.
+    fn storage_later(&mut self, _buffers: &[(u64, u32)]) -> Option<Receiver<Vec<Option<Vec<u8>>>>> {
+        None
+    }
+    /// Somebody waits for answers now.
+    fn hurry(&mut self) {}
     /// Whether it can tell which draws were seen.
     fn can_count(&self) -> bool {
         false
@@ -72,6 +81,10 @@ pub trait Renderer {
     fn written(&mut self, at: u64, size: u64);
     /// The target at this address as it is now, and its size. Later draws do not change it.
     fn image(&mut self, at: u64) -> Option<(Image, [u32; 2])>;
+    /// What was drawn on the surface at this address, for copies that go to memory. Only colors.
+    fn contents(&mut self, _at: u64) -> Option<Contents> {
+        None
+    }
     /// Fills `pixels` with the target at this address, as RGBA with 8 bits each. Returns its size.
     fn picture(&mut self, at: u64, pixels: &mut Vec<u8>) -> Option<(u32, u32)>;
 }
@@ -167,6 +180,8 @@ pub enum Format {
     Bc7Srgb,
     /// Depth and maybe a stencil, which only draws can make.
     Depth,
+    /// The stencil of a depth buffer, as whole numbers.
+    Stencil,
 }
 
 impl Format {
@@ -174,7 +189,7 @@ impl Format {
     pub fn bytes(self) -> u32 {
         use Format::*;
         match self {
-            R8 | R8Snorm | R8Uint | R8Sint => 1,
+            Stencil | R8 | R8Snorm | R8Uint | R8Sint => 1,
             Rg8 | Rg8Snorm | Rg8Uint | Rg8Sint | R16 | R16Snorm | R16Uint | R16Sint | R16Float => 2,
             Rgba16 | Rgba16Snorm | Rgba16Uint | Rgba16Sint | Rgba16Float | Rg32Uint | Rg32Sint | Rg32Float => 8,
             Bc1 | Bc1Srgb | Bc4 | Bc4Snorm => 8,
@@ -198,7 +213,7 @@ impl Format {
         use Format::*;
         match self {
             Depth => Kind::Depth,
-            Rgba8Uint | Rgb10A2Uint | R8Uint | Rg8Uint | R16Uint | Rg16Uint | Rgba16Uint | R32Uint | Rg32Uint | Rgba32Uint => {
+            Stencil | Rgba8Uint | Rgb10A2Uint | R8Uint | Rg8Uint | R16Uint | Rg16Uint | Rgba16Uint | R32Uint | Rg32Uint | Rgba32Uint => {
                 Kind::Uint
             }
             Rgba8Sint | R8Sint | Rg8Sint | R16Sint | Rg16Sint | Rgba16Sint | R32Sint | Rg32Sint | Rgba32Sint => Kind::Sint,
@@ -415,20 +430,23 @@ pub struct Draw {
     pub depth: Option<Depth>,
     pub area: Area,
     pub blend_constant: [f32; 4],
-    /// Contents of binding 0 and of the constant buffers, in the order of the program's bindings.
-    pub constants: Vec<Vec<u8>>,
+    /// Contents of binding 0.
+    pub setup: Vec<u8>,
+    /// Contents of the constant buffers, in the order of the program's bindings.
+    pub constants: Vec<Arc<Kept>>,
     pub textures: Vec<(TextureKey, Sampler)>,
     pub storage: Vec<Storage>,
     /// Textures that the program writes to.
     pub images: Vec<TextureKey>,
     /// 4 words for each attribute of the program, for each vertex.
-    pub vertices: Vec<u8>,
+    pub vertices: Arc<Kept>,
     /// Which attributes are new for each instance instead, 1 bit for each in the order of the program.
     pub instanced: u32,
     /// The same for those, for each instance.
     pub rows: Vec<u8>,
     pub instances: u32,
-    pub indices: Vec<u32>,
+    /// 1 word for each.
+    pub indices: Arc<Kept>,
     /// Draws that are counted together, or 0 if nobody asks.
     pub group: u64,
 }

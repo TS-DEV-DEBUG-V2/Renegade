@@ -191,6 +191,11 @@ impl Translator<'_> {
                     0x25 if is_compute => "group_id.x",
                     0x26 if is_compute => "group_id.y",
                     0x27 if is_compute => "group_id.z",
+                    // The lanes that are equal to this one, below, up to it, above, and from it on. Each thread is alone.
+                    0x38 | 0x3a => "1u",
+                    0x39 => "0u",
+                    0x3b => "0xfffffffeu",
+                    0x3c => "0xffffffffu",
                     // The lane, whether a pixel only helps others, and clocks.
                     0 | 0x11 | 0x13 | 0x50..=0x5f => "0u",
                     _ => return None,
@@ -200,7 +205,7 @@ impl Translator<'_> {
             // Waiting for the rest of the group.
             0xf0a8..=0xf0af if self.stage == Stage::Compute => self.emit(format_args!("workgroupBarrier();")),
             0xf0a8..=0xf0af | 0xef98..=0xef9f => {}
-            0xeb00..=0xeb3f | 0xea60..=0xea7f | 0xeac0..=0xeadf => self.image_operation(w, top)?,
+            0xeb00..=0xeb7f | 0xea00..=0xeaff => self.image_operation(w, top)?,
             _ => return None,
         }
         Some(())

@@ -115,9 +115,14 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
             }
             reply.service(Storage { data: p.system.data.clone().ok_or(NO_DATA)? });
         }
-        // Add-ons. Data of the system is not here.
+        // Add-ons, or data of the system.
         202 => {
-            let data = p.system.add_ons.get(&request.u64(8)).cloned().ok_or(NO_DATA)?;
+            let id = request.u64(8);
+            let known = p.system.add_ons.get(&id).cloned().or_else(|| super::archives::archive(id));
+            let data = known.ok_or_else(|| {
+                renegadelog::warn!(Files, "The program wants the data {id:016x}, which is not here");
+                NO_DATA
+            })?;
             reply.service(Storage { data });
         }
         // One program of several in a title. Only the first is here.

@@ -248,8 +248,8 @@ fn pass(
     b.a.alu_mem_imm(Alu::Sub, RBX, BUDGET, count);
     let out_of_budget = b.a.jump_if(cc::S);
     let unusual_floats = steps.iter().any(|s| matches!(s.inst, Inst::Float(_))).then(|| {
-        b.a.rm(false, &[0x83], 7, RBX, FPCR);
-        b.a.byte(0);
+        b.a.rm(false, &[0xf7], 0, RBX, FPCR);
+        (!super::modes::FAST).to_le_bytes().into_iter().for_each(|byte| b.a.byte(byte));
         b.a.jump_if(cc::NE)
     });
 

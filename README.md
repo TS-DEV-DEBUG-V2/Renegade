@@ -26,9 +26,9 @@ runs, and all graphics go through WebGPU.**
 [**Building**](docs/BUILDING.md) ·
 [**FAQ**](docs/FAQ.md)
 
-<img src="docs/media/balatro.gif" alt="Balatro's intro and main menu, running in Renegade" width="85%">
+<img src="docs/media/violet-room.png" alt="Pokémon Violet in Renegade: the player stands in the bedroom" width="85%">
 
-<sub>Balatro, the first commercial game that runs in Renegade.</sub>
+<sub>Pokémon Violet, running in Renegade.</sub>
 
 </div>
 
@@ -76,7 +76,7 @@ runs, and all graphics go through WebGPU.**
 ## What is Renegade?
 
 Renegade is a new Nintendo Switch emulator. It is not a fork of another emulator and not a static recompiler. The CPU, the
-kernel, the system services, the GPU and the shader translator are all written for this project, in about 42,000 lines of
+kernel, the system services, the GPU and the shader translator are all written for this project, in about 55,000 lines of
 Rust.
 
 Four decisions shape it:
@@ -88,24 +88,46 @@ Four decisions shape it:
 | **WebGPU only** | One modern graphics API for every host. It also leaves the door open for a web version once the project is stable. |
 | **One program** | Launcher, emulator, menus and settings are a single file, and games run in the same window. |
 
-The road leads to **Super Mario Bros. Wonder**, and the dream is **Pokémon Violet**. Neither runs yet. [ROADMAP.md](ROADMAP.md)
-says honestly what is missing.
+The dream was **Pokémon Violet**, and it runs: you make your character, see the story begin, and walk around at home.
+**Super Mario Bros. Wonder** is next. [ROADMAP.md](ROADMAP.md) says honestly what is missing.
+
+### Why "Renegade"?
+
+Because it is "rebelling" against Nintendo. The quotes are there for a reason: Nintendo does not like emulators, but this one is
+legal. It has none of their code, breaks no protection, and only runs what you bring from your own console. The rebellion is
+that you play your own games where you want to.
 
 ## Screenshots
 
+Every game that newly starts in Renegade gets its place here.
+
 <div align="center">
 
+### Pokémon Violet
+
+<sub>The star of Renegade, and the first large commercial 3D game that runs in it.</sub>
+
+| The start | Making a character |
+| :---: | :---: |
+| <img src="docs/media/violet-ready.png" alt="The screen before the story starts"> | <img src="docs/media/violet-story.png" alt="A scene of the story"> |
+| **The story begins** | **At home** |
+| <img src="docs/media/violet-sky.png" alt="The sun over the sky of the opening scene"> | <img src="docs/media/violet-walk.png" alt="Walking through the bedroom"> |
+
+<img src="docs/media/violet-2x.png" alt="The same room, with 1x and 2x resolution side by side" width="85%">
+
+<sub>Left the pixels of the console, right 2x internal resolution. It changes while you play.</sub>
+
 ### Balatro
+
+<sub>The FIRST commercial game to boot in Renegade.</sub>
+
+<img src="docs/media/balatro.gif" alt="Balatro's intro and main menu, running in Renegade" width="85%">
 
 | Main menu | Intro |
 | :---: | :---: |
 | <img src="docs/media/balatro-menu.png" alt="Balatro's main menu"> | <img src="docs/media/balatro-intro.png" alt="Balatro's intro"> |
 
 ### The launcher
-
-<sub>These pictures are of version 0.2.0. Since then its buttons have become larger and deeper.</sub>
-
-<img src="docs/media/launcher.gif" alt="The launcher starts, and goes through the library" width="85%">
 
 | Library | Controls |
 | :---: | :---: |
@@ -117,7 +139,7 @@ says honestly what is missing.
 
 <img src="docs/media/supertuxkart.png" alt="A race in SuperTuxKart" width="85%">
 
-<sub>The first 3D game that runs in Renegade.</sub>
+<sub>The first 3D game to boot in Renegade.</sub>
 
 ### Homebrew
 
@@ -141,6 +163,7 @@ says honestly what is missing.
 - Hot code in longer traces, and loops that keep guest registers in host registers
 - AES, SHA and CRC instructions
 - Threads of the program on up to four threads of your computer at once
+- Threads of the emulator placed on cores by what they do
 - Write watches: unchanged textures and buffers are not read again
 
 ### System
@@ -160,6 +183,8 @@ says honestly what is missing.
 - Maxwell command lists, macros, and the 3D, 2D, copy and inline upload engines
 - Shader translation from Maxwell to WGSL, with branches, predicates, condition codes and derivatives
 - Blending, depth, stencil, several color targets, instancing and mipmaps
+- **Internal resolution** from 0.5x to 6x, changed while a game runs
+- **Frame generation:** pictures between those of the game, by mixing or by following what moves, up to 8 times as many
 - Common texture formats, including BC1 to BC3 and ASTC
 - Compute programs, storage buffers, images, geometry and tessellation programs, and layered targets
 - Programs with two vertex shaders, and floats of 64 bits
@@ -177,7 +202,7 @@ says honestly what is missing.
 
 - Gamepads, plugged in at any time, with a dead zone that you can set
 - Keyboard, with every key freely chosen
-- Rumble, as strong as you like
+- Rumble, as strong as you like, and a place to try the motors and the motion sensors
 - Motion: with the mouse, with keys, or with the sensors of a DualShock 4 or DualSense on a cable
 - Touchscreens with up to ten fingers, and the mouse as a finger
 
@@ -186,22 +211,23 @@ says honestly what is missing.
 - Finds homebrew and games in your folders, with covers, authors, versions and time played
 - Usable with a mouse, a keyboard, a gamepad or fingers
 - 0 % CPU while nothing moves
-- Colored log in the terminal, and in a file after every run
+- Colored log in the terminal, with the module of the source that tells it, such as `renegaderender::render::scaled`, and in
+  a file after every run
 
 ## What runs
 
 | Program | State | Notes |
 | --- | --- | --- |
-| **Balatro** | 🟡 Starts | Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. Not tested further yet |
+| **Pokémon Violet** | 🟡 In game | The star. Title, character, story, films, and walking around at home. About 40 FPS in the bedroom, 8 to 36 in the story. The Switch has 30. Not tested further yet |
+| **Balatro** | 🟡 Starts | The first commercial game to boot. Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. Not tested further yet |
 | **FlappyBirdNX** | 🟢 Playable | 60 FPS. B flaps, which is Z on the keyboard |
 | **Super Haxagon** | 🟢 Playable | 60 FPS |
-| **SuperTuxKart** | 🟡 Runs | Menus and races in 3D, at 30 FPS, which is its own limit |
+| **SuperTuxKart** | 🟡 Runs | The first 3D game to boot. Menus and races in 3D, at 30 FPS, which is its own limit |
 | **ftpd** | 🟢 Works | Transfers files, needs the network turned on |
 | **hbmenu** | 🟡 Works | Starts other programs. Slow at about 27 FPS, as it draws with the CPU |
 | **NX-Shell, Checkpoint, Moonlight, pNES** | 🟡 Menus | They start and show their menus |
 | **DevilutionX, ftpd-classic, ftpsrv** | 🟡 Starts | They show their first screen |
 | **Super Mario Bros. Wonder** | ⚪ Not yet | The goal |
-| **Pokémon Violet** | ⚪ Not yet | The dream |
 
 More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, also about things that do **not** run.
 
@@ -211,8 +237,8 @@ More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, als
 | --- | --- |
 | **System** | 64-bit Windows 10 or 11 |
 | **CPU** | x86-64. Four cores are good to have, but the speed of a single one still matters most |
-| **GPU** | One with Direct3D 12 and a current driver |
-| **Memory** | 8 GB recommended. Balatro makes Renegade use about 0.8 GB |
+| **GPU** | One with Vulkan or Direct3D 12 and a current driver |
+| **Memory** | 8 GB for small games, 16 GB for large ones |
 
 Renegade is developed on an 8-thread CPU with an NVIDIA GeForce GTX 1660. Other computers have not been tested, so please
 [tell how it goes on yours](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues/new/choose).
@@ -300,19 +326,20 @@ only tried out.
 | Show the speed | F3 | | |
 | Full screen | F11 | | |
 | Save a picture | F12 | | |
-| Next page of the launcher | Page Down | RB | Tap it |
+| Go through menus | Arrows, Enter | D-pad or left stick, A and B as printed on it | Tap |
+| Next page | Page Down | RB | Tap it |
 | Page before | Page Up | LB | Tap it |
 
-Letters on gamepads differ from maker to maker, so Renegade goes by where a button is. The A of the console is on the right,
-where an Xbox gamepad has its B.
+Letters on gamepads differ from maker to maker, so games go by where a button is. The A of the console is on the right,
+where an Xbox gamepad has its B. Only in menus of Renegade itself the printed letters count.
 
 ## The launcher
 
 - **Library:** your programs, the ones played last first. Type in the search field to find one. Double-click starts it.
 - **Controls:** a controller that lights up with whatever you press, the dead zone, and a list of all keys and buttons.
-  Click one to change it. Hold B on a gamepad, or press Esc, to leave.
+  At the top of it you can try out vibration and see how the gamepad is tilted. Click one to change it. Hold B on a gamepad, or press Esc, to leave.
 - **At the top right:** Renegade's page on GitHub, who plays, and full screen.
-- **Settings:** accounts, game folders, volume, vibration, speed display, mouse as a finger, full screen, network, animations, and how much the
+- **Settings:** accounts, game folders, volume, resolution, frame generation, vibration, speed display, mouse as a finger, full screen, network, animations, and how much the
   terminal tells.
 
 A game without a cover gets one made from its name. To give it a real one, put `cover.jpg` into its folder, or a `.jpg` with
@@ -321,7 +348,26 @@ the same name next to its file.
 ## The menu in games
 
 **Esc** pauses the game, which then needs no CPU at all. From there you can go on, save a picture, change to full screen,
-restart, change settings and controls, or go back to the library.
+restart, change settings and controls, or go back to the library. All of it works with a gamepad, too.
+
+### Resolution
+
+**1x** is what the console draws. More looks sharper and needs a faster GPU, less helps a slow one. It counts at once, without a
+restart. Shadows and small helper pictures keep their size, as games count their pixels.
+
+### Frame generation
+
+| Method | What it does |
+| --- | --- |
+| **Off** | Shows the pictures of the game |
+| **Mix** | Blends two pictures. Costs almost nothing, but motion looks soft |
+| **Motion** | Finds out where everything moves, and puts it on its way there |
+| **Fine motion** | The same with four times as many places to look at |
+
+**x2** to **x8** says how many pictures are shown for each one of the game, up to what your screen can do. It is Renegade's own
+optical flow on the GPU, not a neural network, and it works on every card. The game itself does not get faster, and buttons
+react up to one picture later. At very few pictures a second there is little that it can do. Tools such as Lossless Scaling
+are separate programs, and can be used on Renegade's window instead.
 
 ## Command line
 
@@ -338,6 +384,7 @@ Without a file the launcher opens. With one, it starts at once.
 | `--cores <1 to 4>` | How many threads of this computer may run the program. By default as many as there is room for |
 | `--network <off\|local\|open>` | `local` lets programs connect to others. `open` also lets others connect to them |
 | `--volume <0 to 100>` | How loud it is |
+| `--resolution <n>` | How many times more pixels in each direction, as in `2` or `1.5` |
 | `--fullscreen` | Start without a window frame |
 | `--log <quiet\|normal\|all>` | How much to tell in the terminal |
 | `--log-file <file.txt>` | Also write the log to this file |
@@ -390,10 +437,13 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), with version 0.3.0:
+Measured on the development computer (GeForce GTX 1660), with version 0.4.0:
 
 | | Speed |
 | --- | --- |
+| Pokémon Violet, bedroom, 366 draws a frame | about 40 FPS, about 33 at 2x resolution. The Switch has 30 |
+| Pokémon Violet, films | 45 to 50 FPS |
+| Pokémon Violet, story, with up to 900 draws a frame | 8 to 36 FPS |
 | FlappyBirdNX | 60 FPS |
 | SuperTuxKart, in a race | about 30 FPS, its own limit |
 | Balatro, main menu | about 60 FPS |
@@ -439,7 +489,7 @@ the icon, and the release script.
 cargo test --workspace --profile quick
 ```
 
-172 tests cover the CPU, kernel, loaders, GPU engines, shaders and menus. The JIT runs the same guest programs as the
+200 tests cover the CPU, kernel, loaders, GPU engines, shaders and menus. The JIT runs the same guest programs as the
 interpreter, and both have to end in the same state. Drawing tests use the real GPU and look at the pixels. No test needs a
 game.
 
@@ -458,37 +508,40 @@ game.
 - [x] A host thread for each guest core
 - [x] Tessellation, two vertex shaders, floats of 64 bits
 - [x] Updates and add-ons
-- [ ] Films
+- [x] First large commercial 3D game: Pokémon Violet
+- [x] Internal resolution and frame generation
+- [ ] Films for the console's video chip
 - [ ] Balatro from start to end
 - [ ] Vector registers kept in host registers
 - [ ] Linux
 - [ ] Super Mario Bros. Wonder
 - [ ] ARM64 hosts, running guest code natively (NCE)
-- [ ] Pokémon Violet
+- [ ] Pokémon Violet from start to end
 
 No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CHANGELOG.md](CHANGELOG.md) what has changed.
 
 ## Known problems
 
 - Most commercial games do not start, as parts of the GPU and some services are missing.
-- Films inside games stay dark, as they are not decoded yet.
+- Films for the console's video chip stay dark, as they are not decoded yet. Films that games decode themselves, as Pokémon
+  Violet does, work.
+- Pokémon Violet gets slow where many people stand together, and stutters when it sees something for the first time.
 - Updates, add-ons, tessellation and most sound effects were only checked with small tests, not with a commercial game.
 - The first seconds of a game can stutter while pipelines are built.
 - hbmenu, and others that draw with the CPU, are slow.
 - Clocks of the guest are in UTC.
-- Touch and gamepads have been tried on little hardware. Rumble and motion are new, and have not been felt on a real
-  gamepad yet.
+- Touch, gamepads, rumble and motion have been tried on little hardware.
 - Keeping the compiled code of a large game takes 100 to 140 MB.
 
 ## Troubleshooting
 
-**The window stays black, or there is no usable GPU.** Update the driver of your graphics card. Renegade needs Direct3D 12.
+**The window stays black, or there is no usable GPU.** Update the driver of your graphics card. Renegade needs Vulkan or Direct3D 12.
 
 **A game does not start.** Look at the red and yellow lines in the terminal, or in `%APPDATA%\Renegade\last-run.txt`.
 
 **It says that a file is encrypted.** Then it is, and Renegade cannot open it.
 
-**It is slow.** Set *Terminal* in the settings to *Normal*, as *All* costs speed. Plug in the charger of a laptop.
+**It is slow.** Set *Resolution* to 1x or less, and *Terminal* in the settings to *Normal*, as *All* costs speed. Plug in the charger of a laptop.
 
 **A program cannot reach the network.** Set *Network* to *Local* in the settings.
 
@@ -517,7 +570,7 @@ No. It is left out on purpose.
 <details>
 <summary><b>When does my favourite game work?</b></summary>
 <br>
-Nobody knows. Balatro came first because it is small. Large 3D games need much more of the GPU.
+Nobody knows. Balatro came first because it is small, and Pokémon Violet took a lot of work on the GPU, which now helps others.
 </details>
 
 <details>
@@ -557,6 +610,7 @@ privately as [SECURITY.md](SECURITY.md) describes.
 Renegade is an independent project. It is not affiliated with, sponsored by or endorsed by Nintendo, NVIDIA or any game
 publisher. Nintendo Switch is a trademark of Nintendo. Names, pictures and trademarks of games belong to their owners, and
 are only shown to tell what runs. Balatro is by LocalThunk and published by Playstack.
+Pokémon Violet is by Game Freak and published by Nintendo and The Pokémon Company.
 
 Renegade contains no copyrighted material of Nintendo. It is made for homebrew, and for playing games that you own. What you
 may do with your own games depends on where you live, and is your responsibility.

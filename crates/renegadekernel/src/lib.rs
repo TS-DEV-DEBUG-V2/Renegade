@@ -39,6 +39,7 @@ mod ipc;
 mod services;
 mod svc;
 mod sync;
+mod visits;
 
 pub use cores::MOST_WORKERS;
 pub use services::audio::{Speaker, RATE as SOUND_RATE};
@@ -235,6 +236,9 @@ pub struct Process {
     workers: cores::Workers,
     /// When the workers stop.
     give_up: Instant,
+    /// They stop earlier than that.
+    recess: bool,
+    visits: Option<visits::Visits>,
     /// Something new happens at a certain time.
     clock_changed: bool,
     errand: Option<cores::Errand>,
@@ -365,6 +369,8 @@ impl Process {
             current: 0,
             workers,
             give_up: Instant::now(),
+            recess: false,
+            visits: None,
             clock_changed: false,
             errand: None,
             core: [0; CORES as usize],

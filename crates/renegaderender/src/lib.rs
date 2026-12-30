@@ -30,15 +30,20 @@
 //! Graphics, through the WebGPU API only.
 
 mod ahead;
+mod frames;
 mod present;
 mod render;
 
+pub use frames::{Frames, Method, MOST_TIMES};
 pub use ahead::{texture_of, AheadRenderer};
 pub use present::Presenter;
-pub use render::{open, Builder, Gpu, GpuRenderer};
+pub use render::{open, set_resolution, Builder, Gpu, GpuRenderer};
 pub use wgpu;
 
-/// The host interfaces WebGPU may run on. Windows uses Direct3D 12. Elsewhere there is no such choice to make.
+/// The host interfaces WebGPU may run on, the best one first. On Windows this is Vulkan, whose drivers build shaders
+/// themselves. Direct3D 12 needs a compiler that can take a minute for one large shader, so it is only used where there
+/// is nothing else. `WGPU_BACKEND` chooses another one, as in all programs that use wgpu.
 pub fn backends() -> wgpu::Backends {
-    if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::PRIMARY }
+    let usual = if cfg!(windows) { wgpu::Backends::VULKAN | wgpu::Backends::DX12 } else { wgpu::Backends::PRIMARY };
+    wgpu::Backends::from_env().unwrap_or(usual)
 }

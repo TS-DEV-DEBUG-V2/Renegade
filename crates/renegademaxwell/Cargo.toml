@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 renegadelog.workspace = true
+rustc-hash.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

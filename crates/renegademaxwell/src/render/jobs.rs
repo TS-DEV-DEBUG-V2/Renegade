@@ -31,7 +31,7 @@
 
 use std::sync::Arc;
 
-use super::{Sampler, TextureKey};
+use super::{Kept, Sampler, TextureKey};
 use crate::shader::Program;
 
 /// Guest memory that shaders reach by address.
@@ -43,13 +43,34 @@ pub struct Storage {
     pub size: u32,
     /// What it holds, unless the renderer has that already.
     pub data: Option<Vec<u8>>,
+    /// What it holds if it is in no guest memory, and nobody writes to it. The place does not matter then.
+    pub kept: Option<Arc<Kept>>,
+}
+
+/// The pixels of a surface as programs would find them in memory, but one line after the other.
+pub struct Contents {
+    pub data: Vec<u8>,
+    /// Bytes of each pixel.
+    pub unit: usize,
+    /// In pixels.
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Contents {
+    pub fn line(&self, y: usize) -> &[u8] {
+        let size = self.width * self.unit;
+        self.data.get(y * size..(y + 1) * size).unwrap_or(&[])
+    }
 }
 
 pub struct Job {
     pub program: Arc<Program>,
     pub groups: [u32; 3],
-    /// Contents of binding 0 and of the constant buffers, in the order of the program's bindings.
-    pub constants: Vec<Vec<u8>>,
+    /// Contents of binding 0.
+    pub setup: Vec<u8>,
+    /// Contents of the constant buffers, in the order of the program's bindings.
+    pub constants: Vec<Arc<Kept>>,
     pub textures: Vec<(TextureKey, Sampler)>,
     pub storage: Vec<Storage>,
     /// Textures that the program writes to.

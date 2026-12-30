@@ -41,7 +41,10 @@ fn after(at: usize) -> usize {
 
 /// Places behind the jump at `at` where nothing comes from above, up to where all cases meet.
 pub(super) fn cases(words: &[u64], at: usize, places: &[(Return, usize)], known: &BTreeSet<usize>) -> Vec<usize> {
-    let end = places.last().map(|p| p.1).filter(|&end| end > at).unwrap_or(words.len()).min(words.len());
+    // Programs end with a jump to itself. Behind it are others.
+    let is_last = |&i: &usize| is_code(i) && matches!(Step::new(words[i], i), Step::Jump(to) if to == i);
+    let whole = (at + 1..words.len()).find(is_last).unwrap_or(words.len());
+    let end = places.last().map(|p| p.1).filter(|&end| end > at).unwrap_or(whole).min(whole);
     let never_goes_on = |at: usize| {
         condition(words[at]) == ALWAYS
             && matches!(Step::new(words[at], at), Step::Jump(_) | Step::Pop(_) | Step::Return | Step::Exit | Step::Switch)

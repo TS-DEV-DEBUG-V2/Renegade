@@ -233,6 +233,25 @@ pub fn setting<R>(ui: &mut Ui, name: &str, note: &str, add: impl FnOnce(&mut Ui)
     result.inner
 }
 
+/// Scrolls to what was reached with keys. Has to be called at the end of what scrolls.
+pub fn keep_focus_visible(ui: &mut Ui) {
+    let moved = ui.input(|i| {
+        [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::Tab]
+            .iter()
+            .any(|&key| i.key_pressed(key))
+    });
+    let id = ui.id().with("scrolls");
+    let was_moved = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(id), moved));
+    // Where the focus goes is only known in the next pass.
+    if moved {
+        ui.ctx().request_repaint();
+    }
+    let focused = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id));
+    if let Some(focused) = focused.filter(|f| (moved || was_moved) && ui.min_rect().contains(f.rect.center())) {
+        ui.scroll_to_rect(focused.rect.expand(24.0), None);
+    }
+}
+
 pub fn heading(ui: &mut Ui, name: &str) {
     ui.add_space(20.0);
     ui.label(egui::RichText::new(name).font(title(23.0)));

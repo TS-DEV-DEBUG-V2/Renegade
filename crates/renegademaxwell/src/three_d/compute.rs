@@ -78,10 +78,9 @@ impl ThreeD {
             let buffer = (((high & 0xff) as u64) << 32 | low as u64, high >> 15);
             self.constants[5][i] = if is_there { buffer } else { (0, 0) };
         }
-        let constants = self.constants[5];
-        self.settle_for(host, constants.iter().map(|&(at, size)| (at, size as u64)));
         let shader = self.shader_at(host, Stage::Compute, address(r, 0x582).wrapping_add(word(8) as u64))?;
         let stages = [(Stage::Compute, &*shader.1)];
+        self.settle_constants(r, host, &stages);
 
         let mut found = Vec::new();
         for texture in &shader.1.textures {
@@ -97,19 +96,15 @@ impl ThreeD {
         let program = self.compute_programs.entry((shader.0, purpose, group));
         let program = program.or_insert_with_key(|key| Arc::new(shader::link_compute(&shader.1, &key.1, group))).clone();
 
-        let mut constants = vec![vec![0; 48]];
-        for binding in &program.bindings {
-            if let Binding::Constants { stage, buffer, size } = *binding {
-                constants.push(self.read_constants(host, stage, buffer, 0, size as usize));
-            }
-        }
+        let mut own = vec![0; 48];
+        let constants = self.constants_for(host, &program);
         for source in found.iter().flat_map(|f| f.sources) {
-            constants[0].extend_from_slice(&source.to_le_bytes());
+            own.extend_from_slice(&source.to_le_bytes());
         }
-        let storage = self.storage(host, &stages, &mut constants[0]);
+        let storage = self.storage(host, &stages, &mut own);
         let textures = found.iter().map(|f| (f.key, f.sampler)).collect();
         if let Some(renderer) = host.renderer() {
-            renderer.compute(Job { program, groups, constants, textures, storage, images });
+            renderer.compute(Job { program, groups, setup: own, constants, textures, storage, images });
         }
         self.wrote(&stages);
         Ok(())

@@ -32,9 +32,9 @@
 use super::tests::check;
 use super::*;
 
-const DONE: u64 = 0xe300_0000_0007_000f;
+pub(super) const DONE: u64 = 0xe300_0000_0007_000f;
 const NOTHING: u64 = 0x50b0_0000_0007_0f00;
-const GUARD: u64 = 7 << 16;
+pub(super) const GUARD: u64 = 7 << 16;
 
 /// Where the instruction with this number is, in bytes.
 fn place(i: u64) -> u64 {
@@ -45,7 +45,7 @@ fn jump(kind: u64, from: u64, to: u64) -> u64 {
     kind << 48 | GUARD | 15 | ((place(to) as i64 - place(from) as i64 - 8) as u64 & 0xff_ffff) << 20
 }
 
-fn run(stage: Stage, code: &[u64]) -> Result<String, String> {
+pub(super) fn run(stage: Stage, code: &[u64]) -> Result<String, String> {
     let mut words = vec![0u64; HEADER_SIZE / 8];
     for three in code.chunks(3) {
         words.push(0);
@@ -102,6 +102,23 @@ fn rare_instructions_are_valid() {
     ];
     for &(w, part) in codes {
         let wgsl = run(Stage::Fragment, &[w | GUARD, DONE]).unwrap_or_else(|e| panic!("{w:x}: {e}"));
+        assert!(wgsl.contains(part), "{w:x} has no {part}\n{wgsl}");
+    }
+}
+
+/// Threads of a compute program see no others.
+#[test]
+fn threads_are_alone() {
+    let codes: &[(u64, &str)] = &[
+        // The value of r7 in thread r18, with p7 and with p2 for whether there is one.
+        (0xef17_007c_2127_070b, "r11 = r7;"),
+        (0xef12_007c_2127_070b, "p2 = r18 == 0u;"),
+        // All threads that are below this one, or this one itself.
+        (0xf0c8_0000_0397_0015, "r21 = 0u;"),
+        (0xf0c8_0000_0387_0015, "r21 = 1u;"),
+    ];
+    for &(w, part) in codes {
+        let wgsl = run(Stage::Compute, &[w, DONE]).unwrap_or_else(|e| panic!("{w:x}: {e}"));
         assert!(wgsl.contains(part), "{w:x} has no {part}\n{wgsl}");
     }
 }

@@ -39,23 +39,29 @@ use crate::render::{Compare, Format, Kind, Shape};
 
 mod compute;
 mod doubles;
+mod feedback;
 mod gather;
 mod geometry;
+mod halves;
 mod images;
 mod memory;
 mod pair;
+mod points;
 mod rare;
 mod switches;
 mod tessellation;
+mod video;
 #[cfg(test)]
 mod more_tests;
 #[cfg(test)]
 mod tests;
 
 pub use compute::{link_compute, Group};
+pub use feedback::{link_feedback, Recorded, GROUP as FEEDBACK_GROUP, HEADER as FEEDBACK_HEADER};
 pub use geometry::{attributes, corners, Geometry};
 pub use images::{is_image, Image};
 pub use pair::translate_pair;
+pub use points::Point;
 pub use tessellation::{Grid, Tessellation, HEAD};
 
 /// Before the instructions.
@@ -167,6 +173,13 @@ pub struct Shader {
     reads_made: bool,
     /// Bytes that belong to it, with the header.
     pub size: usize,
+}
+
+impl Shader {
+    /// What runs where a program has no fragment stage, as those that only draw shadows.
+    pub fn nothing() -> Shader {
+        Shader { body: EXIT.into(), ..Default::default() }
+    }
 }
 
 /// Generic attributes start here, with 16 bytes each.
@@ -782,7 +795,7 @@ impl Translator<'_> {
                 let y = modified(y, false, bit(w, 48));
                 let scale = SCALES[bits(w, 41, 3) as usize];
                 let y = if scale == SCALES[0] { y } else { format!("{y} * {scale}") };
-                self.set_float(dst, &format!("({x} * {y})"), sat);
+                self.set_float(dst, &times(bits(w, 44, 2), &x, &format!("({y})")), sat);
                 return Some(());
             }
             // Range reduction for sines and powers, which the host does itself.
@@ -905,13 +918,13 @@ impl Translator<'_> {
                 };
                 let (y, z) = (modified(y, false, bit(w, 48)), modified(z, false, bit(w, 49)));
                 // Naga has no real fused operation on every host, and nothing here depends on it.
-                self.set_float(dst, &format!("({x} * {y} + {z})"), sat);
+                self.set_float(dst, &format!("({} + {z})", times(bits(w, 53, 2), &x, &y)), sat);
             }
             0x0c00..=0x0dff if !bit(w, 52) => {
                 // The addend is what the result replaces.
                 let (x, z) = (self.float(a), modified(self.float(dst), false, bit(w, 57)));
                 let y = modified(format!("bitcast<f32>(zero | {:#x}u)", bits(w, 20, 32)), false, bit(w, 56));
-                self.set_float(dst, &format!("({x} * {y} + {z})"), bit(w, 55));
+                self.set_float(dst, &format!("({} + {z})", times(bits(w, 53, 2), &x, &y)), bit(w, 55));
             }
             // Additions, products and logic with an immediate of 32 bits.
             0x0800..=0x0bff if !bit(w, 52) => {
@@ -922,8 +935,8 @@ impl Translator<'_> {
                 self.set_float(dst, &format!("({x} + {y})"), false);
             }
             0x1e00..=0x1eff if !bit(w, 52) => {
-                let x = self.float(a);
-                self.set_float(dst, &format!("({x} * bitcast<f32>(zero | {:#x}u))", bits(w, 20, 32)), bit(w, 55));
+                let (x, y) = (self.float(a), format!("bitcast<f32>(zero | {:#x}u)", bits(w, 20, 32)));
+                self.set_float(dst, &times(bits(w, 53, 2), &x, &y), bit(w, 55));
             }
             0x1c00..=0x1dff if bits(w, 52, 3) == 0 => {
                 let x = self.reg(a);
@@ -1046,11 +1059,11 @@ impl Translator<'_> {
                     _ => return None,
                 };
                 let x = self.float(a);
-                self.set_float(dst, &format!("({x} + {function}({x}) * towards(position[{side}]))"), false);
+                self.set_float(dst, &format!("({x} + {function}({x}) * towards(passed.position[{side}]))"), false);
             }
             0x50f8..=0x50ff if self.stage == Stage::Fragment => {
                 let (x, y) = (self.float(a), self.float(bits(w, 20, 8)));
-                self.set_float(dst, &format!("signed_sum({x}, {y}, {:#x}u, position)", bits(w, 28, 8)), false);
+                self.set_float(dst, &format!("signed_sum({x}, {y}, {:#x}u, passed.position)", bits(w, 28, 8)), false);
             }
             // Reading a constant whose place is computed.
             0xef90..=0xef97 if bits(w, 44, 2) == 0 && matches!(bits(w, 48, 3), 4 | 5) => {
@@ -1185,6 +1198,8 @@ impl Translator<'_> {
             _ if matches!(self.stage, Stage::Geometry | Stage::Control) && self.geometry_operation(w, top).is_some() => {}
             _ if self.double_operation(w, top).is_some() => {}
             _ if self.rare_operation(w, top).is_some() => {}
+            _ if self.half_operation(w, top).is_some() => {}
+            _ if self.video_operation(w, top).is_some() => {}
             _ => self.memory_operation(w, top)?,
         }
         Some(())
@@ -1852,6 +1867,12 @@ fn modified(value: String, absolute: bool, negative: bool) -> String {
     if negative { format!("(-{value})") } else { value }
 }
 
+/// A product. Programs can ask for one where zero times anything is zero, even if that is infinite.
+fn times(mode: u32, x: &str, y: &str) -> String {
+    const ZERO_WINS: u32 = 2;
+    if mode == ZERO_WINS { format!("times({x}, {y})") } else { format!("({x} * {y})") }
+}
+
 /// The second half of the comparisons is also true if one side is not a number.
 fn compare(op: u32, x: &str, y: &str) -> String {
     match op {
@@ -1896,6 +1917,8 @@ pub struct Purpose {
     pub alpha: Option<Compare>,
     /// Formats of the images of all shaders, in order.
     pub images: Vec<Format>,
+    /// Attributes that are read from storage buffers, which come after all others.
+    pub points: Vec<Point>,
 }
 
 /// Another name for every change in how shaders are translated.
@@ -1945,6 +1968,11 @@ fn shifted_left(low: u32, high: u32, by: u32) -> u32 {
     if (n >= 32u) { return low << (n - 32u); }
     return high << n | low >> (32u - n);
 }
+// Where in a pixel of the program this one is. The middle, unless there are more pixels than it knows of.
+var<private> inner: vec3f = vec3f(0.5);
+// How many times larger a texture is here than the program thinks, which the renderer adds to what is known about it.
+fn larger(z: vec4u) -> f32 { let n = z.x >> 4u & 0xfffu; return select(f32(n) / 256.0, 1.0, n == 0u); }
+fn times(x: f32, y: f32) -> f32 { return select(x * y, 0.0, x == 0.0 || y == 0.0); }
 fn sources(t: vec4f, s: vec4u) -> vec4f {
     var all = array<f32, 8>(0.0, 0.0, t.x, t.y, t.z, t.w, 1.0, 1.0);
     return vec4f(all[s.x & 7u], all[s.y], all[s.z], all[s.w]);
@@ -2002,7 +2030,9 @@ fn sample_function(p: char, index: usize, sample: &Sample, texture: &Texture, ki
         Action::Size => {
             writeln!(w, "fn {name}(level: u32) -> vec4u {{").unwrap();
             let levels = format!("textureNumLevels({t})");
-            writeln!(w, "let size = textureDimensions({t}, min(level, {levels} - 1u));").unwrap();
+            writeln!(w, "let real = textureDimensions({t}, min(level, {levels} - 1u));").unwrap();
+            let number = if shape == Shape::Volume { "vec3" } else { "vec2" };
+            writeln!(w, "let size = {number}u(round({number}f(real) / larger(u.{p}z{i})));").unwrap();
             let third = match shape {
                 Shape::Volume => "size.z".into(),
                 shape if shape.has_layers() => format!("textureNumLayers({t})"),
@@ -2013,12 +2043,17 @@ fn sample_function(p: char, index: usize, sample: &Sample, texture: &Texture, ki
         }
         Action::Fetch => {
             writeln!(w, "fn {name}(at: vec3i, layer: u32, level: i32, offset: vec3i) -> vec4u {{").unwrap();
-            writeln!(w, "let z = u.{p}z{i}; let size = vec3i(vec3u(textureDimensions({t}, level){}));", if is_deep { "" } else { ", 1u" })
+            writeln!(w, "let z = u.{p}z{i}; let real = vec3i(vec3u(textureDimensions({t}, level){}));", if is_deep { "" } else { ", 1u" })
                 .unwrap();
+            writeln!(w, "let size = vec3i(round(vec3f(real) / larger(z)));").unwrap();
             writeln!(w, "var place = at + offset;").unwrap();
             if !is_deep {
                 // Long lines of pixels go on in the next one.
                 writeln!(w, "if (at.y == 0 && place.x >= size.x) {{ place = vec3i(place.x % size.x, place.x / size.x, 0); }}").unwrap();
+            }
+            if !is_deep {
+                // A pixel that is several here: the one of them that is where the program draws in its own pixel.
+                writeln!(w, "if (larger(z) != 1.0) {{ place = vec3i(floor((vec3f(place) + inner) * larger(z))); }}").unwrap();
             }
             writeln!(w, "{}\n}}", to_bits(&format!("textureLoad({t}, place{part}{layer}, level)"))).unwrap();
             return w;
@@ -2030,19 +2065,19 @@ fn sample_function(p: char, index: usize, sample: &Sample, texture: &Texture, ki
         "fn {name}(at: vec3f, layer: u32, level: f32, reference: f32, offset: vec3i, dx: vec3f, dy: vec3f) -> vec4u {{"
     )
     .unwrap();
-    writeln!(w, "let z = u.{p}z{i}; var place = at{part};").unwrap();
+    writeln!(w, "let z = u.{p}z{i}; var place = at{part}; let bias = f32(bitcast<i32>(z.x) >> 16u) / 256.0;").unwrap();
     if !shape.is_cube() {
         let level = if sample.action == Action::Level { ", u32(max(level, 0.0))" } else { "" };
-        writeln!(w, "let size = {vector}f(textureDimensions({t}{level}));").unwrap();
+        writeln!(w, "let real = {vector}f(textureDimensions({t}{level})); let size = real / larger(z);").unwrap();
         // Places that are counted in pixels.
-        writeln!(w, "if ((z.x & 8u) != 0u) {{ place = place / {vector}f(textureDimensions({t})); }}").unwrap();
+        writeln!(w, "if ((z.x & 8u) != 0u) {{ place = place / ({vector}f(textureDimensions({t})) / larger(z)); }}").unwrap();
         if sample.has_offset {
             writeln!(w, "place = place + {vector}f(offset{part}) / size;").unwrap();
         }
     }
     let compares = texture.sampling == Sampling::Compare;
     let nearest = |level: &str| {
-        let place = format!("{vector}i(clamp(floor(place * size), {vector}f(0.0), size - 1.0))");
+        let place = format!("{vector}i(clamp(floor(place * real), {vector}f(0.0), real - 1.0))");
         format!("textureLoad({t}, {place}{layer}, {level})")
     };
     let call = format!("{t}, {s}, place{layer}");
@@ -2068,10 +2103,10 @@ fn sample_function(p: char, index: usize, sample: &Sample, texture: &Texture, ki
             }
             body + "case 0u, 1u: { return vec4u(); }\ndefault: { return vec4u(0x3f800000u); }\n}"
         }
-        (_, Action::Bias) => to_bits(&format!("textureSampleBias({call}, level)")),
-        (_, Action::Slope) => to_bits(&format!("textureSampleGrad({call}, dx{part}, dy{part})")),
-        (_, Action::Auto) if auto => to_bits(&format!("textureSample({call})")),
-        _ => to_bits(&format!("textureSampleLevel({call}, level)")),
+        (_, Action::Bias) => to_bits(&format!("textureSampleBias({call}, level + bias)")),
+        (_, Action::Slope) => to_bits(&format!("textureSampleGrad({call}, dx{part} * exp2(bias), dy{part} * exp2(bias))")),
+        (_, Action::Auto) if auto => to_bits(&format!("textureSampleBias({call}, bias)")),
+        _ => to_bits(&format!("textureSampleLevel({call}, level + bias)")),
     };
     writeln!(w, "{body}\n}}").unwrap();
     w
@@ -2182,6 +2217,14 @@ fn declare(stages: &[(Stage, &Shader, char)], purpose: &Purpose) -> Declared {
         }
         write!(functions, "fn {p}keep() {{\n{keep}}}\n").unwrap();
     }
+    for point in &purpose.points {
+        let i = point.attribute;
+        writeln!(places, "a{i}b: vec4u,").unwrap();
+        writeln!(globals, "@group(0) @binding({at}) var<storage, read> a{i}g: array<u32>;").unwrap();
+        functions += &point.function();
+        bindings.push(Binding::Storage { writes: false });
+        at += 1;
+    }
     if stages.iter().any(|s| s.1.doubles) {
         functions.insert_str(0, doubles::FUNCTIONS);
     }
@@ -2229,9 +2272,9 @@ pub fn link_all(vertex: &Shader, between: Between, fragment: &Shader, purpose: &
     }
     writeln!(w, "}}").unwrap();
 
-    let mut attributes = attributes(vertex);
+    let mut attributes = points::others(attributes(vertex), &purpose.points);
     w += &match between {
-        Between::Nothing => vertex_stage(vertex, &passed, &attributes),
+        Between::Nothing => vertex_stage(vertex, &passed, &attributes, &purpose.points),
         Between::Geometry(geometry, corners) => geometry::stage(vertex, geometry, &passed, corners, declared.next),
         Between::Tessellation(t) => tessellation::stage(vertex, &t, &passed, declared.next),
     };
@@ -2255,7 +2298,10 @@ pub fn link_all(vertex: &Shader, between: Between, fragment: &Shader, purpose: &
         writeln!(w, "@builtin(frag_depth) depth: f32,").unwrap();
     }
     writeln!(w, "}}\n@fragment fn fragment(passed: Passed, @builtin(front_facing) facing: bool) -> Results {{").unwrap();
-    writeln!(w, "let position = passed.position;").unwrap();
+    writeln!(w, "let position = vec4f(passed.position.xy / u.scale.w, passed.position.zw);").unwrap();
+    if fragment.samples.iter().any(|s| s.action == Action::Fetch) {
+        w += "inner = vec3f(fract(position.xy), 0.5);\n";
+    }
     passed.iter().for_each(|i| writeln!(w, "let in{i} = passed.in{i};").unwrap());
     w += "fkeep();\n";
     fragment.locals(&mut w);
@@ -2296,12 +2342,13 @@ pub fn link_all(vertex: &Shader, between: Between, fragment: &Shader, purpose: &
 }
 
 /// The vertex stage of a program without a geometry stage.
-fn vertex_stage(vertex: &Shader, passed: &BTreeSet<u32>, attributes: &[u32]) -> String {
+fn vertex_stage(vertex: &Shader, passed: &BTreeSet<u32>, attributes: &[u32], points: &[Point]) -> String {
     let mut w = String::new();
     let numbered = ["@builtin(vertex_index) index: u32", "@builtin(instance_index) instance: u32"].map(String::from).into_iter();
     let inputs: Vec<_> = numbered.chain(attributes.iter().map(|i| format!("@location({i}) in{i}: vec4u"))).collect();
     writeln!(w, "@vertex fn vertex({}) -> Passed {{", inputs.join(", ")).unwrap();
     w += "vkeep();\n";
+    w += &points::read(points);
     vertex.locals(&mut w);
     geometry::outputs(&mut w, vertex, passed.iter().flat_map(|i| (0..4).map(move |c| GENERIC + i * 16 + c * 4)));
     let exit = format!("{{ {}return q; }}", geometry::hand_over(passed, vertex.writes_layer()));

@@ -885,7 +885,9 @@ impl Service for OutputService {
             5 | 8 => {
                 let (at, size) = request.output(0);
                 let count = o.released.len().min(size as usize / 8);
-                let tags: Vec<u8> = o.released.drain(..count).flat_map(u64::to_le_bytes).collect();
+                let mut tags: Vec<u8> = o.released.drain(..count).flat_map(u64::to_le_bytes).collect();
+                // Programs that ask for one only look at this, not at how many there are.
+                tags.resize((size as usize / 8).clamp(count, Output::MOST_QUEUED) * 8, 0);
                 p.mem.write_bytes(at, &tags).map_err(|_| INVALID_ARGUMENT)?;
                 reply.u32(count as u32);
             }
@@ -916,8 +918,9 @@ pub fn renderers(p: &mut Process, request: &Request, reply: &mut Reply) -> Resul
             p.start_sound();
             reply.service(RendererService(renderer));
         }
-        // Memory for the real one to work in. This one brings its own.
-        1 => reply.u64(0x10_0000),
+        // Memory for the real one to work in. This one brings its own, so it asks for as little as possible:
+        // some games have a buffer of a fixed size for it.
+        1 => reply.u64(renegadecpu::mem::PAGE_SIZE),
         2 | 4 => reply.service(Simple { name: "audio device", run: device }),
         _ => return Err(UNKNOWN_COMMAND),
     }

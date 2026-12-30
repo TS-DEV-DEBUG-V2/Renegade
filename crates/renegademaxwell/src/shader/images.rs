@@ -205,7 +205,9 @@ fn atomics(name: &str, variable: &str, place: &str, kind: Kind, is_atomic: bool)
 impl Translator<'_> {
     pub(super) fn image_operation(&mut self, w: u64, top: u32) -> Option<()> {
         let (data, a) = (bits(w, 0, 8), bits(w, 8, 8));
-        let is_atomic = top < 0xeb00;
+        // Those that only change a pixel do not want to know what was there.
+        let only_changes = top & 0xffc0 == 0xeb40;
+        let is_atomic = top < 0xeb00 || only_changes;
         let is_store = !is_atomic && top & 0x20 != 0;
         let is_raw = !is_atomic && bit(w, 52);
         let (shape, count) = match bits(w, 33, 3) {
@@ -216,7 +218,10 @@ impl Translator<'_> {
             5 => (Shape::Volume, 3),
             _ => return None,
         };
-        let register = (!bit(w, 51)).then_some(bits(w, 39, 8));
+        // One form of the atomic ones has the kind of number where others say that there is a register.
+        let is_plain = top < 0xeb00 && !bit(w, 54);
+        let has_register = !is_plain && !bit(w, 51);
+        let register = has_register.then_some(bits(w, 39, 8));
         let handle = self.handle(w, register)?;
         // The layer comes after the place.
         let mut places: Vec<String> = (0..count).map(|i| format!("bitcast<i32>({})", self.reg(a + i))).collect();
@@ -237,10 +242,20 @@ impl Translator<'_> {
         let name = format!("{}mage{index}", self.prefix('i'));
         let places = places.join(", ");
         if is_atomic {
-            // Without room for the kind of number, it is a whole one.
-            let kind = if register.is_some() { bits(w, 36, 3) } else { 0 };
+            if only_changes {
+                let operation = memory::atomic(bits(w, 24, 3), bits(w, 20, 3))?;
+                let v = self.reg(data);
+                self.emit(format_args!("{name}_{operation}(vec3i({places}), {v}, 0u);"));
+                return Some(());
+            }
+            // The other one has no room for it without a register, and then it is a whole number.
+            let kind = match (is_plain, has_register) {
+                (true, _) => bits(w, 51, 3),
+                (_, true) => bits(w, 36, 3),
+                _ => 0,
+            };
             let b = bits(w, 20, 8);
-            let swaps = top & 0xffc0 == 0xeac0;
+            let swaps = top & 0xff80 == 0xea80;
             let operation = if swaps { "compare" } else { memory::atomic(bits(w, 29, 4), kind)? };
             let v = self.reg(if swaps { b + 1 } else { b });
             let c = if swaps { self.reg(b) } else { "0u".into() };

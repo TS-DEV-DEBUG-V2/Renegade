@@ -34,6 +34,7 @@ mod astc;
 pub mod buffer;
 mod copy;
 mod counters;
+mod fingerprint;
 mod inline;
 mod macros;
 pub mod render;
@@ -56,12 +57,13 @@ pub trait Host {
     fn locate(&self, at: u64) -> Option<u64> {
         Some(at)
     }
-    /// Starts to notice writes to a range. `false` if that is not possible there.
-    fn watch(&mut self, _at: u64, _size: usize) -> bool {
-        false
+    /// Starts to notice writes to a range, and gives the number of the watch. It stays the same until someone writes.
+    /// `None` if that is not possible there.
+    fn watch(&mut self, _at: u64, _size: usize) -> Option<u64> {
+        None
     }
-    /// Whether nothing wrote to the range since `watch` was called for it.
-    fn unchanged(&self, _at: u64, _size: usize) -> bool {
+    /// Whether nothing wrote to the range since `watch` gave this number for it.
+    fn unchanged(&self, _at: u64, _size: usize, _watch: Option<u64>) -> bool {
         false
     }
     /// What draws for the 3D engine, if anything does.
@@ -153,6 +155,8 @@ pub struct Channel {
     host: [u32; 0x40],
     engines: Vec<Engine>,
     pending: Pending,
+    /// The engine that may have a draw that waits for more instances.
+    holder: Option<usize>,
     /// Things that were reported missing already.
     missing: HashSet<(Class, usize)>,
 }
@@ -171,7 +175,16 @@ impl Default for Channel {
                 three_d: Default::default(),
             })
             .collect();
-        Channel { host: [0; 0x40], engines, pending: Pending::default(), missing: HashSet::new() }
+        Channel { host: [0; 0x40], engines, pending: Pending::default(), holder: None, missing: HashSet::new() }
+    }
+}
+
+/// Whether a method of the 3D engine is more than a register that others look at.
+fn does_something(method: usize) -> bool {
+    match method {
+        0x45..=0x48 | 0x60..=0x6f | 0xb2 | 0xe0..=0xff | 0x35e | 0x586 | 0x5f8 | 0x674 | 0x6c3 | 0x8c4 | 0x8e4..=0x8f3 => true,
+        0x904..=0x924 | counters::RESET => true,
+        _ => false,
     }
 }
 
@@ -184,16 +197,46 @@ impl Channel {
             return;
         }
         // The program may have changed textures since the last list.
-        self.engines.iter_mut().for_each(|e| e.three_d.epoch += 1);
+        for engine in &mut self.engines {
+            engine.three_d.epoch += 1;
+            engine.three_d.deliver(host, false);
+        }
         for word in data.chunks_exact(4) {
             self.word(host, u32::from_le_bytes(word.try_into().unwrap()));
         }
         (0..self.engines.len()).for_each(|i| self.finish_macro(host, i));
         self.engines.iter_mut().for_each(|e| e.three_d.release(host));
+        self.holder = None;
         self.engines.iter_mut().for_each(|e| e.three_d.counters.correct(host));
     }
 
-    /// Puts all results in memory, before somebody is told that the work is done.
+    /// Tells the program that the work is done, by incrementing a syncpoint once all results are in memory. That may be
+    /// some time after this, see `complete`.
+    pub fn end(&mut self, host: &mut dyn Host, syncpoint: u32) {
+        self.signal(host, |host| host.increment_syncpoint(syncpoint));
+    }
+
+    /// Whether there is something that the program was not told yet.
+    pub fn is_waiting(&self) -> bool {
+        self.engines.iter().any(|e| e.three_d.is_waiting())
+    }
+
+    /// Waits for everything that is not finished.
+    pub fn complete(&mut self, host: &mut dyn Host) {
+        self.engines.iter_mut().for_each(|e| e.three_d.deliver(host, true));
+    }
+
+    /// Does something that says that everything before it is done.
+    fn signal(&mut self, host: &mut dyn Host, tell: impl FnOnce(&mut dyn Host)) {
+        self.engines.iter_mut().for_each(|e| e.three_d.settle_later(host));
+        // Only one engine draws, so all of it can wait at the same place.
+        match self.engines.iter_mut().rfind(|e| e.three_d.is_waiting()) {
+            Some(engine) => tell(&mut engine.three_d.hold_signals(host)),
+            None => tell(host),
+        }
+    }
+
+    /// Puts all results in memory at once.
     pub fn finish(&mut self, host: &mut dyn Host) {
         self.settle(host);
     }
@@ -243,12 +286,13 @@ impl Channel {
 
     fn method(&mut self, host: &mut dyn Host, subchannel: usize, method: usize, value: u32) {
         // A draw waits for more instances of it, and nothing else may come before it.
-        if let Some(i) = self.engines.iter().position(|e| e.three_d.is_holding()) {
+        if let Some(i) = self.holder {
             let engine = &mut self.engines[i];
             // Macros only do something once they run.
             let is_macro = engine.class == Class::ThreeD && method >= 0xe00 && method < 0xf00;
             if i != subchannel || !is_macro && !three_d::repeat::repeats(&engine.registers, method, value) {
                 engine.three_d.release(host);
+                self.holder = None;
             }
         }
         if self.engines[subchannel].class == Class::ThreeD {
@@ -265,16 +309,32 @@ impl Channel {
             return self.host_method(host, subchannel, method, value);
         }
         // Whatever may look at memory now has to see what shaders wrote.
+        let registers = &self.engines[subchannel].registers;
         let looks = match self.engines[subchannel].class {
             // Draws look for themselves.
-            Class::ThreeD => matches!(method, 0xb2 | 0x6c3 | inline::LAUNCH),
-            Class::Compute | Class::Inline => matches!(method, 0x6c3 | inline::LAUNCH),
+            Class::ThreeD => match method {
+                // How much was recorded is known without looking at it, and programs ask after each draw.
+                0x6c3 => !three_d::is_feedback_report(value) && counters::signal(registers, value).is_none(),
+                _ => false,
+            },
+            Class::Compute | Class::Inline => method == 0x6c3 && counters::signal(registers, value).is_none(),
             Class::Copy => method == copy::LAUNCH,
-            Class::TwoD => method == two_d::LAUNCH,
+            Class::TwoD => method == two_d::LAUNCH && two_d::places(&self.engines[subchannel].registers).is_none(),
             _ => false,
         };
         if looks {
             self.settle(host);
+        }
+        // These only look at some of it.
+        let r = &self.engines[subchannel].registers;
+        match (self.engines[subchannel].class, method) {
+            (Class::ThreeD | Class::Compute | Class::Inline, inline::LAUNCH) => self.settle_for(host, [inline::target(r, value)]),
+            (Class::TwoD, two_d::LAUNCH) => {
+                if let Some(places) = two_d::places(r) {
+                    self.settle_for(host, places);
+                }
+            }
+            _ => {}
         }
         let engine = &mut self.engines[subchannel];
         let mut value = value;
@@ -288,6 +348,9 @@ impl Channel {
             }
         }
         engine.registers[method] = value;
+        if engine.class == Class::ThreeD && !does_something(method) {
+            return;
+        }
         let r = &engine.registers;
         let done = match (engine.class, method) {
             (Class::Copy, copy::LAUNCH) => copy::launch(r, host, value),
@@ -299,9 +362,18 @@ impl Channel {
             (Class::ThreeD, 0xb2) => {
                 const INCREMENT: u32 = 1 << 20;
                 if value & INCREMENT != 0 {
-                    host.increment_syncpoint(value & 0xfff);
+                    self.signal(host, |host| host.increment_syncpoint(value & 0xfff));
                 }
+                return;
+            }
+            (Class::ThreeD, 0x6c3) if three_d::is_feedback_report(value) => {
+                engine.three_d.report_feedback(r, host, value);
                 Some(())
+            }
+            (Class::ThreeD | Class::Compute, 0x6c3) if counters::signal(r, value).is_some() => {
+                let (at, payload) = (address(r, 0x6c0), counters::signal(r, value).unwrap_or_default());
+                self.signal(host, |host| release(host, at, payload, value >> 28 & 1 != 0));
+                return;
             }
             (Class::ThreeD | Class::Compute, 0x6c3) => {
                 engine.three_d.counters.report(r, host, value);
@@ -318,6 +390,11 @@ impl Channel {
             // A call to the firmware, which says that it is done.
             (Class::ThreeD, 0x8c4) => {
                 engine.registers[0xd00] = 1;
+                Some(())
+            }
+            // Where points are recorded.
+            (Class::ThreeD, 0xe0..=0xff) => {
+                engine.three_d.restart_feedback(r, method);
                 Some(())
             }
             // Data for the selected constant buffer.
@@ -344,6 +421,7 @@ impl Channel {
             // The number of vertices or indices comes last.
             (Class::ThreeD, 0x35e | 0x5f8) => {
                 engine.three_d.draw(r, host, method == 0x5f8);
+                self.holder = engine.three_d.is_holding().then_some(subchannel);
                 Some(())
             }
             (Class::TwoD, two_d::LAUNCH) => two_d::launch(r, host),
@@ -363,20 +441,24 @@ impl Channel {
         }
     }
 
+    fn settle_for<const N: usize>(&mut self, host: &mut dyn Host, places: [(u64, u64); N]) {
+        self.engines.iter_mut().for_each(|e| e.three_d.settle_for(host, places));
+    }
+
     fn settle(&mut self, host: &mut dyn Host) {
         self.engines.iter_mut().for_each(|e| e.three_d.settle(host));
     }
 
     /// Methods that the channel handles itself. Everything before them has finished, so nothing ever waits here.
     fn host_method(&mut self, host: &mut dyn Host, subchannel: usize, method: usize, value: u32) {
-        if matches!(method, 7 | 0x1d) {
-            self.settle(host);
-        }
         match method {
             0 => self.engines[subchannel].class = Class::new(value),
             // The operation of a semaphore.
-            7 if value & 0x1f == 2 => release(host, address(&self.host, 4), self.host[6] as u64, value >> 24 & 1 != 0),
-            0x1d if value & 1 != 0 => host.increment_syncpoint(value >> 8 & 0xfff),
+            7 if value & 0x1f == 2 => {
+                let (at, payload) = (address(&self.host, 4), self.host[6] as u64);
+                self.signal(host, |host| release(host, at, payload, value >> 24 & 1 != 0));
+            }
+            0x1d if value & 1 != 0 => self.signal(host, |host| host.increment_syncpoint(value >> 8 & 0xfff)),
             _ => {}
         }
     }

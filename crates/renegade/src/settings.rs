@@ -78,11 +78,39 @@ impl Detail {
     }
 }
 
+/// How pictures are made between those of the program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Smoothing {
+    #[default]
+    Off,
+    Mix,
+    Motion,
+    Fine,
+}
+
+impl Smoothing {
+    pub fn method(self) -> renegaderender::Method {
+        use renegaderender::Method;
+        match self {
+            Smoothing::Off => Method::Off,
+            Smoothing::Mix => Method::Mix,
+            Smoothing::Motion => Method::Motion,
+            Smoothing::Fine => Method::Fine,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub folders: Vec<PathBuf>,
     pub volume: u32,
+    /// How many pixels there are in each direction, in percent of what programs ask for.
+    pub resolution: u32,
+    /// Whether pictures are made between those of the program, and how many are shown for each one.
+    pub smoothing: Smoothing,
+    pub times: u32,
     pub fullscreen: bool,
     pub network: Network,
     pub log: Detail,
@@ -101,6 +129,9 @@ impl Default for Settings {
         Settings {
             folders: Vec::new(),
             volume: 100,
+            resolution: 100,
+            smoothing: Smoothing::Off,
+            times: 2,
             fullscreen: false,
             network: Network::Off,
             log: Detail::Normal,
@@ -164,6 +195,7 @@ impl Saved {
     fn lasting(&self) -> Settings {
         let mut now = self.settings.clone();
         if let Some((before, given)) = &self.given {
+            now.resolution = if now.resolution == given.resolution { before.resolution } else { now.resolution };
             now.volume = if now.volume == given.volume { before.volume } else { now.volume };
             now.network = if now.network == given.network { before.network } else { now.network };
             now.log = if now.log == given.log { before.log } else { now.log };

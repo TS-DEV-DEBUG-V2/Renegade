@@ -29,6 +29,9 @@
 
 //! The 2D engine, `FERMI_TWOD_A`, which copies between surfaces and may stretch them.
 
+mod drawn;
+pub(crate) use drawn::contents;
+
 use crate::buffer::Buffer;
 use crate::tiling::Layout;
 use crate::{address, Host, Registers};
@@ -103,6 +106,16 @@ impl Surface {
     }
 }
 
+/// The surfaces of a copy, as address and size.
+pub fn places(r: &Registers) -> Option<[(u64, u64); 2]> {
+    let place = |first: usize| {
+        let surface = Surface::new(r, first)?;
+        let (start, size) = surface.lines(0, surface.height)?;
+        Some((surface.at + start, size as u64))
+    };
+    Some([place(SOURCE)?, place(TARGET)?])
+}
+
 /// A number with 32 bits after the point.
 fn fixed(r: &Registers, at: usize) -> i64 {
     (r[at + 1] as i64) << 32 | r[at] as i64
@@ -110,6 +123,9 @@ fn fixed(r: &Registers, at: usize) -> i64 {
 
 /// Runs the blit. `None` if it touches memory that is not there or makes no sense.
 pub fn launch(r: &Registers, host: &mut dyn Host) -> Option<()> {
+    if drawn::copy(r, host) {
+        return Some(());
+    }
     let (source, target) = (Surface::new(r, SOURCE)?, Surface::new(r, TARGET)?);
     if source.unit != target.unit {
         return None;
@@ -138,8 +154,12 @@ pub fn launch(r: &Registers, host: &mut dyn Host) -> Option<()> {
 
     let (first, last) = (*rows.iter().min()?, *rows.iter().max()?);
     let (start, size) = source.lines(first, last + 1)?;
-    let mut from = Buffer::new(size);
-    host.read(source.at + start, &mut from).then_some(())?;
+    // Memory does not have what was drawn.
+    let drawn = contents(host, source.at).filter(|d| d.unit == unit && d.width >= source.width && d.height > last);
+    let mut from = Buffer::new(if drawn.is_some() { 0 } else { size });
+    if drawn.is_none() {
+        host.read(source.at + start, &mut from).then_some(())?;
+    }
     let (to_start, to_size) = target.lines(top as usize, bottom as usize)?;
     let mut to = Buffer::new(to_size);
     host.read(target.at + to_start, &mut to).then_some(())?;
@@ -149,7 +169,10 @@ pub fn launch(r: &Registers, host: &mut dyn Host) -> Option<()> {
     let mut have = None;
     for (y, &row) in (top as usize..).zip(&rows) {
         if have != Some(row) {
-            source.read_line(&from, start as usize, row, &mut line);
+            match &drawn {
+                Some(drawn) => line.copy_from_slice(&drawn.line(row)[..source.width * unit]),
+                None => source.read_line(&from, start as usize, row, &mut line),
+            }
             have = Some(row);
             if straight {
                 out.copy_from_slice(&line[columns[0] * unit..][..columns.len() * unit]);

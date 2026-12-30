@@ -29,6 +29,8 @@
 
 //! Pieces of files on the host, and the data of a game (its RomFS) made of them.
 
+mod made;
+
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -222,6 +224,11 @@ impl Data {
             }
         }
 
+        Ok(Data::finished(folders, files, parts, end))
+    }
+
+    /// Adds the header and the tables. The files end at `end`.
+    fn finished(folders: Table, files: Table, mut parts: Vec<(u64, u64, Content)>, end: u64) -> Data {
         let tables_start = (DATA_START + end).next_multiple_of(16);
         let buckets = |t: &Table| t.buckets.iter().flat_map(|b| b.to_le_bytes()).collect::<Vec<u8>>();
         let mut tables = Vec::new();
@@ -235,7 +242,7 @@ impl Data {
         let size = tables_start + tables.len() as u64;
         parts.insert(0, (0, HEADER_SIZE, Content::Bytes(header)));
         parts.push((tables_start, tables.len() as u64, Content::Bytes(tables)));
-        Ok(Data { parts, size })
+        Data { parts, size }
     }
 
     pub fn size(&self) -> u64 {
@@ -297,6 +304,16 @@ mod tests {
         let folder = parts.iter().try_fold(0, |at, name| Some(look(0x08, 4, at, name)?.0))?;
         let (_, entry) = look(0x28, 6, folder, file)?;
         Some(bytes(long(0x48) + long(entry + 8), long(entry + 16)))
+    }
+
+    #[test]
+    fn made_files_are_found() {
+        let files: Vec<_> = (0..20).map(|i| (format!("file {i}"), vec![i as u8; i * 9])).collect();
+        let data = Data::made(files.clone());
+        for (name, content) in files {
+            assert_eq!(find(&data, &name), Some(content), "{name}");
+        }
+        assert_eq!(find(&data, "file 20"), None);
     }
 
     #[test]

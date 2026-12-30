@@ -1731,7 +1731,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "renegade"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -1754,14 +1754,15 @@ dependencies = [
 
 [[package]]
 name = "renegadecpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "renegadelog",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
 name = "renegadekernel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "renegadecpu",
  "renegadeloader",
@@ -1773,28 +1774,30 @@ dependencies = [
 
 [[package]]
 name = "renegadeloader"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "renegadelog"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "renegademaxwell"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "naga",
  "renegadelog",
+ "rustc-hash 2.1.5",
  "serde",
 ]
 
 [[package]]
 name = "renegaderender"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "pollster 0.4.0",
  "renegadelog",
  "renegademaxwell",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "wgpu",

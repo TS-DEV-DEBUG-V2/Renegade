@@ -370,14 +370,14 @@ impl Nv {
                 let (offset, mut size, wanted) = (a.get_u64(16), a.get_u64(24), a.get_u64(32));
                 let Some(map) = self.map(a.get(8)) else { return BAD_PARAMETER };
                 let (address, whole) = (map.address, map.size as u64);
+                let page = if a.get(12) == 0 { BIG_PAGE } else { (a.get(12) as u64).next_power_of_two() };
                 if size == 0 {
                     size = whole.saturating_sub(offset);
                 }
-                if size == 0 || address == 0 || offset.checked_add(size).is_none_or(|end| end > whole) {
+                if size == 0 || address == 0 || offset.checked_add(size).is_none_or(|end| end > whole.next_multiple_of(page)) {
                     return BAD_PARAMETER;
                 }
                 let size = size.next_multiple_of(SMALL_PAGE);
-                let page = if a.get(12) == 0 { BIG_PAGE } else { a.get(12) as u64 };
                 let space = Arc::make_mut(&mut self.spaces[index]);
                 let at = if a.get(0) & FIXED != 0 { Some(wanted) } else { space.find(size, page, page) };
                 let Some(at) = at.filter(|&at| at < BIG_AREA.1) else { return NO_MEMORY };
@@ -498,8 +498,8 @@ impl Nv {
         let Some(channel) = &self.channels[index] else { return BAD_PARAMETER };
         let id = channel.syncpoint;
         match number {
-            // Memory file, timeout, objects, culling, errors, priority and user data.
-            1 | 3 | 9 | 0xb | 0xc | 0xd | 0x14 => {}
+            // Memory file, timeout, objects, culling, errors, priority, user data and time slices.
+            1 | 3 | 9 | 0xb | 0xc | 0xd | 0x14 | 0x1d => {}
             0x16 | 0x17 => a.0.fill(0),
             0x18 | 0x1a => {
                 a.set(12, id);
@@ -703,6 +703,7 @@ fn control(p: &mut Process, request: &Request) -> Result<u32, u32> {
     let number = code & 0xff;
     let nv = &mut p.system.nv;
     let device = nv.device(fd);
+    renegadelog::once!(Debug, Gpu, "The first ioctl {code:#x} of {device:?}");
     let status = match device {
         Some(Device::Map) => nv.map_command(number, &mut arguments),
         Some(Device::Control) => nv.control_command(number, &mut arguments),
@@ -723,7 +724,10 @@ fn control(p: &mut Process, request: &Request) -> Result<u32, u32> {
     match status {
         0 | TIMEOUT | NO_SETTING => {}
         NOT_IMPLEMENTED => renegadelog::warn!(Gpu, "{device:?} has no ioctl {code:#x} yet"),
-        _ => renegadelog::warn!(Gpu, "ioctl {code:#x} of {device:?} failed with {status}"),
+        _ => {
+            let words: Vec<u32> = (0..arguments.0.len().min(48) / 4).map(|i| arguments.get(i * 4)).collect();
+            renegadelog::warn!(Gpu, "ioctl {code:#x} of {device:?} failed with {status}: {words:x?}");
+        }
     }
     for event in p.system.nv.finished() {
         p.signal(Some(event));

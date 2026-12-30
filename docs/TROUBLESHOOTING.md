@@ -6,7 +6,7 @@ until the next start. *Terminal: All* in the settings tells more, and makes game
 | Problem | What helps |
 | --- | --- |
 | Windows warns about an unknown publisher | The program is not signed. *More info*, then *Run anyway*, if you downloaded it from the [releases](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases) |
-| "There is no usable GPU" | Update the graphics driver. Direct3D 12 is needed |
+| "There is no usable GPU" | Update the graphics driver. Vulkan or Direct3D 12 is needed |
 | The library is empty | Add the folder that contains the games in the settings. Renegade looks five folders deep |
 | "Still encrypted" | Renegade cannot open that file |
 | "has no romfs" | The folder of the game needs `romfs/` or `romfs.bin` next to `exefs/` |
@@ -15,6 +15,8 @@ until the next start. *Terminal: All* in the settings tells more, and makes game
 | Gamepad does nothing | The Controls page shows what arrives. Try another USB port, or without other mapping software |
 | The mouse presses things in a game | Switch off *Mouse as a finger* |
 | No sound | Check the volume in the menu, and that Windows has an output |
+| It is slow | Set *Resolution* to 1x or 0.5x in the menu, and *Terminal* to *Normal* |
+| Moving things have odd edges | Try another method of frame generation, or *Off* |
 | Stutter at the start | Pipelines are being built. It gets better after some seconds |
 | Settings are broken | Delete `%APPDATA%\Renegade\settings.json`. Saves are not in it |
 

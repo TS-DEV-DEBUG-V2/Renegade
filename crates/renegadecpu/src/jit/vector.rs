@@ -31,7 +31,7 @@
 //!
 //! Guest vectors stay in `Cpu`, and XMM0 to XMM2 are scratch. The host gives other results than the guest for NaNs,
 //! and for numbers that do not fit an integer. Those cases are noticed before anything is written, and go to the
-//! interpreter. Blocks only run when FPCR is zero.
+//! interpreter. Blocks only run with the settings in `modes`.
 
 use super::asm::{cc, Alu, Jump, RAX, RBX, RCX};
 use super::emit::{v, Block, HostFlags, FLAG_C, FLAG_N, FLAG_V, FLAG_Z};

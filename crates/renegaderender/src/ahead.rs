@@ -52,6 +52,9 @@ enum Job {
     Draw(Draw),
     Compute(Compute),
     Storage(Vec<(u64, u32)>, SyncSender<Vec<Option<Vec<u8>>>>),
+    StorageLater(Vec<(u64, u32)>, Sender<Vec<Option<Vec<u8>>>>),
+    /// Somebody waits for the host.
+    Hurry,
     EndCount(u64),
     /// Hands over which groups of draws were seen.
     Counts,
@@ -59,6 +62,7 @@ enum Job {
     Compose(TextureKey, Vec<Part>),
     Written(u64, u64),
     Image(u64, Promise),
+    Contents(u64, SyncSender<Option<renegademaxwell::render::Contents>>),
     Picture(u64, SyncSender<Option<(Vec<u8>, (u32, u32))>>),
 }
 
@@ -137,6 +141,7 @@ impl AheadRenderer {
 
 /// Ends when the guest drops its side.
 fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>, counts: Sender<Vec<(u64, bool)>>) {
+    renegadelog::threads::set(renegadelog::threads::Role::Renderer);
     for job in jobs {
         match job {
             Job::Clear(clear) => renderer.clear(clear),
@@ -145,6 +150,8 @@ fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>, counts: Sender<Vec<(u64, 
             Job::Storage(buffers, answer) => {
                 let _ = answer.send(renderer.storage(&buffers));
             }
+            Job::StorageLater(buffers, answer) => renderer.send_storage(&buffers, answer),
+            Job::Hurry => renderer.wait(),
             Job::EndCount(group) => renderer.end_count(group),
             Job::Counts => {
                 let new = renderer.collect_counts();
@@ -157,6 +164,9 @@ fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>, counts: Sender<Vec<(u64, 
             Job::Written(at, size) => renderer.written(at, size),
             Job::Image(at, promise) => {
                 let _ = promise.0 .0.set(renderer.image(at).map(|(image, _)| image));
+            }
+            Job::Contents(at, answer) => {
+                let _ = answer.send(renderer.contents(at));
             }
             Job::Picture(at, answer) => {
                 let mut pixels = Vec::new();
@@ -208,6 +218,16 @@ impl Renderer for AheadRenderer {
         let (answer, answered) = sync_channel(1);
         self.send(Job::Storage(buffers.to_vec(), answer));
         answered.recv().unwrap_or_default()
+    }
+
+    fn storage_later(&mut self, buffers: &[(u64, u32)]) -> Option<Receiver<Vec<Option<Vec<u8>>>>> {
+        let (answer, answered) = channel();
+        self.send(Job::StorageLater(buffers.to_vec(), answer));
+        Some(answered)
+    }
+
+    fn hurry(&mut self) {
+        self.send(Job::Hurry);
     }
 
     fn can_count(&self) -> bool {
@@ -276,6 +296,12 @@ impl Renderer for AheadRenderer {
         self.last.push(late.clone());
         self.asked = Instant::now();
         Some((late, [target.width, target.height]))
+    }
+
+    fn contents(&mut self, at: u64) -> Option<renegademaxwell::render::Contents> {
+        let (answer, answered) = sync_channel(1);
+        self.send(Job::Contents(at, answer));
+        answered.recv().ok()?
     }
 
     fn picture(&mut self, at: u64, pixels: &mut Vec<u8>) -> Option<(u32, u32)> {

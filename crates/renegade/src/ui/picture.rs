@@ -141,7 +141,7 @@ fn pictures() {
         saved.settings.accounts.add();
         shell.go_to(page);
         draw_with(&gpu, name, context, pointer, |c| {
-            shell.show(c, &logo, &mut saved, &Held { keys: &[], pad: &pad, leaving: 0.0 });
+            shell.show(c, &logo, &mut saved, &Held { keys: &[], pad: &pad, motion: Default::default(), leaving: 0.0 });
         });
     }
 }

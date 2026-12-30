@@ -11,7 +11,7 @@ body:
       options: [Playable, Reaches its menu, Shows something, Does not start]
     validations: { required: true }
   - type: input
-    attributes: { label: "Version of Renegade", placeholder: 0.3.0 }
+    attributes: { label: "Version of Renegade", placeholder: 0.4.0 }
     validations: { required: true }
   - type: input
     attributes: { label: "Computer", placeholder: "Windows 11, Ryzen 5 5600, GeForce GTX 1660" }

@@ -31,6 +31,7 @@
 //! important it is, and the part that it comes from.
 
 mod look;
+pub mod threads;
 
 use std::collections::{HashSet, VecDeque};
 use std::fmt::{Arguments, Write as _};
@@ -87,13 +88,15 @@ pub struct Entry {
     pub time: Duration,
     pub level: Level,
     pub part: Part,
+    /// Where in the source it is told, as in `renegaderender::render::scaled`.
+    pub module: &'static str,
     pub message: String,
 }
 
 struct Story {
     file: Option<File>,
     recent: VecDeque<Entry>,
-    last: Option<(Level, Part, String)>,
+    last: Option<(Level, Part, &'static str, String)>,
     /// How often the last line came again without being told.
     repeats: u64,
     /// The last line in the terminal.
@@ -178,10 +181,10 @@ pub fn is_new(message: &str) -> bool {
     !seen.contains(message) && seen.insert(message.to_string())
 }
 
-pub fn log(level: Level, part: Part, message: Arguments) {
+pub fn log(level: Level, part: Part, module: &'static str, message: Arguments) {
     if shows(level) {
         let mut story = STORY.lock().unwrap_or_else(PoisonError::into_inner);
-        for entry in story.add(START.elapsed(), level, part, message.to_string()) {
+        for entry in story.add(START.elapsed(), level, part, module, message.to_string()) {
             story.write(entry);
         }
     }
@@ -197,24 +200,24 @@ pub fn finish() {
 
 impl Story {
     /// The lines to write for a message, which are none if it is the same as the last one.
-    fn add(&mut self, time: Duration, level: Level, part: Part, message: String) -> Vec<Entry> {
+    fn add(&mut self, time: Duration, level: Level, part: Part, module: &'static str, message: String) -> Vec<Entry> {
         /// Something that never stops shows that it goes on.
         const MOST_REPEATS: u64 = 1000;
-        let new = (level, part, message);
+        let new = (level, part, module, message);
         if self.last.as_ref() == Some(&new) {
             self.repeats += 1;
             return if self.repeats == MOST_REPEATS { self.repeated(time).into_iter().collect() } else { Vec::new() };
         }
         let before = self.repeated(time);
         self.last = Some(new.clone());
-        before.into_iter().chain([Entry { time, level, part, message: new.2 }]).collect()
+        before.into_iter().chain([Entry { time, level, part, module, message: new.3 }]).collect()
     }
 
     fn repeated(&mut self, time: Duration) -> Option<Entry> {
         let repeats = std::mem::take(&mut self.repeats);
-        let (level, part, _) = self.last.as_ref().filter(|_| repeats != 0)?;
+        let (level, part, module, _) = self.last.as_ref().filter(|_| repeats != 0)?;
         let message = if repeats == 1 { "... once more".into() } else { format!("... {repeats} more times") };
-        Some(Entry { time, level: *level, part: *part, message })
+        Some(Entry { time, level: *level, part: *part, module, message })
     }
 
     fn write(&mut self, entry: Entry) {
@@ -239,22 +242,22 @@ impl Story {
 
 #[macro_export]
 macro_rules! error {
-    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Error, $crate::Part::$part, format_args!($($text)*)) };
+    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Error, $crate::Part::$part, module_path!(), format_args!($($text)*)) };
 }
 
 #[macro_export]
 macro_rules! warn {
-    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Warning, $crate::Part::$part, format_args!($($text)*)) };
+    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Warning, $crate::Part::$part, module_path!(), format_args!($($text)*)) };
 }
 
 #[macro_export]
 macro_rules! info {
-    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Info, $crate::Part::$part, format_args!($($text)*)) };
+    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Info, $crate::Part::$part, module_path!(), format_args!($($text)*)) };
 }
 
 #[macro_export]
 macro_rules! debug {
-    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Debug, $crate::Part::$part, format_args!($($text)*)) };
+    ($part:ident, $($text:tt)*) => { $crate::log($crate::Level::Debug, $crate::Part::$part, module_path!(), format_args!($($text)*)) };
 }
 
 /// Tells something only the first time. Not for places that run very often.
@@ -264,7 +267,7 @@ macro_rules! once {
         if $crate::shows($crate::Level::$level) {
             let text = format!($($text)*);
             if $crate::is_new(&text) {
-                $crate::log($crate::Level::$level, $crate::Part::$part, format_args!("{text}"));
+                $crate::log($crate::Level::$level, $crate::Part::$part, module_path!(), format_args!("{text}"));
             }
         }
     };
@@ -325,7 +328,7 @@ mod tests {
     fn repeats_are_counted() {
         let mut story = Story { file: None, recent: VecDeque::new(), last: None, repeats: 0, shown: None };
         let mut tell = |message: &str| -> Vec<String> {
-            let told = story.add(Duration::ZERO, Level::Info, Part::App, message.into());
+            let told = story.add(Duration::ZERO, Level::Info, Part::App, "renegade", message.into());
             told.into_iter().map(|e| e.message).collect()
         };
         assert_eq!(tell("a"), ["a"]);

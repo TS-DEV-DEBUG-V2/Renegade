@@ -64,7 +64,7 @@ macro_rules! real {
             }
 
             /// Flushes denormals when FPCR asks for it.
-            fn flush(v: $bits, fpcr: u32) -> $bits {
+            pub fn flush(v: $bits, fpcr: u32) -> $bits {
                 if fpcr & FLUSH_TO_ZERO != 0 && v & INFINITY == 0 { v & SIGN } else { v }
             }
 
@@ -318,7 +318,7 @@ pub fn narrow(v: u64, fpcr: u32) -> u32 {
         }
         return (v >> 63 << 31) as u32 | 0x7fc0_0000 | (v >> 29) as u32 & 0x3f_ffff;
     }
-    (x as f32).to_bits()
+    single::flush((f64::from_bits(double::flush(v, fpcr)) as f32).to_bits(), fpcr)
 }
 
 pub fn widen(v: u32, fpcr: u32) -> u64 {
@@ -329,7 +329,7 @@ pub fn widen(v: u32, fpcr: u32) -> u64 {
         }
         return (v >> 31) as u64 * (1 << 63) | 0x7ff8 << 48 | ((v & 0x3f_ffff) as u64) << 29;
     }
-    (x as f64).to_bits()
+    (f32::from_bits(single::flush(v, fpcr)) as f64).to_bits()
 }
 
 pub fn half_to_double(v: u16, fpcr: u32) -> u64 {

@@ -31,10 +31,12 @@
 
 use egui::{pos2, vec2, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use gilrs::Button;
+use renegadekernel::Motion;
 use winit::keyboard::KeyCode;
 
 use crate::input::{key_name, pad_name, Bindings, Control, Pad};
 use crate::ui::theme::{self, Look, DARK_RED, DIM, LINE, RAISED, RED, TEXT};
+use crate::ui::tryout;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -48,12 +50,16 @@ pub struct Controls {
     waiting: Option<(Control, Kind)>,
     /// What was clicked in the picture, which the list then shows.
     shown: Option<Control>,
+    posture: tryout::Posture,
+    /// How strongly somebody wants to feel the heavy and the light motor.
+    pub shake: Option<[f32; 2]>,
 }
 
 /// What is held now.
 pub struct Held<'a> {
     pub keys: &'a [KeyCode],
     pub pad: &'a Pad,
+    pub motion: Motion,
     /// How long the button for going back is held, from 0 to 1.
     pub leaving: f32,
 }
@@ -150,6 +156,8 @@ impl Controls {
     fn list(&mut self, ui: &mut Ui, bindings: &Bindings, held: &Held) {
         const ROW: f32 = 48.0;
         const CHIP: f32 = 128.0;
+        self.shake = tryout::show(ui, &mut self.posture, held.motion).or(self.shake);
+        ui.add_space(6.0);
         ui.spacing_mut().item_spacing.y = 2.0;
         let columns = |rect: Rect| {
             let chip = |i: f32| {

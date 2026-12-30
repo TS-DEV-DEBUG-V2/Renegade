@@ -35,6 +35,7 @@ mod deep;
 pub mod keyboard;
 pub mod github;
 pub mod logo;
+pub mod looks;
 mod mark;
 pub mod menu;
 #[cfg(test)]
@@ -42,7 +43,9 @@ mod picture;
 mod progress;
 pub mod scene;
 pub mod shell;
+pub mod steer;
 pub mod theme;
+mod tryout;
 
 use std::time::{Duration, Instant};
 

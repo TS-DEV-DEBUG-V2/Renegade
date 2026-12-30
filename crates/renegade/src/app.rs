@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gilrs::Button;
 use renegadekernel::{Controller, End, EngineKind, Frame, Motion, Question, Touch, Vibration, SCREEN};
-use renegaderender::{texture_of, wgpu, Gpu, Presenter};
+use renegaderender::{texture_of, wgpu, Frames, Gpu, Presenter};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -57,6 +57,7 @@ use crate::ui::logo::{self, Logo};
 use crate::ui::menu::{show_speed, Menu, Message, Wish};
 use crate::ui::scene::Scene;
 use crate::ui::shell::{Action, Page, Shell};
+use crate::ui::steer::Steer;
 use crate::ui::Gui;
 use crate::{data, png};
 
@@ -136,6 +137,8 @@ pub fn run(saved: Saved, options: Options) -> Result<(), Box<dyn std::error::Err
         touches: Vec::new(),
         tilt: None,
         leaving: None,
+        steer: Steer::default(),
+        is_shaking: false,
         mouse: PhysicalPosition::default(),
         error: None,
         console: None,
@@ -180,32 +183,35 @@ fn run_console(
             monitor.pause();
             continue;
         }
-        let mut controller = *link.controller.lock().unwrap();
-        // Real sensors, unless someone tilts the console with something else.
-        if let Some(motion) = pads.sensors.take().filter(|_| controller.motion == Motion::default()) {
-            controller.motion = motion;
-        }
-        p.set_controller(controller);
-        p.show_keyboard(true);
-        if let Some(text) = link.answer.lock().unwrap().take() {
-            p.answer_keyboard(text.as_deref());
-        }
-        let end = p.run(SLICE);
-        rumble.0.set(p.vibration());
-        let question = p.question().map(|q| q.number);
-        if question != asked {
-            asked = question;
-            *link.question.lock().unwrap() = p.question().cloned();
-            tell(Event::Question);
-        }
-        monitor.update(&mut p);
-        *link.speed.lock().unwrap() = monitor.speed;
-        let (frame, count) = p.frame();
-        if count != shown {
-            shown = count;
-            *link.frame.lock().unwrap() = Some(frame.clone());
-            tell(Event::Frame);
-        }
+        // Everybody only stops for what cannot be done while it runs.
+        let end = p.run_visited(SLICE, &mut |p| {
+            let mut controller = *link.controller.lock().unwrap();
+            // Real sensors, unless someone tilts the console with something else.
+            if let Some(motion) = pads.sensors.take().filter(|_| controller.motion == Motion::default()) {
+                controller.motion = motion;
+            }
+            p.set_controller(controller);
+            p.show_keyboard(true);
+            if let Some(text) = link.answer.lock().unwrap().take() {
+                p.answer_keyboard(text.as_deref());
+            }
+            rumble.0.set(p.vibration());
+            let question = p.question().map(|q| q.number);
+            if question != asked {
+                asked = question;
+                *link.question.lock().unwrap() = p.question().cloned();
+                tell(Event::Question);
+            }
+            monitor.update(p);
+            *link.speed.lock().unwrap() = monitor.speed;
+            let (frame, count) = p.frame();
+            if count != shown {
+                shown = count;
+                *link.frame.lock().unwrap() = Some(frame.clone());
+                tell(Event::Frame);
+            }
+            !(link.quit.load(Ordering::Relaxed) || link.restart.load(Ordering::Relaxed) || link.paused.load(Ordering::Relaxed))
+        });
         if end != End::TimedOut {
             match launcher.after(&p, &end)? {
                 Some(next) => (p, shown) = (next, 0),
@@ -226,6 +232,11 @@ struct Screen {
     /// A new size that the surface does not have yet.
     resized: bool,
     presenter: Presenter,
+    /// Makes pictures between those of the program, which are shown by a presenter of their own.
+    frames: Frames,
+    made: Presenter,
+    /// When the next one of them is due.
+    due: Option<Instant>,
     /// The light behind the launcher, and the texture that it is drawn on when it moves.
     scene: Scene,
     backdrop: Option<wgpu::Texture>,
@@ -256,6 +267,9 @@ impl Screen {
         Ok(Screen {
             presenter: Presenter::new(&gpu.device, config.format),
             blit: Presenter::new(&gpu.device, config.format),
+            made: Presenter::new(&gpu.device, config.format),
+            frames: Frames::new(&gpu.device),
+            due: None,
             scene,
             backdrop: None,
             last: Instant::now(),
@@ -352,6 +366,10 @@ struct App {
     tilt: Option<PhysicalPosition<f64>>,
     /// Since when the button for going back is held, where buttons are tried out.
     leaving: Option<Instant>,
+    /// Moves through menus while a direction is held.
+    steer: Steer,
+    /// The motors run because both triggers are held where buttons are tried out.
+    is_shaking: bool,
     mouse: PhysicalPosition<f64>,
     error: Option<String>,
     /// The thread of the last game.
@@ -401,6 +419,7 @@ impl App {
         let settings = &self.saved.settings;
         VOLUME.store(settings.volume, Ordering::Relaxed);
         STRENGTH.store(settings.rumble, Ordering::Relaxed);
+        renegaderender::set_resolution(settings.resolution);
         let sound = self.options.sound.clone().or_else(Sound::host);
         let (engine, network, gpu) = (self.options.engine, settings.network.access(), self.gpu.clone());
         let link = Arc::new(Link::default());
@@ -452,6 +471,9 @@ impl App {
         self.touches.clear();
         if let Some(screen) = &mut self.screen {
             screen.presenter.clear();
+            screen.made.clear();
+            screen.frames.forget();
+            screen.due = None;
             screen.shell.loaded();
             screen.shell.sort(&self.saved);
             screen.scene.state().light(screen.shell.color());
@@ -514,6 +536,7 @@ impl App {
         if STRENGTH.swap(strength, Ordering::Relaxed) != strength {
             self.pads.rumble.try_out();
         }
+        renegaderender::set_resolution(self.saved.settings.resolution);
         renegadelog::set_level(self.saved.settings.log.level());
         self.saved.save();
     }
@@ -641,6 +664,7 @@ impl App {
 
     fn stop_testing(&mut self) {
         self.leaving = None;
+        self.feel(false);
         let Some(screen) = &mut self.screen else { return };
         if self.game.is_some() {
             screen.menu.stop_testing();
@@ -651,14 +675,15 @@ impl App {
     }
 
     fn pad(&mut self, pressed: Option<Button>) {
-        let bindings = self.saved.settings.bindings.clone();
+        let menus = self.saved.settings.bindings.for_menus(&self.pads.now());
         if let Some(keyboard) = self.keyboard() {
             if let Some(button) = pressed {
-                keyboard.button(&bindings, button);
+                keyboard.button(&menus, button);
             }
             return self.finish_keyboard();
         }
         let is_testing = self.is_testing();
+        self.feel(is_testing);
         let Some(screen) = &mut self.screen else { return };
         let bindings = &mut self.saved.settings.bindings;
         let is_menu = self.game.as_ref().is_some_and(|g| g.has_menu);
@@ -676,7 +701,7 @@ impl App {
         let controls = if is_menu { &mut screen.menu.controls } else { &mut screen.shell.controls };
         let is_choosing = controls.is_waiting();
         if is_testing && !is_choosing {
-            let back = bindings.pad.get(&Control::B);
+            let back = menus.pad.get(&Control::B);
             let is_held = back.is_some_and(|b| self.pads.now().buttons.contains(b));
             // Only from when it was pressed here.
             self.leaving = match (is_held, pressed == back.copied()) {
@@ -695,12 +720,8 @@ impl App {
             }
             screen.shell.skip_boot();
             // Everywhere else, gamepads are a keyboard with few keys.
-            let is = |control| bindings.pad.get(&control) == Some(&button);
+            let is = |control| menus.pad.get(&control) == Some(&button);
             let key = match button {
-                Button::DPadUp => Some(egui::Key::ArrowUp),
-                Button::DPadDown => Some(egui::Key::ArrowDown),
-                Button::DPadLeft => Some(egui::Key::ArrowLeft),
-                Button::DPadRight => Some(egui::Key::ArrowRight),
                 Button::LeftTrigger => Some(egui::Key::PageUp),
                 Button::RightTrigger => Some(egui::Key::PageDown),
                 _ if is(Control::A) || button == Button::Start => Some(egui::Key::Enter),
@@ -715,7 +736,36 @@ impl App {
                 screen.gui.press(key);
             }
         }
+        self.steer();
         self.redraw();
+    }
+
+    /// Moves through menus with what is held on the gamepad.
+    fn steer(&mut self) {
+        let is_menu = self.game.as_ref().is_some_and(|g| g.has_menu);
+        let is_playing = self.game.is_some() && !is_menu;
+        if is_playing || self.is_testing() {
+            return self.steer.stop();
+        }
+        let Some(key) = self.steer.step(&self.pads.now(), Instant::now()) else { return };
+        let Some(screen) = &mut self.screen else { return };
+        screen.shell.skip_boot();
+        if is_menu || screen.shell.page == Page::Settings {
+            screen.gui.focus();
+        }
+        screen.gui.press(key);
+        self.redraw();
+    }
+
+    /// Both triggers shake the gamepad where it is tried out.
+    fn feel(&mut self, is_testing: bool) {
+        let pad = self.pads.now();
+        let both = [Button::LeftTrigger2, Button::RightTrigger2].iter().all(|b| pad.buttons.contains(b));
+        let wanted = is_testing && both;
+        if std::mem::replace(&mut self.is_shaking, wanted) != wanted {
+            let strength = wanted as i32 as f32;
+            self.pads.rumble.set(Vibration { low: strength, high: strength });
+        }
     }
 
     fn draw(&mut self) {
@@ -726,6 +776,12 @@ impl App {
         } else if leaving > 0.0 {
             self.redraw();
         }
+        // Nobody else asks the sensors while buttons are tried out.
+        let is_testing = self.is_testing();
+        let motion = is_testing.then(|| {
+            let keys = || self.saved.settings.bindings.controller(&self.keys, &self.pads.now()).motion;
+            self.pads.sensors.take().unwrap_or_else(keys)
+        });
         let Some(screen) = &mut self.screen else { return };
         let Some(target) = screen.target(&self.gpu) else { return };
         let Gpu { device, queue, .. } = &self.gpu;
@@ -733,12 +789,22 @@ impl App {
         let mut encoder = device.create_command_encoder(&Default::default());
         let size = [screen.config.width, screen.config.height];
         let pad = self.pads.now();
-        let held = Held { keys: &self.keys, pad: &pad, leaving };
+        let held = Held { keys: &self.keys, pad: &pad, motion: motion.unwrap_or_default(), leaving };
         let (mut actions, mut wishes) = (Vec::new(), Vec::new());
+        let mut made = None;
         let has_picture = self.game.as_ref().is_some_and(|g| g.frame.is_some());
         let animated = self.saved.settings.animations;
         if has_picture {
-            screen.presenter.draw(&mut encoder, &view, (size[0], size[1]));
+            let shown = screen.frames.show(device, &mut encoder, Instant::now());
+            screen.due = shown.as_ref().and_then(|s| s.1);
+            made = shown.as_ref().map(|_| screen.frames.rate());
+            match shown {
+                Some((picture, _)) => {
+                    screen.made.set_texture(device, &picture, [0, 0, picture.width(), picture.height()], [false; 2]);
+                    screen.made.draw(&mut encoder, &view, (size[0], size[1]));
+                }
+                None => screen.presenter.draw(&mut encoder, &view, (size[0], size[1])),
+            }
         } else {
             screen.draw_backdrop(&self.gpu, &mut encoder, &view, animated);
         }
@@ -756,11 +822,11 @@ impl App {
                     actions.extend(shell.show(context, logo, saved, &held));
                 }
                 if let Some(game) = game {
-                    if saved.settings.shows_speed && has_picture {
-                        show_speed(context, *game.link.speed.lock().unwrap());
+                    if saved.settings.shows_speed && has_picture && !game.has_menu {
+                        show_speed(context, *game.link.speed.lock().unwrap(), made);
                     }
                     if let Some(keyboard) = keyboard.as_mut().filter(|_| !game.has_menu) {
-                        keyboard.show(context, &saved.settings.bindings, &pad);
+                        keyboard.show(context, &saved.settings.bindings.for_menus(&pad), &pad);
                     }
                     if game.has_menu {
                         wishes.extend(menu.show(context, logo, &game.title, has_library, &mut saved.settings, &held));
@@ -770,6 +836,11 @@ impl App {
             });
         } else {
             gui.next = None;
+        }
+        for controls in [&mut shell.controls, &mut menu.controls] {
+            if let Some(strength) = controls.shake.take() {
+                self.pads.rumble.shake(strength, Duration::from_millis(500));
+            }
         }
         queue.submit([encoder.finish()]);
         window.pre_present_notify();
@@ -883,10 +954,19 @@ impl ApplicationHandler<Event> for App {
                 let Some(f) = frame.filter(|_| game.number == number) else { return };
                 let shown = f.image.as_ref();
                 match shown.and_then(|s| Some((s, texture_of(&s.image)?))) {
-                    Some((s, texture)) => screen.presenter.set_texture(&self.gpu.device, &texture, s.area, s.mirrored),
+                    Some((s, texture)) => {
+                        let area = s.real_area([texture.width(), texture.height()]);
+                        screen.presenter.set_texture(&self.gpu.device, &texture, area, s.mirrored);
+                    }
                     None => screen.presenter.set_picture(&self.gpu.device, &self.gpu.queue, f.width, f.height, &f.pixels),
                 }
                 game.frame = Some(f);
+                screen.frames.set(self.saved.settings.smoothing.method(), self.saved.settings.times);
+                if let Some((from, area, mirrored)) = screen.presenter.source().filter(|_| screen.frames.is_on()) {
+                    let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+                    screen.frames.take(&self.gpu.device, &mut encoder, from, area, mirrored, Instant::now());
+                    self.gpu.queue.submit([encoder.finish()]);
+                }
                 screen.shell.loaded();
                 self.redraw();
             }
@@ -1017,9 +1097,15 @@ impl ApplicationHandler<Event> for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         // Nothing runs here until there is something new to show.
-        let next = self.screen.as_ref().and_then(|s| s.gui.next);
+        if self.steer.due().is_some_and(|due| due <= Instant::now()) {
+            self.steer();
+        }
+        let next = self.screen.as_ref().and_then(|s| [s.gui.next, s.due, self.steer.due()].into_iter().flatten().min());
         events.set_control_flow(match next {
             Some(time) if time <= Instant::now() => {
+                if let Some(screen) = &mut self.screen {
+                    screen.due = None;
+                }
                 self.redraw();
                 ControlFlow::Wait
             }

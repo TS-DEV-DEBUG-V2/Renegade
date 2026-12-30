@@ -1,0 +1,150 @@
+// ==================================================================================================
+//
+//   Renegade Switch Emulator © 2026 TS-DEV-DEBUG-V2
+//   License: AGPL-v3.0
+//
+//   File:    crates/renegaderender/src/render/groups.rs
+//   Part of: renegaderender - drawing through WebGPU, and showing finished pictures
+//
+//   This file is part of Renegade, an emulator for the Nintendo Switch that is written in Rust and
+//   runs on Windows and Linux. All of the console's system software is recreated at a high level,
+//   guest code is compiled while it runs, and all graphics go through WebGPU.
+//
+//   Renegade is free software: you can redistribute it and/or modify it under the terms of version 3
+//   of the GNU Affero General Public License, as published by the Free Software Foundation. If you
+//   let others use a changed version, also over a network, you have to offer them its source code
+//   under the same license.
+//
+//   Renegade is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+//   even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+//   Affero General Public License for more details: <https://www.gnu.org/licenses/agpl-3.0.html>.
+//
+//   Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of
+//   Nintendo, and it does not decrypt anything. Only use games that you dumped from your own console.
+//   Renegade is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.
+//
+//   SPDX-License-Identifier: AGPL-3.0-only
+//
+// ==================================================================================================
+
+//! Groups of what shaders get bound, and views of textures. The host takes a while to make either, and most draws use the
+//! same ones as in the last picture, so they are kept for as long as they are used.
+
+use super::*;
+
+/// How many draws, and how many pictures, before those that were not used in the meantime go away. What they show stays in
+/// memory until then.
+const MOST_USES: u32 = 1 << 15;
+const PICTURES: u32 = 4;
+
+/// What makes a group different from others. Constants only count by their size, as their place is given for each draw.
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    layout: wgpu::BindGroupLayout,
+    parts: Vec<Part>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Part {
+    Uniform(wgpu::Buffer, usize),
+    Texture(wgpu::TextureView),
+    Sampler(wgpu::Sampler),
+    Storage(wgpu::Buffer),
+}
+
+/// What a view shows: a texture, as which format, in which shape, and whether programs write to it.
+pub(super) type Look = (wgpu::Texture, Option<wgpu::TextureFormat>, Shape, bool);
+
+#[derive(Default)]
+pub(super) struct Groups {
+    known: HashMap<Key, (wgpu::BindGroup, bool)>,
+    views: HashMap<Look, (wgpu::TextureView, bool)>,
+    uses: u32,
+    pictures: u32,
+}
+
+/// What a draw binds.
+#[derive(Clone, PartialEq)]
+pub(super) struct Bound {
+    pub group: wgpu::BindGroup,
+    pub offsets: Vec<u32>,
+}
+
+impl Groups {
+    /// Has to be called once for each picture.
+    pub fn next_picture(&mut self) {
+        self.pictures += 1;
+        if self.pictures >= PICTURES {
+            self.sweep();
+        }
+    }
+
+    fn sweep(&mut self) {
+        (self.pictures, self.uses) = (0, 0);
+        self.known.retain(|_, (_, used)| std::mem::take(used));
+        self.views.retain(|_, (_, used)| std::mem::take(used));
+    }
+
+    pub fn view(&mut self, look: Look, make: impl FnOnce(&wgpu::Texture) -> wgpu::TextureView) -> wgpu::TextureView {
+        if let Some((view, used)) = self.views.get_mut(&look) {
+            *used = true;
+            return view.clone();
+        }
+        let view = make(&look.0);
+        self.views.insert(look, (view.clone(), true));
+        view
+    }
+
+    /// The group for some resources with a layout that has places for constants.
+    pub fn bind(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        resources: &[Resource],
+        uniforms: &sending::Place,
+    ) -> Bound {
+        let mut offsets = Vec::new();
+        let parts = resources.iter().map(|resource| match resource {
+            Resource::Uniform(at, size) => {
+                offsets.push((uniforms.at + *at as u64) as u32);
+                Part::Uniform(uniforms.buffer.clone(), *size)
+            }
+            Resource::Constants(buffer, size) => {
+                offsets.push(0);
+                Part::Uniform(buffer.clone(), *size)
+            }
+            Resource::Texture(view) => Part::Texture(view.clone()),
+            Resource::Sampler(sampler) => Part::Sampler(sampler.clone()),
+            Resource::Storage(buffer) => Part::Storage(buffer.clone()),
+        });
+        let parts = parts.collect();
+        let key = Key { layout: layout.clone(), parts };
+        self.uses += 1;
+        if self.uses >= MOST_USES {
+            self.sweep();
+        }
+        if let Some((group, used)) = self.known.get_mut(&key) {
+            *used = true;
+            return Bound { group: group.clone(), offsets };
+        }
+        let entries: Vec<_> = (0..)
+            .zip(&key.parts)
+            .map(|(binding, part)| wgpu::BindGroupEntry {
+                binding,
+                resource: match part {
+                    Part::Uniform(buffer, size) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(*size as u64),
+                    }),
+                    Part::Texture(view) => wgpu::BindingResource::TextureView(view),
+                    Part::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
+                    Part::Storage(buffer) => buffer.as_entire_binding(),
+                },
+            })
+            .collect();
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("guest"), layout, entries: &entries });
+        self.known.insert(key, (group.clone(), true));
+        Bound { group, offsets }
+    }
+}
