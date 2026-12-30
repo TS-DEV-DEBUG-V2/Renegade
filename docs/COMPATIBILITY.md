@@ -9,7 +9,7 @@ Tested with Renegade 0.4.0 on Windows 10, with a GeForce GTX 1660.
 | Game | State | Notes |
 | --- | --- | --- |
 | Pokémon Violet | 🟡 | Title, making a character, the story up to the bedroom, films, and walking around there. 40 FPS in the bedroom, 8 to 36 in the story, where many people stand it is slowest. Saving works. What comes later is not tested |
-| Balatro | 🟡 | The first commercial game to boot. Loads in about 15 seconds. Intro and main menu are drawn correctly, mostly at 60 FPS. Playing a whole run is not tested |
+| Balatro | 🟡 | The first commercial game to boot. Loads in about 15 seconds. Intro and main menu are drawn correctly, mostly at 60 FPS. Ingame works, too |
 | Super Mario Bros. Wonder | ⚪ | The goal. Not tried yet |
 
 ## Homebrew

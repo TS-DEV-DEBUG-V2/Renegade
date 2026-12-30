@@ -219,7 +219,7 @@ Every game that newly starts in Renegade gets its place here.
 | Program | State | Notes |
 | --- | --- | --- |
 | **Pokémon Violet** | 🟡 In game | The star. Title, character, story, films, and walking around at home. About 40 FPS in the bedroom, 8 to 36 in the story. The Switch has 30. Not tested further yet |
-| **Balatro** | 🟡 Starts | The first commercial game to boot. Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. Not tested further yet |
+| **Balatro** | 🟡 Starts | The first commercial game to boot. Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. And ingame works |
 | **FlappyBirdNX** | 🟢 Playable | 60 FPS. B flaps, which is Z on the keyboard |
 | **Super Haxagon** | 🟢 Playable | 60 FPS |
 | **SuperTuxKart** | 🟡 Runs | The first 3D game to boot. Menus and races in 3D, at 30 FPS, which is its own limit |
