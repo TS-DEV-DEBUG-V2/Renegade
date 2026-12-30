@@ -46,8 +46,18 @@ pub trait Renderer {
     fn clear(&mut self, clear: Clear);
     fn draw(&mut self, draw: Draw);
     fn compute(&mut self, job: Job);
-    /// What a storage buffer holds now, once all jobs are done.
-    fn storage(&mut self, at: u64, size: u32) -> Option<Vec<u8>>;
+    /// What storage buffers hold now, once all jobs are done, by address and size.
+    fn storage(&mut self, buffers: &[(u64, u32)]) -> Vec<Option<Vec<u8>>>;
+    /// Whether it can tell which draws were seen.
+    fn can_count(&self) -> bool {
+        false
+    }
+    /// No more draws of this group will come.
+    fn end_count(&mut self, _group: u64) {}
+    /// Whether anything of a group that ended could be seen. `None` if that is not known yet, and it is only told once.
+    fn is_seen(&mut self, _group: u64) -> Option<bool> {
+        None
+    }
     /// Replaces what a texture holds.
     fn upload(&mut self, texture: TextureKey, data: &[u8]);
     /// Whether something was drawn on the surface at this address.
@@ -419,4 +429,6 @@ pub struct Draw {
     pub rows: Vec<u8>,
     pub instances: u32,
     pub indices: Vec<u32>,
+    /// Draws that are counted together, or 0 if nobody asks.
+    pub group: u64,
 }

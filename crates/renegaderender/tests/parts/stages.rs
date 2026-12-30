@@ -29,8 +29,8 @@
 
 use super::*;
 
-const EXIT: u64 = 0xe300_0000_0007_000f;
-const GEOMETRY: u32 = 0x1000;
+pub const EXIT: u64 = 0xe300_0000_0007_000f;
+pub const GEOMETRY: u32 = 0x1000;
 /// Layers of the targets follow each other this closely.
 const LAYER: u32 = 0x4000;
 
@@ -42,12 +42,12 @@ pub fn machine() -> Option<Machine> {
     Some(Machine { memory: vec![0; 0x5_0000], renderer: Box::new(AheadRenderer::new(device, queue).unwrap()) })
 }
 
-fn number(r: u64, v: u32) -> u64 {
+pub fn number(r: u64, v: u32) -> u64 {
     0x0100_0000_0007_f000 | (v as u64) << 20 | r
 }
 
 /// Draws a white triangle over the lower left half, after other commands.
-fn white_triangle(m: &mut Machine, before: &[(u32, Vec<u32>)]) {
+pub fn white_triangle(m: &mut Machine, before: &[(u32, Vec<u32>)]) {
     let f = f32::to_bits;
     m.write(CODE, &shader(&[], &[attribute(false, 0, 0x80), attribute(true, 0, 0x70), EXIT]));
     let mut code: Vec<u64> = (0..8).map(|r| number(r, f(1.0))).collect();
@@ -69,7 +69,8 @@ fn white_triangle(m: &mut Machine, before: &[(u32, Vec<u32>)]) {
     set(0x700, &[1 << 12 | 2, 0, VERTICES as u32]);
     set(0x7c0, &[0, VERTICES as u32 + 5]);
     before.iter().for_each(|(method, values)| set(*method, values));
-    set(0x586, &[4]);
+    let kind = before.iter().find(|b| b.0 == 0x586).map_or(4, |b| b.1[0]);
+    set(0x586, &[kind]);
     set(0x35d, &[0, 3]);
     let bytes: Vec<u8> = commands.iter().flat_map(|c| c.to_le_bytes()).collect();
     m.write(COMMANDS, &bytes);
@@ -77,7 +78,7 @@ fn white_triangle(m: &mut Machine, before: &[(u32, Vec<u32>)]) {
 }
 
 /// Whether pixels near the middle of each side are white: at the top, left, right and bottom.
-fn sides(m: &mut Machine, at: u64, side: u32) -> [bool; 4] {
+pub fn sides(m: &mut Machine, at: u64, side: u32) -> [bool; 4] {
     let mut pixels = Vec::new();
     assert_eq!(m.renderer.picture(at, &mut pixels), Some((side, side)));
     let (low, high, middle, above) = (4, side - 5, side / 2, side / 2 - 6);

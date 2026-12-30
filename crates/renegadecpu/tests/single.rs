@@ -80,7 +80,7 @@ fn compare_with(groups: &[(u32, u32)], window: bool, value: fn(&mut u64) -> u128
     let mut wrong = std::collections::BTreeMap::new();
     let mut ran = 0;
     let memory = |window| {
-        let mut mem = if window { Memory::new() } else { Memory::without_window() };
+        let mem = if window { Memory::new() } else { Memory::without_window() };
         mem.map(CODE, 0x1000, Perm::RX, 0).unwrap();
         mem.map(DATA, 0x2000, Perm::RW, 0).unwrap();
         mem

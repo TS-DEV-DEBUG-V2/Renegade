@@ -10,6 +10,8 @@
 - **Switchbrew** - <https://switchbrew.org>. Documentation of Horizon OS, its services and file formats.
 - **NVIDIA open-gpu-doc** - <https://github.com/NVIDIA/open-gpu-doc>. Classes and registers of the GPU.
 - **Mesa** - <https://mesa3d.org>. Encodings of Maxwell shader instructions.
+- **libnx** - <https://github.com/switchbrew/libnx>, ISC, and **Ryujinx**, MIT. Where the fields of the audio renderer's lists
+  and effects are. No code was taken from either.
 - **Khronos Data Format Specification** - <https://registry.khronos.org/DataFormat/>. ASTC and other texture formats.
 
 ## Built with

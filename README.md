@@ -140,6 +140,7 @@ says honestly what is missing.
 - Guest memory appears at its guest addresses in the host's address space, so most accesses are a single host instruction
 - Hot code in longer traces, and loops that keep guest registers in host registers
 - AES, SHA and CRC instructions
+- Threads of the program on up to four threads of your computer at once
 - Write watches: unchanged textures and buffers are not read again
 
 ### System
@@ -150,6 +151,7 @@ says honestly what is missing.
 - Accounts with a name, a picture and saves of their own
 - A keyboard on the screen when a game asks for text
 - Saves in a folder for each game
+- [Updates and add-ons](#updates-and-add-ons) of games
 - Programs can start other programs, as hbmenu does
 - Sockets and name lookups, switched **off** unless you turn them on
 
@@ -159,13 +161,15 @@ says honestly what is missing.
 - Shader translation from Maxwell to WGSL, with branches, predicates, condition codes and derivatives
 - Blending, depth, stencil, several color targets, instancing and mipmaps
 - Common texture formats, including BC1 to BC3 and ASTC
-- Compute programs, storage buffers, images, geometry programs and layered targets
+- Compute programs, storage buffers, images, geometry and tessellation programs, and layered targets
+- Programs with two vertex shaders, and floats of 64 bits
+- Counts of what could really be seen, which never make the GPU wait
 - Shaders and compiled game code kept on disk, so that a game starts faster the next time
 - Drawing on a thread of its own, and pictures that reach the window without leaving the GPU
 
 ### Sound
 
-- `audout`, and `audren` with voices, filters and mixes
+- `audout`, and `audren` with voices, filters, mixes, splitters and effects such as echoes and halls
 - Opus, with a decoder written in Rust
 - Recording to a WAV file
 
@@ -206,7 +210,7 @@ More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, als
 | | Needed |
 | --- | --- |
 | **System** | 64-bit Windows 10 or 11 |
-| **CPU** | x86-64. Speed of a single core matters most at the moment |
+| **CPU** | x86-64. Four cores are good to have, but the speed of a single one still matters most |
 | **GPU** | One with Direct3D 12 and a current driver |
 | **Memory** | 8 GB recommended. Balatro makes Renegade use about 0.8 GB |
 
@@ -254,6 +258,21 @@ My Game/
 └── cover.jpg         optional, a cover for the launcher
 ```
 
+### Updates and add-ons
+
+Renegade uses them if they lie next to the game. Like games, they have to be decrypted already. They do not show up in the
+library, and the log says which ones were found.
+
+| | Next to a file such as `game.nsp` | In a game folder |
+| --- | --- | --- |
+| **Update** | `game.update.nsp`, `.xci` or `.nca`, or a folder `game.update/` with it inside | `update.nsp`, or a folder `update/` |
+| **Add-ons (DLC)** | `game.dlc.nsp`, `.xci` or `.nca`, or a folder `game.dlc/` with any number of them | `dlc.nsp`, or a folder `dlc/` |
+
+- An `update/` folder can also have the update's own `exefs/` and `romfs/`.
+- A packed update only has what changed in the data, so it needs the game as a packed file too. For a game folder, extract the
+  update together with the game.
+- An extracted add-on is a folder named after its number, such as `dlc/0100000000011001/`, with its files or a `romfs/` inside.
+
 ## Controls
 
 These are the original ones. Everything on the console can be changed on the **Controls** page, and what you press there is
@@ -292,6 +311,7 @@ where an Xbox gamepad has its B.
 - **Library:** your programs, the ones played last first. Type in the search field to find one. Double-click starts it.
 - **Controls:** a controller that lights up with whatever you press, the dead zone, and a list of all keys and buttons.
   Click one to change it. Hold B on a gamepad, or press Esc, to leave.
+- **At the top right:** Renegade's page on GitHub, who plays, and full screen.
 - **Settings:** accounts, game folders, volume, vibration, speed display, mouse as a finger, full screen, network, animations, and how much the
   terminal tells.
 
@@ -315,6 +335,7 @@ Without a file the launcher opens. With one, it starts at once.
 | --- | --- |
 | `--sd <folder>` | The SD card. By default the folder that the program is in. The program has to be inside |
 | `--interpreter` | Do not use the JIT. Very slow, but useful to find JIT bugs |
+| `--cores <1 to 4>` | How many threads of this computer may run the program. By default as many as there is room for |
 | `--network <off\|local\|open>` | `local` lets programs connect to others. `open` also lets others connect to them |
 | `--volume <0 to 100>` | How loud it is |
 | `--fullscreen` | Start without a window frame |
@@ -381,8 +402,9 @@ Measured on the development computer (GeForce GTX 1660), with version 0.3.0:
 | hbmenu | about 27 FPS |
 | Launcher or paused game | 0 % CPU |
 
-The limit today is the guest's CPU. All cores of the console still run on **one** thread of the host, so Renegade uses
-between one and one and a half cores, however many you have. A host thread for each guest core comes later.
+The limit today is the guest's CPU. The threads of a program run on up to **four** threads of the host. That helps programs
+that share out their work, as Balatro does while it loads. SuperTuxKart does nearly everything on one thread, and is not any
+faster with it.
 
 ## Building from source
 
@@ -417,7 +439,7 @@ the icon, and the release script.
 cargo test --workspace --profile quick
 ```
 
-148 tests cover the CPU, kernel, loaders, GPU engines, shaders and menus. The JIT runs the same guest programs as the
+172 tests cover the CPU, kernel, loaders, GPU engines, shaders and menus. The JIT runs the same guest programs as the
 interpreter, and both have to end in the same state. Drawing tests use the real GPU and look at the pixels. No test needs a
 game.
 
@@ -433,10 +455,12 @@ game.
 - [x] 3D, cube and array textures, compute and geometry shaders
 - [x] First 3D game
 - [x] Accounts, rumble and motion
+- [x] A host thread for each guest core
+- [x] Tessellation, two vertex shaders, floats of 64 bits
+- [x] Updates and add-ons
+- [ ] Films
 - [ ] Balatro from start to end
 - [ ] Vector registers kept in host registers
-- [ ] A host thread for each guest core
-- [ ] Tessellation
 - [ ] Linux
 - [ ] Super Mario Bros. Wonder
 - [ ] ARM64 hosts, running guest code natively (NCE)
@@ -447,6 +471,8 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 ## Known problems
 
 - Most commercial games do not start, as parts of the GPU and some services are missing.
+- Films inside games stay dark, as they are not decoded yet.
+- Updates, add-ons, tessellation and most sound effects were only checked with small tests, not with a commercial game.
 - The first seconds of a game can stutter while pipelines are built.
 - hbmenu, and others that draw with the CPU, are slow.
 - Clocks of the guest are in UTC.

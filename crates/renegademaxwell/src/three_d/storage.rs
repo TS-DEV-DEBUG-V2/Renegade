@@ -112,10 +112,51 @@ impl ThreeD {
 
     /// Puts what shaders wrote in guest memory, before anything else looks at it.
     pub fn settle(&mut self, host: &mut dyn Host) {
-        for (place, (size, at)) in std::mem::take(&mut self.storage.changed) {
-            let Some(data) = host.renderer().and_then(|r| r.storage(place, size)) else { continue };
+        if self.storage.changed.is_empty() {
+            return;
+        }
+        let changed: Vec<_> = std::mem::take(&mut self.storage.changed).into_iter().collect();
+        let wanted: Vec<_> = changed.iter().map(|&(place, (size, _))| (place, size)).collect();
+        let all = host.renderer().map(|r| r.storage(&wanted)).unwrap_or_default();
+        for ((place, (size, at)), data) in changed.into_iter().zip(all) {
+            let Some(data) = data else { continue };
             self.storage.known.insert(place, (size, hash(&data)));
             host.write(at, &data);
         }
+        // Textures may be made of it.
+        self.epoch += 1;
+    }
+
+    /// The same if any of it is in one of these ranges, by GPU address and size.
+    pub fn settle_for(&mut self, host: &mut dyn Host, ranges: impl IntoIterator<Item = (u64, u64)>) {
+        if self.storage.changed.is_empty() {
+            return;
+        }
+        let is_changed = |(at, size): (u64, u64)| {
+            let Some(place) = host.locate(at).filter(|_| size != 0) else { return false };
+            self.storage.changed.iter().any(|(&other, c)| other < place + size && place < other + c.0 as u64)
+        };
+        if ranges.into_iter().any(is_changed) {
+            self.settle(host);
+        }
+    }
+
+    /// Settles what a draw reads, apart from textures and storage buffers.
+    pub(super) fn settle_for_draw(&mut self, r: &Registers, host: &mut dyn Host, indexed: bool) {
+        if self.storage.changed.is_empty() {
+            return;
+        }
+        let mut ranges: Vec<_> = self.constants.iter().flatten().map(|&(at, size)| (at, size as u64)).collect();
+        if indexed {
+            let size = 1u64 << r[0x5f6].min(2);
+            ranges.push((address(r, 0x5f2) + r[0x5f7] as u64 * size, r[0x5f8] as u64 * size));
+        }
+        for i in (0..32).filter(|i| r[0x700 + i * 4] >> 12 & 1 != 0) {
+            let (start, end) = (address(r, 0x701 + i * 4), address(r, 0x7c0 + i * 2) + 1);
+            ranges.push((start, end.saturating_sub(start)));
+        }
+        const CONDITION: (usize, u64) = (0x554, 32);
+        ranges.push((address(r, CONDITION.0), CONDITION.1));
+        self.settle_for(host, ranges);
     }
 }

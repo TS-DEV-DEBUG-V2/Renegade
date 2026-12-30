@@ -63,6 +63,8 @@ Without a file, the launcher opens. Games have to be decrypted already. A game f
 
   --sd <folder>            the SD card, by default the folder that the program is in
   --interpreter            do not use the JIT
+  --cores <1 to 4>         how many of this computer's threads may run the program, by default as many as there is
+                           room for
   --screenshot <file.png>  run for some seconds without a window and save the last picture
   --seconds <n>            how long that is, 5 by default
   --press <button>@<n>     then also press a button after n seconds, as in A@2.5, STICK-LEFT@3 or, for the
@@ -149,6 +151,10 @@ fn run() -> Result<bool, Box<dyn Error>> {
             Some("--volume") => volume = Some(text(value()?)?.parse::<u32>()?.min(100)),
             Some("--fullscreen") => fullscreen = true,
             Some("--log-file") => log_file = Some(PathBuf::from(value()?)),
+            Some("--cores") => {
+                let count = text(value()?)?.parse().ok().filter(|n| (1..=4).contains(n)).ok_or(USAGE)?;
+                renegadekernel::MOST_WORKERS.store(count, Ordering::Relaxed);
+            }
             Some("--interpreter") => engine = EngineKind::Interpreter,
             Some("--sd") => card = Some(PathBuf::from(value()?)),
             Some("--screenshot") => file = Some(PathBuf::from(value()?)),

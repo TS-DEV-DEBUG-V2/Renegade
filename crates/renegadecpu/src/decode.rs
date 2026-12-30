@@ -108,8 +108,13 @@ pub enum Inst {
 
     Svc(u16),
     Brk(u16),
-    /// Hints, barriers, prefetches and cache maintenance.
+    /// A store that everything before it is done for, and that later reads wait for.
+    StoreRelease { size: u8, rt: u8, rn: u8 },
+
+    /// Hints, prefetches, cache maintenance, and barriers that hosts have on their own.
     Nop,
+    /// Every access before it is done before any after it.
+    Barrier,
     ClearExclusive,
     ZeroCacheLine { rt: u8 },
     /// `reg` packs op0, op1, CRn, CRm and op2 as the instruction does.
@@ -241,6 +246,9 @@ fn branch_system(w: u32) -> Option<Inst> {
         Inst::BranchReg { link: true, rn: reg(w, 5) }
     } else if w & 0xffff_f0ff == 0xd503_305f {
         Inst::ClearExclusive
+    } else if w & 0xffff_f3df == 0xd503_339f {
+        // DMB and DSB for reads and writes. x86-64 already does what the weaker ones are for.
+        Inst::Barrier
     } else if w & 0xffff_f01f == 0xd503_201f || w & 0xffff_f01f == 0xd503_301f {
         Inst::Nop
     } else if w & 0xffff_ffe0 == 0xd50b_7420 {
@@ -265,11 +273,11 @@ fn load_store(w: u32) -> Option<Inst> {
         1 if !bit(w, 24) => {
             let (ordered, load, pair) = (bit(w, 23), bit(w, 22), bit(w, 21));
             if ordered {
-                // LDAR and STLR. Guest threads share one host thread, so plain accesses are ordered enough.
+                // LDAR and STLR. Hosts read in order, but may read before an earlier write is done.
                 let addr = Addr::Offset(0);
                 return match (pair, bit(w, 15), load) {
                     (false, true, true) => Some(Inst::Load { size: top, kind: Kind::Int, rt, rn, addr }),
-                    (false, true, false) => Some(Inst::Store { size: top, vector: false, rt, rn, addr }),
+                    (false, true, false) => Some(Inst::StoreRelease { size: top, rt, rn }),
                     _ => None,
                 };
             }

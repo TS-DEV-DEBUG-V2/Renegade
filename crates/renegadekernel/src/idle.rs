@@ -32,6 +32,8 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+use crate::alarm::Alarm;
+
 /// Windows wakes sleeping threads at ticks, which are this far apart when a program asks for its best timer.
 const TICK: Duration = Duration::from_micros(500);
 /// Longer sleeps can miss a tick or two, so they end early and the rest is waited for on its own.
@@ -41,15 +43,16 @@ const FINE: Duration = Duration::from_micros(60);
 
 /// Waits until `end`. An `exact` wait is hardly ever late, though programs sleep for one millisecond at a time, often many
 /// times in a frame, and the host would add a half to each. It only looks at the clock all the time if no tick fits.
-pub fn wait_until(end: Instant, exact: bool) {
+/// Ends early if the alarm rings.
+pub fn wait_until(end: Instant, exact: bool, alarm: &Alarm) {
     let left = || end.saturating_duration_since(Instant::now());
     if !exact {
-        std::thread::sleep(left());
+        alarm.sleep(Some(left()));
         return;
     }
     if cfg!(windows) {
         if left() > NEAR + TICK {
-            tick_after(left() - NEAR);
+            tick_after(left() - NEAR, alarm);
         }
         let to_tick = LAST_TICK.get().and_then(|last| {
             // The last tick that is not too late, if it is still to come.
@@ -58,14 +61,14 @@ pub fn wait_until(end: Instant, exact: bool) {
         });
         match to_tick {
             // Asking for a time between two ticks gets the later one.
-            Some(time) if time > TICK / 2 => tick_after(time - TICK / 2),
-            None if left() > TICK + TICK / 2 => tick_after(left() - TICK - TICK / 4),
+            Some(time) if time > TICK / 2 => tick_after(time - TICK / 2, alarm),
+            None if left() > TICK + TICK / 2 => tick_after(left() - TICK - TICK / 4, alarm),
             _ => {}
         }
     } else if let Some(sleep) = left().checked_sub(Duration::from_micros(100)) {
-        std::thread::sleep(sleep);
+        alarm.sleep(Some(sleep));
     }
-    while Instant::now() < end {
+    while !alarm.is_rung() && Instant::now() < end {
         // Reading the clock costs more than waiting a little.
         for _ in 0..16 {
             std::hint::spin_loop();
@@ -77,9 +80,10 @@ thread_local! {
     static LAST_TICK: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-fn tick_after(sleep: Duration) {
-    std::thread::sleep(sleep);
-    LAST_TICK.set(Some(Instant::now()));
+fn tick_after(sleep: Duration, alarm: &Alarm) {
+    if !alarm.sleep(Some(sleep)) {
+        LAST_TICK.set(Some(Instant::now()));
+    }
 }
 
 #[cfg(test)]
@@ -89,10 +93,11 @@ mod tests {
     #[test]
     fn short_waits_are_not_late() {
         // The host may take the processor away at any time, so what is usual counts.
+        let alarm = Alarm::new();
         let mut late: Vec<_> = (0..60)
             .map(|_| {
                 let end = Instant::now() + Duration::from_millis(1);
-                wait_until(end, true);
+                wait_until(end, true, &alarm);
                 Instant::now().checked_duration_since(end).expect("it waited long enough")
             })
             .collect();

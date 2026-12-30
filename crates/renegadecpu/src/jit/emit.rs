@@ -391,7 +391,7 @@ fn pass(
                 let fast = match *inst {
                     Inst::Float(w) => b.vector(w, here),
                     Inst::ZeroCacheLine { rt } => b.clear_line(rt, word, here),
-                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here),
+                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here) || b.ordered(inst, word, here),
                 };
                 if !fast {
                     b.fallback(word, here);
@@ -481,6 +481,7 @@ fn flags_live_from(
             // These can fault, but then the guest is at its end, and nobody asks for its flags.
             Inst::Load { .. } | Inst::LoadPair { .. } | Inst::Store { .. } | Inst::StorePair { .. } => *chained = false,
             Inst::LoadExclusive { .. } | Inst::StoreExclusive { .. } => *chained = false,
+            Inst::StoreRelease { .. } | Inst::Barrier => *chained = false,
             Inst::ReadSystem { reg, .. } if reg != NZCV => *chained = false,
             Inst::BranchZero { offset, .. } | Inst::BranchBit { offset, .. } => {
                 *chained = false;
@@ -616,7 +617,10 @@ impl Block {
             self.a.jump_to(code);
             return;
         }
-        // The dispatcher patches this jump, which first goes to the code just after it.
+        // The dispatcher patches this jump, which first goes to the code just after it. Other cores may run it meanwhile.
+        while (self.a.here() + 1) % 8 > 4 {
+            self.a.byte(0x90);
+        }
         let site = self.a.here();
         let jump = self.a.jump();
         self.a.land(jump);
@@ -1226,7 +1230,7 @@ impl Block {
     }
 
     /// Loads and stores. `false` if there is no fast path.
-    fn memory(&mut self, inst: &Inst, word: u32, pc: u64) -> bool {
+    pub(super) fn memory(&mut self, inst: &Inst, word: u32, pc: u64) -> bool {
         let (size, regs, load, kind, rn, addr) = match *inst {
             Inst::Load { size, kind, rt, rn, addr } => (size, [Some(rt), None], true, kind, rn, addr),
             Inst::LoadPair { size, kind, rt, rt2, rn, addr } => (size, [Some(rt), Some(rt2)], true, kind, rn, addr),
@@ -1363,8 +1367,8 @@ impl Block {
         true
     }
 
-    /// Loads and stores that notice whether something else wrote in between. All guest threads share one host thread,
-    /// so comparing the memory is enough. `false` if there is no fast path.
+    /// Loads and stores that notice whether something else wrote in between. Comparing the memory with what was
+    /// read is enough. `false` if there is no fast path.
     fn exclusive(&mut self, inst: &Inst, word: u32, pc: u64) -> bool {
         if !self.common.direct {
             return false;
@@ -1403,15 +1407,13 @@ impl Block {
                 lost.push(self.a.jump_if(cc::NE));
                 self.a.alu_mem_imm(Alu::Cmp, RBX, EXCLUSIVE_BYTES, 1 << size);
                 lost.push(self.a.jump_if(cc::NE));
-                sites.push(self.a.here());
-                self.load_int(size, Kind::Int, RAX, at);
-                self.a.rm(true, &[0x3b], RAX, RBX, EXCLUSIVE_VALUE);
-                lost.push(self.a.jump_if(cc::NE));
+                self.a.load(RAX, RBX, EXCLUSIVE_VALUE);
                 if source.is_none() {
                     self.a.mov_imm(RCX, 0);
                 }
                 sites.push(self.a.here());
-                self.store_int(size, source.unwrap_or(RCX), at);
+                self.compare_exchange(size, source.unwrap_or(RCX), at);
+                lost.push(self.a.jump_if(cc::NE));
                 self.a.mov_imm(status, 0);
                 let done = self.a.jump();
                 for jump in lost {

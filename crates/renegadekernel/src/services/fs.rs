@@ -35,9 +35,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use renegadecpu::mem::Memory;
 use renegadeloader::data::Data;
 
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
+use super::saves::List;
 use super::files::{Ahead, Kind};
 use super::Simple;
 use crate::svc::result;
@@ -113,13 +115,16 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
             }
             reply.service(Storage { data: p.system.data.clone().ok_or(NO_DATA)? });
         }
-        // Data of the system, which Renegade does not have.
-        202 => return Err(NO_DATA),
+        // Add-ons. Data of the system is not here.
+        202 => {
+            let data = p.system.add_ons.get(&request.u64(8)).cloned().ok_or(NO_DATA)?;
+            reply.service(Storage { data });
+        }
         // One program of several in a title. Only the first is here.
         205 if request.u32(0) as u8 == 0 => reply.service(Storage { data: p.system.data.clone().ok_or(NO_DATA)? }),
         205 => return Err(NO_DATA),
-        // Nothing can be seen that other programs saved.
-        60..=62 | 64..=66 | 68 => reply.service(Simple { name: "save data list", run: no_saves }),
+        60 | 61 | 64..=66 | 68 => reply.service(List::new(p)),
+        62 => reply.service(List::new(p).only(CACHE)),
         1005 => reply.u32(0),
         _ => return Err(UNKNOWN_COMMAND),
     }
@@ -128,12 +133,12 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
 
 /// Kinds of saves apart from those of a user.
 const NEWS: u8 = 2;
-const DEVICE: u8 = 3;
+pub(super) const DEVICE: u8 = 3;
 const TEMPORARY: u8 = 4;
-const CACHE: u8 = 5;
+pub(super) const CACHE: u8 = 5;
 
 /// A folder next to another one.
-fn beside(folder: PathBuf, what: &str) -> PathBuf {
+pub(super) fn beside(folder: PathBuf, what: &str) -> PathBuf {
     let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
     folder.with_file_name(format!("{name} {what}"))
 }
@@ -143,14 +148,6 @@ fn devices(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), 
         // Whether there is an SD card and a game card.
         0 => reply.u8(p.system.sd.is_some() as u8),
         200 => reply.u8(0),
-        _ => return Err(UNKNOWN_COMMAND),
-    }
-    Ok(())
-}
-
-fn no_saves(_: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
-    match request.command {
-        0 => reply.u64(0),
         _ => return Err(UNKNOWN_COMMAND),
     }
     Ok(())
@@ -318,6 +315,24 @@ struct Storage {
     data: Arc<Data>,
 }
 
+/// Copies data of the game to guest memory. Clients are not told how much was read, so it has to be everything.
+fn fetch(data: &Data, mem: &Memory, mut from: u64, mut at: u64, mut left: u64) {
+    const STEP: u64 = 1 << 20;
+    let mut piece = vec![0; left.min(STEP) as usize];
+    while left > 0 {
+        let piece = &mut piece[..left.min(STEP) as usize];
+        if let Err(error) = data.read(from, piece) {
+            renegadelog::error!(Files, "The game's data cannot be read: {error}");
+            return;
+        }
+        if mem.write_bytes(at, piece).is_err() {
+            return;
+        }
+        let size = piece.len() as u64;
+        (from, at, left) = (from + size, at + size, left - size);
+    }
+}
+
 impl Service for Storage {
     fn name(&self) -> &'static str {
         "storage"
@@ -326,21 +341,18 @@ impl Service for Storage {
     fn call(&mut self, p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
         match request.command {
             0 => {
-                const STEP: usize = 1 << 20;
-                let (mut from, (mut at, space)) = (request.u64(0), request.output(0));
-                let mut left = request.u64(8).min(space);
-                if from.checked_add(left).is_none_or(|end| end > self.data.size()) {
+                let (from, (at, space)) = (request.u64(0), request.output(0));
+                let size = request.u64(8).min(space);
+                if from.checked_add(size).is_none_or(|end| end > self.data.size()) {
                     return Err(OUT_OF_RANGE);
                 }
-                // Clients are not told how much was read, so it has to be everything.
-                let mut data = vec![0; left.min(STEP as u64) as usize];
-                while left > 0 {
-                    let piece = &mut data[..left.min(STEP as u64) as usize];
-                    self.data.read(from, piece).map_err(host)?;
-                    p.mem.write_bytes(at, piece).map_err(|_| result::INVALID_ADDRESS)?;
-                    let size = piece.len() as u64;
-                    (from, at, left) = (from + size, at + size, left - size);
+                let last = at.checked_add(size.max(1) - 1).ok_or(result::INVALID_ADDRESS)?;
+                for place in [at, last] {
+                    p.mem.read::<1>(place).map_err(|_| result::INVALID_ADDRESS)?;
                 }
+                // The other cores do not have to wait for the disk.
+                let (data, mem) = (self.data.clone(), p.mem.clone());
+                p.errand = Some(Box::new(move || fetch(&data, &mem, from, at, size)));
             }
             2 => {}
             4 => reply.u64(self.data.size()),

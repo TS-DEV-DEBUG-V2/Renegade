@@ -32,8 +32,10 @@
 use std::cell::Cell;
 use std::sync::Once;
 
+use super::grown::Grown;
+
 /// Addresses of accesses and of their slow paths, in order.
-pub type Sites = Vec<(u64, u64)>;
+pub type Sites = Grown<(u64, u64)>;
 
 thread_local! {
     /// The accesses of the code that this thread runs.
@@ -53,7 +55,17 @@ pub fn guarded<R>(sites: &Sites, f: impl FnOnce() -> R) -> R {
 fn slow_path(pc: u64) -> Option<u64> {
     // SAFETY: the pointer is only set while `guarded` borrows the table.
     let sites = unsafe { CURRENT.get().as_ref() }?;
-    sites.binary_search_by_key(&pc, |s| s.0).ok().map(|i| sites[i].1)
+    let (mut from, mut to) = (0, sites.len());
+    while from < to {
+        let middle = (from + to) / 2;
+        let &(access, slow) = sites.get(middle)?;
+        match access.cmp(&pc) {
+            std::cmp::Ordering::Equal => return Some(slow),
+            std::cmp::Ordering::Less => from = middle + 1,
+            std::cmp::Ordering::Greater => to = middle,
+        }
+    }
+    None
 }
 
 #[cfg(windows)]

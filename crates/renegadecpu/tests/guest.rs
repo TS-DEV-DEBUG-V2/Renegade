@@ -44,7 +44,7 @@ fn machine(code: &[u8]) -> (Cpu, Memory) {
     machine_with(Memory::new(), code)
 }
 
-fn machine_with(mut mem: Memory, code: &[u8]) -> (Cpu, Memory) {
+fn machine_with(mem: Memory, code: &[u8]) -> (Cpu, Memory) {
     mem.map(CODE, (code.len() as u64).next_multiple_of(0x1000), Perm::RX, 0).unwrap();
     mem.write_forced(CODE, code).unwrap();
     mem.map(DATA, DATA_SIZE, Perm::RW, 0).unwrap();
@@ -66,23 +66,23 @@ fn hashes_and_ciphers() {
 
 /// Runs a program that checks itself.
 fn finds_nothing_wrong(code: &[u8]) {
-    let (mut cpu, mut mem) = machine(code);
-    assert_eq!(interp::run(&mut cpu, &mut mem, 1_000_000), Some(Stop::Svc(0)));
+    let (mut cpu, mem) = machine(code);
+    assert_eq!(interp::run(&mut cpu, &mem, 1_000_000), Some(Stop::Svc(0)));
     assert_eq!(cpu.x[0], 0, "interpreter: failed check (x3 = {:x})", cpu.x[3]);
-    let (mut cpu, mut mem) = machine(code);
-    assert_eq!(Jit::new().unwrap().run(&mut cpu, &mut mem, 1_000_000), Some(Stop::Svc(0)));
+    let (mut cpu, mem) = machine(code);
+    assert_eq!(Jit::new().unwrap().run(&mut cpu, &mem, 1_000_000), Some(Stop::Svc(0)));
     assert_eq!(cpu.x[0], 0, "jit: failed check (x3 = {:x})", cpu.x[3]);
 }
 
 #[test]
 fn rewritten_code_is_recompiled() {
     let program = |n: u32| [0xd280_0000 | n << 5, 0xd400_0001].map(u32::to_le_bytes).concat();
-    let (mut cpu, mut mem) = machine(&program(1));
+    let (mut cpu, mem) = machine(&program(1));
     let mut jit = Jit::new().unwrap();
     for n in 1..4 {
         mem.write_forced(CODE, &program(n)).unwrap();
         cpu.pc = CODE;
-        assert_eq!(jit.run(&mut cpu, &mut mem, 100), Some(Stop::Svc(0)));
+        assert_eq!(jit.run(&mut cpu, &mem, 100), Some(Stop::Svc(0)));
         assert_eq!(cpu.x[0], n as u64);
     }
 }
@@ -228,7 +228,7 @@ const FLOAT_LANES: [(u32, u32); 3] =
 
 impl Random {
     /// `scratch` is any memory.
-    fn float_word(&mut self, scratch: &mut Memory) -> u32 {
+    fn float_word(&mut self, scratch: &Memory) -> u32 {
         loop {
             let r = self.next();
             if r >> 60 == 0 {
@@ -397,7 +397,7 @@ fn vector_known_answers() {
     let code = include_bytes!("guest/vector.bin");
     let lines: Vec<&str> = include_str!("guest/vector.txt").lines().collect();
     assert_eq!(code.len(), lines.len() * 4);
-    let (_, mut mem) = machine(&[0; 8]);
+    let (_, mem) = machine(&[0; 8]);
     let mut jit = Jit::new().unwrap();
     let mut wrong = Vec::new();
     for (line, word) in lines.iter().zip(code.chunks(4)) {
@@ -409,10 +409,10 @@ fn vector_known_answers() {
         let (a, b, d, expected) = (cpu.v[1], cpu.v[2], cpu.v[3], value());
         let word = u32::from_le_bytes(word.try_into().unwrap());
         let mut compiled = cpu.clone();
-        let outcome = interp::execute(&mut cpu, &mut mem, decode(word));
+        let outcome = interp::execute(&mut cpu, &mem, decode(word));
         mem.write_forced(CODE, &[word, 0xd400_0001].map(u32::to_le_bytes).concat()).unwrap();
         compiled.pc = CODE;
-        let stop = jit.run(&mut compiled, &mut mem, 2);
+        let stop = jit.run(&mut compiled, &mem, 2);
         assert_eq!((stop, compiled.v, compiled.fpsr), (Some(Stop::Svc(0)), cpu.v, cpu.fpsr), "jit: {line}");
         assert_eq!((compiled.x[3], compiled.flags), (cpu.x[3], cpu.flags), "jit: {line}");
         let name = fields.next().unwrap();

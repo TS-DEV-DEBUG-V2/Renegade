@@ -33,6 +33,7 @@ pub mod accounts;
 pub mod controls;
 mod deep;
 pub mod keyboard;
+pub mod github;
 pub mod logo;
 mod mark;
 pub mod menu;

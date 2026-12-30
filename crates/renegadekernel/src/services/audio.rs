@@ -28,7 +28,7 @@
 // ==================================================================================================
 
 //! Sound: the simple outputs that programs fill themselves, and the audio renderer, which plays and mixes voices.
-//! Effects and splitters are not known here, so what goes through them stays as it is or is not heard.
+//! Effects and splitters have files of their own.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 
 use renegadecpu::mem::Memory;
 
+use super::effects::{self, Effect};
+use super::splitter::Splitters;
 use super::Simple;
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::{Object, Process};
@@ -51,8 +53,8 @@ const STEP_TIME: Duration = Duration::from_millis(5);
 /// After a stall longer than this the sound that was missed is left out.
 const MOST_LATE: Duration = Duration::from_millis(100);
 
-const CHANNELS: usize = 6;
-const MIX_BUFFERS: usize = 24;
+pub(super) const CHANNELS: usize = 6;
+pub(super) const MIX_BUFFERS: usize = 24;
 const WAVES: usize = 4;
 const STARTED: u32 = 0;
 const STOPPED: u32 = 1;
@@ -129,6 +131,7 @@ impl Process {
             renegadelog::info!(Sound, "The program makes sound at {RATE} Hz{where_to}");
         }
         self.system.audio.next.get_or_insert_with(|| Instant::now() + STEP_TIME);
+        self.clock_changed = true;
     }
 }
 
@@ -245,31 +248,31 @@ impl Output {
 }
 
 /// Bytes that a program sent, which read as zero past the end.
-struct Bytes<'a>(&'a [u8]);
+pub(super) struct Bytes<'a>(pub(super) &'a [u8]);
 
 impl Bytes<'_> {
-    fn get<const N: usize>(&self, at: usize) -> [u8; N] {
+    pub(super) fn get<const N: usize>(&self, at: usize) -> [u8; N] {
         self.0.get(at..at + N).map_or([0; N], |b| b.try_into().unwrap())
     }
 
-    fn u32(&self, at: usize) -> u32 {
+    pub(super) fn u32(&self, at: usize) -> u32 {
         u32::from_le_bytes(self.get(at))
     }
 
-    fn u64(&self, at: usize) -> u64 {
+    pub(super) fn u64(&self, at: usize) -> u64 {
         u64::from_le_bytes(self.get(at))
     }
 
-    fn i16(&self, at: usize) -> i16 {
+    pub(super) fn i16(&self, at: usize) -> i16 {
         i16::from_le_bytes(self.get(at))
     }
 
-    fn f32(&self, at: usize) -> f32 {
+    pub(super) fn f32(&self, at: usize) -> f32 {
         let v = f32::from_le_bytes(self.get(at));
         if v.is_finite() { v } else { 0.0 }
     }
 
-    fn u8(&self, at: usize) -> u8 {
+    pub(super) fn u8(&self, at: usize) -> u8 {
         self.get::<1>(at)[0]
     }
 
@@ -311,6 +314,7 @@ struct Voice {
     filtered: [[[f32; 4]; CHANNELS]; 2],
     parameters: u64,
     mix: u32,
+    splitter: u32,
     channel_ids: [u32; CHANNELS],
     waves: [Wave; WAVES],
     /// The wave that plays, and how much of it has.
@@ -325,6 +329,8 @@ struct Voice {
     resampler: Resampler<CHANNELS>,
     /// How loud each channel was in each mix buffer, or nothing at the start.
     gains: Option<Box<[[f32; MIX_BUFFERS]; CHANNELS]>>,
+    /// The same for each way of its splitter, but as they were given.
+    ways: Vec<[f32; MIX_BUFFERS]>,
 }
 
 impl Voice {
@@ -346,6 +352,7 @@ impl Voice {
         }
         self.parameters = v.u64(72);
         self.mix = v.u32(88);
+        self.splitter = v.u32(92);
         for (i, wave) in self.waves.iter_mut().enumerate() {
             let w = v.part(96 + i * 56, 56);
             // Those that were sent before may have played already.
@@ -496,7 +503,19 @@ struct Mix {
     buffers: usize,
     volume: f32,
     into: u32,
+    splitter: u32,
     gains: Vec<[f32; MIX_BUFFERS]>,
+}
+
+/// Adds one channel of a sound to a buffer, while its volume changes.
+fn add_channel(out: &mut [f32], sound: &[Frame<CHANNELS>], channel: usize, from: f32, to: f32) {
+    if from == 0.0 && to == 0.0 {
+        return;
+    }
+    let slope = (to - from) / out.len() as f32;
+    for (i, (out, frame)) in out.iter_mut().zip(sound).enumerate() {
+        *out += frame[channel] * (from + slope * i as f32);
+    }
 }
 
 #[derive(Default)]
@@ -521,6 +540,8 @@ struct Renderer {
     channels: Vec<[f32; MIX_BUFFERS]>,
     mixes: Vec<Mix>,
     sinks: Vec<Sink>,
+    splitters: Splitters,
+    effects: Vec<Effect>,
     resampler: Resampler<2>,
 }
 
@@ -551,6 +572,8 @@ impl Renderer {
             channels: vec![[0.0; MIX_BUFFERS]; voices],
             mixes: Vec::new(),
             sinks: Vec::new(),
+            splitters: Splitters::default(),
+            effects: vec![Effect::default(); effects],
             resampler: Resampler::default(),
         })
     }
@@ -581,23 +604,40 @@ impl Renderer {
         for (i, voice) in self.voices.iter_mut().enumerate().take(voices / VOICE) {
             voice.update(v.part(at + i * VOICE, VOICE));
         }
-        at += voices + effects;
+        at += voices;
+        for (i, effect) in self.effects.iter_mut().enumerate().take(effects / effects::SIZE) {
+            effect.update(v.part(at + i * effects::SIZE, effects::SIZE));
+        }
+        at += effects;
         // Splitters are in between, but only the total tells how large they are.
         let known = HEADER + behavior + pools + channels + voices + effects + mixes + sinks + performance;
-        at += total.saturating_sub(known);
-        self.mixes.clear();
-        for i in 0..(mixes / MIX).min(self.mix_count) {
-            let m = v.part(at + i * MIX, MIX);
-            self.mixes.push(Mix {
+        let splitters = total.saturating_sub(known);
+        self.splitters.update(v.part(at, splitters), splitters);
+        at += splitters;
+        // Later versions only send the mixes that changed, with their number in front.
+        const COUNT: usize = 32;
+        let only_changed = mixes % MIX == COUNT;
+        if !only_changed {
+            self.mixes.clear();
+        }
+        let (first, count) = if only_changed { (at + COUNT, v.u32(at + 4) as usize) } else { (at, mixes / MIX) };
+        for i in 0..count.min(mixes / MIX).min(self.mix_count) {
+            let m = v.part(first + i * MIX, MIX);
+            let mix = Mix {
                 used: m.u8(12) != 0,
                 id: m.u32(16),
                 buffers: (m.u32(8) as usize).min(MIX_BUFFERS),
                 volume: m.f32(0),
                 into: m.u32(2340),
+                splitter: m.u32(2344),
                 gains: (0..MIX_BUFFERS)
                     .map(|from| std::array::from_fn(|to| m.f32(36 + (from * MIX_BUFFERS + to) * 4)))
                     .collect(),
-            });
+            };
+            match self.mixes.iter_mut().find(|m| only_changed && m.id == mix.id) {
+                Some(old) => *old = mix,
+                None => self.mixes.push(mix),
+            }
         }
         at += mixes;
         self.sinks.clear();
@@ -631,6 +671,7 @@ impl Renderer {
         if effects != 0 {
             let size = if revision >= 9 { 0x90 } else { 0x10 };
             effects_out.resize(self.effect_count * size, 0);
+            effects_out.chunks_exact_mut(size).zip(&self.effects).for_each(|(out, e)| out[0] = e.status());
         }
         sinks_out.resize(sinks / SINK * 32, 0);
         performance_out.resize(16, 0);
@@ -665,34 +706,75 @@ impl Renderer {
             // Sudden changes would crackle.
             let before = voice.gains.replace(Box::new(gains)).unwrap_or(Box::new(gains));
             let sound = voice.play(mem, self.rate, samples);
+            if self.splitters.has(voice.splitter) {
+                // One way after the other belongs to the next channel.
+                let ways: Vec<_> = self.splitters.ways(voice.splitter).collect();
+                voice.ways.resize(ways.last().map_or(0, |w| w.0 + 1), [f32::NAN; MIX_BUFFERS]);
+                for (place, way) in ways {
+                    let Some(mix) = self.mixes.iter().position(|m| m.used && m.id == way.mix) else { continue };
+                    let channel = place % voice.channels.max(1);
+                    let gains = way.gains.map(|g| g * voice.volume);
+                    let before = std::mem::replace(&mut voice.ways[place], gains);
+                    for (out, (from, to)) in mixed[mix].iter_mut().zip(before.into_iter().zip(gains)) {
+                        let from = if from.is_nan() { to } else { from };
+                        add_channel(out, &sound, channel, from, to);
+                    }
+                }
+                continue;
+            }
             let Some(mix) = self.mixes.iter().position(|m| m.used && m.id == voice.mix) else { continue };
             for c in 0..voice.channels {
                 for (buffer, out) in mixed[mix].iter_mut().enumerate() {
-                    let (from, to) = (before[c][buffer], gains[c][buffer]);
-                    if from == 0.0 && to == 0.0 {
-                        continue;
-                    }
-                    let slope = (to - from) / samples as f32;
-                    for (i, (out, frame)) in out.iter_mut().zip(&sound).enumerate() {
-                        *out += frame[c] * (from + slope * i as f32);
-                    }
+                    add_channel(out, &sound, c, before[c][buffer], gains[c][buffer]);
                 }
             }
         }
 
         // Those that are furthest from the last mix come first.
         const LAST: u32 = 0;
+        let find = |id: u32| self.mixes.iter().position(|o| o.used && o.id == id);
         let next = |i: usize| {
             let m = &self.mixes[i];
-            self.mixes.iter().position(|o| o.used && o.id == m.into).filter(|_| m.id != LAST)
+            find(m.into).filter(|_| m.id != LAST)
         };
-        let depth = |mut i: usize| {
-            (0..self.mixes.len()).take_while(|_| next(i).map(|n| i = n).is_some()).count()
-        };
+        // Each has to be further than all that it goes into. If they go in circles, this ends anyway.
+        let mut depths = vec![0usize; self.mixes.len()];
+        for _ in 0..self.mixes.len() {
+            let mut changed = false;
+            for i in 0..self.mixes.len() {
+                let ways = self.splitters.ways(self.mixes[i].splitter).filter_map(|(_, w)| find(w.mix));
+                let ways = ways.filter(|_| self.mixes[i].id != LAST);
+                let deepest = ways.chain(next(i)).map(|n| depths[n] + 1).max().unwrap_or(0);
+                changed |= deepest > depths[i];
+                depths[i] = depths[i].max(deepest);
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut order_of_effects: Vec<usize> = (0..self.effects.len()).collect();
+        order_of_effects.sort_by_key(|&i| self.effects[i].order);
         let mut order: Vec<usize> = (0..self.mixes.len()).filter(|&i| self.mixes[i].used).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(depth(i)));
+        order.sort_by_key(|&i| std::cmp::Reverse(depths[i]));
         for i in order {
-            let (mix, Some(into)) = (&self.mixes[i], next(i)) else { continue };
+            let mix = &self.mixes[i];
+            for &e in &order_of_effects {
+                if self.effects[e].mix == mix.id {
+                    self.effects[e].run(mem, self.rate, &mut mixed[i]);
+                }
+            }
+            if mix.id != LAST && self.splitters.has(mix.splitter) {
+                let from = std::mem::take(&mut mixed[i]);
+                for (place, way) in self.splitters.ways(mix.splitter).filter(|_| !from.is_empty()) {
+                    let Some(into) = find(way.mix).filter(|&n| n != i) else { continue };
+                    let from = &from[place % from.len()];
+                    for (to, gain) in mixed[into].iter_mut().zip(way.gains).filter(|(_, g)| *g != 0.0) {
+                        to.iter_mut().zip(from).for_each(|(to, from)| *to += from * gain * mix.volume);
+                    }
+                }
+                continue;
+            }
+            let Some(into) = next(i) else { continue };
             let from = std::mem::take(&mut mixed[i]);
             for (from, gains) in from.iter().zip(&mix.gains) {
                 for (to, gain) in mixed[into].iter_mut().zip(gains).filter(|(_, g)| **g != 0.0) {
@@ -908,7 +990,7 @@ mod tests {
     const AT: u64 = 0x10000;
 
     fn memory(data: &[u8]) -> Memory {
-        let mut mem = Memory::without_window();
+        let mem = Memory::without_window();
         mem.map(AT, 0x10000, Perm::RW, 0).unwrap();
         mem.write_bytes(AT, data).unwrap();
         mem
@@ -974,6 +1056,53 @@ mod tests {
         assert_eq!((voice.u64(64 + 64), voice.u32(64 + 64 + 8)), (300, 1), "played and consumed");
     }
 
+    /// As later programs do: the voice goes through a splitter into a second mix, and only that mix is sent again.
+    #[test]
+    fn splitters_and_changed_mixes() {
+        let data = [48000, 240, 2, 1, 1, 1, 0].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+        let mut r = Renderer::new(&Request { data, ..Request::default() }, Object::Event(0)).unwrap();
+        let samples: Vec<u8> = (0..960i16).flat_map(|_| 1000i16.to_le_bytes()).collect();
+        let mem = memory(&samples);
+        let whole = wishes(PCM16, 48000, 900, true);
+        let mix_at = 64 + 16 + 4 * 32 + 0x70 + 0x170;
+        let (before, rest) = whole.split_at(mix_at);
+        let (last, after) = rest.split_at(0x930);
+        let build = |mixes: &[Vec<u8>]| {
+            let mut splitters = vec![0; 32 + 16 + 4 + 12 + 112];
+            splitters[..4].copy_from_slice(b"SNDH");
+            splitters[32..36].copy_from_slice(b"SNDI");
+            put(&mut splitters, 32 + 12, 1);
+            splitters[64..68].copy_from_slice(b"SNDD");
+            put(&mut splitters, 64 + 8, 0.5f32.to_bits());
+            put(&mut splitters, 64 + 104, 7);
+            splitters[64 + 108] = 1;
+            let mut count = vec![0; 32];
+            put(&mut count, 4, mixes.len() as u32);
+            let mixes = [count, mixes.concat()].concat();
+            let mut b = [before, &splitters, &mixes, after].concat();
+            put(&mut b, 4 + 5 * 4, mixes.len() as u32);
+            let total = b.len() as u32;
+            put(&mut b, 60, total);
+            b
+        };
+        let mut second = last.to_vec();
+        put(&mut second, 16, 7);
+        put(&mut second, 36 + 4, 1f32.to_bits());
+        put(&mut second, 0x928, u32::MAX);
+        let mut last = last.to_vec();
+        put(&mut last, 0x928, u32::MAX);
+        r.update(&build(&[last, second.clone()]));
+        assert_eq!(r.play(&mem)[100], [0.0, 500.0]);
+        // Half as loud, and the last mix is as it was.
+        put(&mut second, 0, 0.5f32.to_bits());
+        let mut again = build(&[second]);
+        let voice = 64 + 16 + 4 * 32 + 0x70;
+        again[voice + 8] = 0;
+        again[voice + 96 + 26] = 1;
+        r.update(&again);
+        assert_eq!(r.play(&mem)[100], [0.0, 250.0]);
+    }
+
     #[test]
     fn slower_voices_are_stretched() {
         let samples: Vec<u8> = (0..300i16).flat_map(|i| (i * 100).to_le_bytes()).collect();
@@ -986,7 +1115,7 @@ mod tests {
     #[test]
     fn adpcm_adds_corrections_to_its_guess() {
         // Corrections of 1 and -1 times 16, on top of the last sample.
-        let mut mem = memory(&[0x14, 0x1f, 0x11, 0, 0, 0, 0, 0]);
+        let mem = memory(&[0x14, 0x1f, 0x11, 0, 0, 0, 0, 0]);
         mem.write_bytes(AT + 0x8000 + 4, &2048i16.to_le_bytes()).unwrap();
         let mut r = renderer();
         r.update(&wishes(ADPCM, 48000, 14, true));

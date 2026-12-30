@@ -33,8 +33,14 @@ use renegaderender::{AheadRenderer, GpuRenderer};
 use renegademaxwell::render::Renderer;
 use renegademaxwell::{Channel, Entry, Host};
 
+#[path = "parts/counts.rs"]
+mod counts;
+#[path = "parts/doubles.rs"]
+mod doubles;
 #[path = "parts/jobs.rs"]
 mod jobs;
+#[path = "parts/patches.rs"]
+mod patches;
 #[path = "parts/rare.rs"]
 mod rare;
 #[path = "parts/shapes.rs"]

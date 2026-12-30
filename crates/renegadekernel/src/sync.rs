@@ -67,9 +67,13 @@ impl Process {
     /// Lets the running thread make the call that it is in once more, a little later.
     pub(crate) fn call_again(&mut self) {
         const DELAY: i64 = 1_000_000;
+        self.call_again_after(DELAY);
+    }
+
+    pub(crate) fn call_again_after(&mut self, delay: i64) {
         const CALL_SIZE: u64 = 4;
         self.threads[self.current].cpu.pc -= CALL_SIZE;
-        self.block(State::CallingAgain, Some(DELAY));
+        self.block(State::CallingAgain, Some(delay));
     }
 
     pub(crate) fn expire_waits(&mut self, now: Instant) {
@@ -221,22 +225,20 @@ impl Process {
         let count = if count > 0 { count as usize } else { usize::MAX };
         for &i in waiters.iter().take(count) {
             let State::WaitingCondition { mutex, tag, .. } = self.threads[i].state else { continue };
-            match self.read_u32(mutex) {
-                Some(0) => {
-                    self.write_u32(mutex, tag);
-                    self.wake(i, result::OK);
-                }
-                Some(word) => {
+            // Threads that run now may take the lock without the kernel.
+            let word = self.mem.update(mutex, |word| Some(if word == 0 { tag } else { word | HAS_WAITERS }));
+            match word {
+                Ok(0) => self.wake(i, result::OK),
+                Ok(word) => {
                     let Some(owner) = self.thread(word & !HAS_WAITERS) else {
                         self.wake(i, result::INVALID_STATE);
                         continue;
                     };
-                    self.write_u32(mutex, word | HAS_WAITERS);
                     self.threads[i].state = State::WaitingLock { mutex, tag, owner };
                     self.threads[i].deadline = None;
                     self.inherit_priorities();
                 }
-                None => self.wake(i, result::INVALID_ADDRESS),
+                Err(_) => self.wake(i, result::INVALID_ADDRESS),
             }
         }
         if waiters.len() <= count {
@@ -247,17 +249,16 @@ impl Process {
     // Address arbitration.
 
     pub(crate) fn wait_address(&mut self, at: u64, kind: u64, value: i32, timeout: i64) -> u32 {
-        let Some(word) = self.read_u32(at).map(|w| w as i32) else { return result::INVALID_ADDRESS };
-        let wait = match kind {
-            0 | 1 => word < value,
-            2 => word == value,
+        let waits = |word: i32| if kind == 2 { word == value } else { word < value };
+        let word = match kind {
+            0 | 2 => self.read_u32(at),
+            1 => self.mem.update(at, |word| waits(word as i32).then_some(word.wrapping_sub(1))).ok(),
             _ => return result::INVALID_ENUM,
         };
-        if !wait {
-            return result::INVALID_STATE;
-        }
-        if kind == 1 && !self.write_u32(at, word.wrapping_sub(1) as u32) {
-            return result::INVALID_ADDRESS;
+        match word {
+            None => return result::INVALID_ADDRESS,
+            Some(word) if !waits(word as i32) => return result::INVALID_STATE,
+            Some(_) => {}
         }
         if timeout != 0 {
             self.block(State::WaitingAddress(at), Some(timeout));
@@ -270,10 +271,6 @@ impl Process {
         let all = count <= 0;
         let count = if all { usize::MAX } else { count as usize };
         if kind != 0 {
-            let Some(word) = self.read_u32(at).map(|w| w as i32) else { return result::INVALID_ADDRESS };
-            if word != value {
-                return result::INVALID_STATE;
-            }
             let new = match kind {
                 1 => value.wrapping_add(1),
                 2 if waiters.is_empty() => value.wrapping_add(1),
@@ -282,8 +279,10 @@ impl Process {
                 2 => value,
                 _ => return result::INVALID_ENUM,
             };
-            if !self.write_u32(at, new as u32) {
-                return result::INVALID_ADDRESS;
+            match self.mem.update(at, |word| (word as i32 == value).then_some(new as u32)) {
+                Ok(word) if word as i32 != value => return result::INVALID_STATE,
+                Ok(_) => {}
+                Err(_) => return result::INVALID_ADDRESS,
             }
         }
         for &i in waiters.iter().take(count) {

@@ -29,15 +29,14 @@
 
 //! `nvdrv`: the NVIDIA driver's devices: memory objects, GPU address spaces, channels and syncpoints.
 //!
-//! The GPU runs commands as soon as they are submitted, before the call returns.
+//! What is submitted here is done in `gpu`, on another thread.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Instant;
 
-use renegadecpu::mem::Memory;
-use renegademaxwell::render::Renderer;
-use renegademaxwell::{Channel, Entry, Host};
-
+use super::video;
+use super::gpu::{Gpu, SYNCPOINTS};
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::svc::result;
 use crate::{Object, Process};
@@ -47,6 +46,8 @@ const BAD_PARAMETER: u32 = 4;
 const TIMEOUT: u32 = 5;
 const NO_MEMORY: u32 = 6;
 /// Settings of the driver that only consoles of developers have.
+/// Never seen by programs: the call has to be made again later.
+const WAIT: u32 = u32::MAX;
 const NO_SETTING: u32 = 0x3_0006;
 const NO_DEVICE: u32 = 0x7fff_ffff;
 const MAX_ARGUMENTS: u64 = 0x1_0000;
@@ -65,6 +66,8 @@ enum Device {
     /// With the index of what it stands for.
     Space(usize),
     Channel(usize),
+    /// Films and pictures, with a syncpoint.
+    Video(u32),
 }
 
 #[derive(Default)]
@@ -84,8 +87,8 @@ struct Mapping {
     address: u64,
 }
 
-#[derive(Default)]
-struct Space {
+#[derive(Clone, Default)]
+pub struct Space {
     /// Reserved ranges, with their sizes.
     reserved: BTreeMap<u64, u64>,
     mappings: BTreeMap<u64, Mapping>,
@@ -130,7 +133,7 @@ impl Space {
     }
 
     /// Calls `each` with the guest address, position and length of every part of a range.
-    fn walk(&self, at: u64, len: usize, mut each: impl FnMut(u64, usize, usize) -> bool) -> bool {
+    pub fn walk(&self, at: u64, len: usize, mut each: impl FnMut(u64, usize, usize) -> bool) -> bool {
         let mut done = 0;
         while done < len {
             let at = at + done as u64;
@@ -147,42 +150,25 @@ impl Space {
     }
 }
 
+/// The kernel's side of the syncpoints.
 struct Syncpoints {
-    values: [u32; Self::COUNT],
     /// What the values will be once all submitted work is done.
-    targets: [u32; Self::COUNT],
-    used: [bool; Self::COUNT],
+    targets: [u32; SYNCPOINTS],
+    used: [bool; SYNCPOINTS],
 }
 
 impl Default for Syncpoints {
     fn default() -> Self {
-        Syncpoints { values: [0; Self::COUNT], targets: [0; Self::COUNT], used: [false; Self::COUNT] }
+        Syncpoints { targets: [0; SYNCPOINTS], used: [false; SYNCPOINTS] }
     }
 }
 
 impl Syncpoints {
-    const COUNT: usize = 192;
-
     fn allocate(&mut self) -> Option<u32> {
         // The first one means none.
-        let id = (1..Self::COUNT).find(|&i| !self.used[i])?;
+        let id = (1..SYNCPOINTS).find(|&i| !self.used[i])?;
         self.used[id] = true;
         Some(id as u32)
-    }
-
-    fn value(&self, id: u32) -> u32 {
-        self.values.get(id as usize).copied().unwrap_or(0)
-    }
-
-    fn increment(&mut self, id: u32) {
-        if let Some(v) = self.values.get_mut(id as usize) {
-            *v = v.wrapping_add(1);
-        }
-    }
-
-    /// Whether a syncpoint got to a value, which may have wrapped around.
-    fn reached(&self, id: u32, value: u32) -> bool {
-        self.value(id).wrapping_sub(value) as i32 >= 0
     }
 }
 
@@ -195,12 +181,12 @@ struct Wait {
 }
 
 struct Submitter {
-    channel: Channel,
     space: Option<usize>,
     syncpoint: u32,
 }
 
-struct Clock(Instant);
+#[derive(Clone, Copy)]
+pub struct Clock(Instant);
 
 impl Default for Clock {
     fn default() -> Self {
@@ -210,95 +196,41 @@ impl Default for Clock {
 
 impl Clock {
     /// Ticks of the GPU's 614.4 MHz clock.
-    fn ticks(&self) -> u64 {
+    pub fn ticks(&self) -> u64 {
         (self.0.elapsed().as_nanos() * 384 / 625) as u64
     }
 }
 
-#[derive(Default)]
 pub struct Nv {
     files: Vec<Option<Device>>,
     /// Handle 1 is the first one. Handles double as global ids.
     maps: Vec<Option<MapObject>>,
-    spaces: Vec<Space>,
+    /// Work that is under way keeps the one that it started with.
+    spaces: Vec<Arc<Space>>,
     channels: Vec<Option<Submitter>>,
     syncpoints: Syncpoints,
     waits: [Wait; Nv::SLOTS],
     /// Events that were asked for, by file and number.
     events: HashMap<(u32, u32), Object>,
-    clock: Clock,
-    pub renderer: Option<Box<dyn Renderer>>,
-}
-
-/// The rest of the system during a submission.
-struct Bus<'a> {
-    memory: &'a mut Memory,
-    space: &'a Space,
-    syncpoints: &'a mut Syncpoints,
-    clock: &'a Clock,
-    renderer: &'a mut Option<Box<dyn Renderer>>,
-}
-
-impl Bus<'_> {
-    /// Where a range is in guest memory, if it is in one piece.
-    fn piece(&self, at: u64, size: usize) -> Option<u64> {
-        let mut start = None;
-        let whole = self.space.walk(at, size, |from, done, _| from == *start.get_or_insert(from) + done as u64);
-        start.filter(|_| whole)
-    }
-}
-
-impl Host for Bus<'_> {
-    fn read(&self, at: u64, out: &mut [u8]) -> bool {
-        self.space.walk(at, out.len(), |from, to, len| self.memory.read_bytes(from, &mut out[to..to + len]).is_ok())
-    }
-
-    fn write(&mut self, at: u64, data: &[u8]) -> bool {
-        let memory = &mut *self.memory;
-        self.space.walk(at, data.len(), |to, from, len| {
-            if let Some(renderer) = self.renderer {
-                renderer.written(to, len as u64);
-            }
-            memory.write_forced(to, &data[from..from + len]).is_ok()
-        })
-    }
-
-    fn increment_syncpoint(&mut self, id: u32) {
-        self.syncpoints.increment(id);
-    }
-
-    fn time(&self) -> u64 {
-        self.clock.ticks()
-    }
-
-    fn locate(&self, at: u64) -> Option<u64> {
-        let mut found = None;
-        self.space.walk(at, 1, |to, _, _| {
-            found = Some(to);
-            true
-        });
-        found
-    }
-
-    fn watch(&mut self, at: u64, size: usize) -> bool {
-        self.piece(at, size).is_some_and(|from| self.memory.watch(from, size as u64))
-    }
-
-    fn unchanged(&self, at: u64, size: usize) -> bool {
-        self.piece(at, size).is_some_and(|from| self.memory.unchanged(from, size as u64))
-    }
-
-    fn renderer(&mut self) -> Option<&mut dyn Renderer> {
-        match self.renderer {
-            Some(renderer) => Some(renderer.as_mut()),
-            None => None,
-        }
-    }
+    pub gpu: Gpu,
 }
 
 impl Nv {
     /// Event slots, fewer than the host controller has.
     const SLOTS: usize = 32;
+
+    pub fn new(gpu: Gpu) -> Nv {
+        Nv {
+            files: Vec::new(),
+            maps: Vec::new(),
+            spaces: Vec::new(),
+            channels: Vec::new(),
+            syncpoints: Syncpoints::default(),
+            waits: Default::default(),
+            events: HashMap::new(),
+            gpu,
+        }
+    }
 
     fn map(&mut self, handle: u32) -> Option<&mut MapObject> {
         self.maps.get_mut((handle as usize).checked_sub(1)?)?.as_mut()
@@ -315,14 +247,15 @@ impl Nv {
             "/dev/nvhost-ctrl" => Device::Control,
             "/dev/nvhost-ctrl-gpu" => Device::GpuControl,
             "/dev/nvhost-as-gpu" => {
-                self.spaces.push(Space::default());
+                self.spaces.push(Arc::default());
                 Device::Space(self.spaces.len() - 1)
             }
             "/dev/nvhost-gpu" => {
                 let syncpoint = self.syncpoints.allocate()?;
-                self.channels.push(Some(Submitter { channel: Channel::default(), space: None, syncpoint }));
+                self.channels.push(Some(Submitter { space: None, syncpoint }));
                 Device::Channel(self.channels.len() - 1)
             }
+            path if video::is_decoder(path) => Device::Video(self.syncpoints.allocate()?),
             _ => return None,
         };
         self.files.push(Some(device));
@@ -335,9 +268,11 @@ impl Nv {
             Some(Device::Channel(i)) => {
                 if let Some(channel) = self.channels[i].take() {
                     self.syncpoints.used[channel.syncpoint as usize] = false;
+                    self.gpu.close(i);
                 }
             }
-            Some(Device::Space(i)) => self.spaces[i] = Space::default(),
+            Some(Device::Video(id)) => self.syncpoints.used[id as usize] = false,
+            Some(Device::Space(i)) => self.spaces[i] = Arc::default(),
             Some(_) => {}
             None => return BAD_PARAMETER,
         }
@@ -411,7 +346,7 @@ impl Nv {
             2 => {
                 let page = a.get(4) as u64;
                 let size = a.get(0) as u64 * page;
-                let space = &mut self.spaces[index];
+                let space = Arc::make_mut(&mut self.spaces[index]);
                 let wanted = a.get_u64(16);
                 let at = if a.get(8) & FIXED != 0 { Some(wanted) } else { space.find(size, page, wanted) };
                 let Some(at) = at.filter(|&at| size != 0 && at < BIG_AREA.1) else { return NO_MEMORY };
@@ -420,14 +355,14 @@ impl Nv {
             }
             3 => {
                 let (at, size) = (a.get_u64(0), a.get(8) as u64 * a.get(12) as u64);
-                let space = &mut self.spaces[index];
+                let space = Arc::make_mut(&mut self.spaces[index]);
                 if space.reserved.remove(&at).is_none() {
                     return BAD_PARAMETER;
                 }
                 space.unmap(at, size);
             }
             5 => {
-                self.spaces[index].mappings.remove(&a.get_u64(0));
+                Arc::make_mut(&mut self.spaces[index]).mappings.remove(&a.get_u64(0));
             }
             // Only changes how memory is compressed, which nothing here does.
             6 if a.get(0) & MODIFY != 0 => {}
@@ -443,7 +378,7 @@ impl Nv {
                 }
                 let size = size.next_multiple_of(SMALL_PAGE);
                 let page = if a.get(12) == 0 { BIG_PAGE } else { a.get(12) as u64 };
-                let space = &mut self.spaces[index];
+                let space = Arc::make_mut(&mut self.spaces[index]);
                 let at = if a.get(0) & FIXED != 0 { Some(wanted) } else { space.find(size, page, page) };
                 let Some(at) = at.filter(|&at| at < BIG_AREA.1) else { return NO_MEMORY };
                 space.map(at, Mapping { size, address: address + offset });
@@ -465,7 +400,7 @@ impl Nv {
                     let [handle, offset, at, pages] = std::array::from_fn(|k| a.get(i * ENTRY + 4 + k * 4));
                     let [offset, at, size] = [offset, at, pages].map(|v| v as u64 * BIG_PAGE);
                     if handle == 0 {
-                        self.spaces[index].unmap(at, size);
+                        Arc::make_mut(&mut self.spaces[index]).unmap(at, size);
                         continue;
                     }
                     let Some(map) = self.map(handle) else { return BAD_PARAMETER };
@@ -473,7 +408,7 @@ impl Nv {
                         return BAD_PARAMETER;
                     }
                     let address = map.address + offset;
-                    self.spaces[index].map(at, Mapping { size, address });
+                    Arc::make_mut(&mut self.spaces[index]).map(at, Mapping { size, address });
                 }
             }
             _ => return NOT_IMPLEMENTED,
@@ -485,22 +420,23 @@ impl Nv {
         const SLOT: u32 = 0xff;
         let (id, value) = (a.get(0), a.get(4));
         match number {
-            0x14 => a.set(4, self.syncpoints.value(id)),
-            0x15 => self.syncpoints.increment(id),
-            0x16 | 0x19 if self.syncpoints.reached(id, value) => {
+            0x14 => a.set(4, self.gpu.value(id)),
+            0x15 => self.gpu.increment(id),
+            0x16 | 0x19 if self.gpu.reached(id, value) => {
                 if number == 0x19 {
-                    a.set(12, self.syncpoints.value(id));
+                    a.set(12, self.gpu.value(id));
                 }
             }
-            0x16 | 0x19 => return TIMEOUT,
+            // The last argument is how long to wait, and nobody asks for little.
+            0x16 | 0x19 => return if a.get(8) == 0 { TIMEOUT } else { WAIT },
             0x1c => {
                 if let Some(wait) = self.waits.get_mut((id & SLOT) as usize) {
                     wait.fence = None;
                 }
             }
             0x1d | 0x1e => {
-                if self.syncpoints.reached(id, value) {
-                    a.set(12, self.syncpoints.value(id));
+                if self.gpu.reached(id, value) {
+                    a.set(12, self.gpu.value(id));
                     return 0;
                 }
                 if a.get(8) == 0 {
@@ -550,13 +486,13 @@ impl Nv {
                 a.set(0, 7);
                 a.set(4, 1);
             }
-            0x1c => a.set_u64(0, self.clock.ticks()),
+            0x1c => a.set_u64(0, self.gpu.ticks()),
             _ => return NOT_IMPLEMENTED,
         }
         0
     }
 
-    fn channel_command(&mut self, index: usize, number: u32, a: &mut Arguments, memory: &mut Memory, entries: &[u8]) -> u32 {
+    fn channel_command(&mut self, index: usize, number: u32, a: &mut Arguments, entries: &[u8]) -> u32 {
         const FENCE: usize = 16;
         const INLINE_ENTRIES: usize = 24;
         let Some(channel) = &self.channels[index] else { return BAD_PARAMETER };
@@ -574,7 +510,7 @@ impl Nv {
                 let entries = if number == 8 { &inline } else { entries };
                 let count = a.get(8) as usize;
                 let entries = entries.chunks_exact(8).take(count).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
-                let status = self.submit(index, a.get(12), a.get(FENCE + 4), entries, memory);
+                let status = self.submit(index, a.get(12), a.get(FENCE + 4), entries.collect());
                 a.set(FENCE, id);
                 a.set(FENCE + 4, self.syncpoints.targets[id as usize]);
                 return status;
@@ -584,38 +520,64 @@ impl Nv {
         0
     }
 
-    fn submit(
-        &mut self,
-        index: usize,
-        flags: u32,
-        increments: u32,
-        entries: impl Iterator<Item = u64>,
-        memory: &mut Memory,
-    ) -> u32 {
-        const GET_FENCE: u32 = 1 << 1;
-        const HAS_INCREMENTS: u32 = 1 << 8;
-        let Some(submitter) = &mut self.channels[index] else { return BAD_PARAMETER };
-        let Some(space) = submitter.space.map(|i| &self.spaces[i]) else { return BAD_PARAMETER };
-        let id = submitter.syncpoint as usize;
-        if flags & HAS_INCREMENTS != 0 {
-            self.syncpoints.targets[id] = self.syncpoints.targets[id].wrapping_add(increments);
-        }
-        let mut bus = Bus { memory, space, syncpoints: &mut self.syncpoints, clock: &self.clock, renderer: &mut self.renderer };
-        for entry in entries {
-            submitter.channel.run(&mut bus, Entry::from(entry));
-        }
-        if flags & GET_FENCE != 0 {
-            self.syncpoints.targets[id] = self.syncpoints.targets[id].wrapping_add(1);
-            self.syncpoints.increment(id as u32);
+    fn video_command(&mut self, id: u32, code: u32, a: &mut Arguments) -> u32 {
+        /// The other group of numbers, which has the memory file and the timeout.
+        const SETUP: u32 = 0x48;
+        match code & 0xff {
+            _ if code >> 8 & 0xff == SETUP => {}
+            1 => {
+                let Some(all) = video::increments(&a.0) else { return BAD_PARAMETER };
+                for (id, times, place) in all {
+                    let Some(target) = self.syncpoints.targets.get_mut(id as usize) else { return BAD_PARAMETER };
+                    *target = target.wrapping_add(video::finish(&self.gpu, id, times));
+                    let target = *target;
+                    if place != usize::MAX {
+                        a.set(place, target);
+                    }
+                }
+            }
+            2 => a.set(4, id),
+            3 => a.set(4, 0),
+            // Memory for it, by handle and address.
+            9 => {
+                const ENTRIES: usize = 12;
+                const MOST: u32 = 0x400;
+                for i in 0..a.get(0).min(MOST) as usize {
+                    let at = ENTRIES + i * 8;
+                    let address = self.address(a.get(at)).unwrap_or(0);
+                    a.set(at + 4, address as u32);
+                }
+            }
+            // Clocks, and giving memory back.
+            7 | 8 | 0xa | 0x14 | 0x23 => {}
+            _ => return NOT_IMPLEMENTED,
         }
         0
     }
 
+    fn submit(&mut self, index: usize, flags: u32, increments: u32, entries: Vec<u64>) -> u32 {
+        const GET_FENCE: u32 = 1 << 1;
+        const HAS_INCREMENTS: u32 = 1 << 8;
+        let Some(submitter) = &self.channels[index] else { return BAD_PARAMETER };
+        let Some(space) = submitter.space.map(|i| self.spaces[i].clone()) else { return BAD_PARAMETER };
+        let id = submitter.syncpoint;
+        let target = &mut self.syncpoints.targets[id as usize];
+        if flags & HAS_INCREMENTS != 0 {
+            *target = target.wrapping_add(increments);
+        }
+        let fence = flags & GET_FENCE != 0;
+        if fence {
+            *target = target.wrapping_add(1);
+        }
+        self.gpu.submit(index, space, entries, fence.then_some(id));
+        0
+    }
+
     /// Events whose fences were reached.
-    fn finished(&mut self) -> Vec<Object> {
+    pub fn finished(&mut self) -> Vec<Object> {
         let mut events = Vec::new();
         for wait in &mut self.waits {
-            if wait.fence.is_some_and(|(id, value)| self.syncpoints.reached(id, value)) {
+            if wait.fence.is_some_and(|(id, value)| self.gpu.reached(id, value)) {
                 wait.fence = None;
                 events.extend(wait.event);
             }
@@ -750,9 +712,14 @@ fn control(p: &mut Process, request: &Request) -> Result<u32, u32> {
             arguments.0.truncate(request.input(0).1.max(out_size).min(MAX_ARGUMENTS) as usize);
             nv.space_command(i, number, &mut arguments)
         }
-        Some(Device::Channel(i)) => nv.channel_command(i, number, &mut arguments, &mut p.mem, &more),
+        Some(Device::Video(id)) => nv.video_command(id, code, &mut arguments),
+        Some(Device::Channel(i)) => nv.channel_command(i, number, &mut arguments, &more),
         None => BAD_PARAMETER,
     };
+    if status == WAIT {
+        p.retry = true;
+        return Ok(0);
+    }
     match status {
         0 | TIMEOUT | NO_SETTING => {}
         NOT_IMPLEMENTED => renegadelog::warn!(Gpu, "{device:?} has no ioctl {code:#x} yet"),
@@ -799,12 +766,10 @@ mod tests {
 
     #[test]
     fn syncpoints_wrap() {
-        let mut s = Syncpoints::default();
-        let id = s.allocate().unwrap();
-        s.values[id as usize] = u32::MAX;
-        assert!(!s.reached(id, 1));
-        s.increment(id);
-        s.increment(id);
-        assert!(s.reached(id, 1) && s.reached(id, u32::MAX) && !s.reached(id, 2));
+        let gpu = Gpu::new(None, Arc::new(crate::alarm::Alarm::new()));
+        let id = Syncpoints::default().allocate().unwrap();
+        gpu.increment(id);
+        assert!(gpu.reached(id, 1) && gpu.reached(id, u32::MAX) && !gpu.reached(id, 2));
+        assert!(gpu.has_news() && !gpu.has_news());
     }
 }

@@ -168,6 +168,18 @@ impl Data {
         Data { parts: vec![(0, size, Content::Piece(piece))], size }
     }
 
+    /// Data that lies in several places, one after the other.
+    pub fn joined(pieces: Vec<Piece>) -> Data {
+        let mut size = 0;
+        let place = |piece: Piece| {
+            let at = size;
+            size += piece.size();
+            (at, piece.size(), Content::Piece(piece))
+        };
+        let parts = pieces.into_iter().map(place).collect();
+        Data { parts, size }
+    }
+
     /// Puts the files of a folder together the way that games expect.
     pub fn folder(root: &Path) -> io::Result<Data> {
         // Fields of the entries.

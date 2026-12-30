@@ -23,7 +23,8 @@ The JIT makes x86-64 code. On ARM64 the plan is to run guest code natively, but 
 One API for Direct3D 12, Vulkan, Metal and browsers. On Windows, Renegade uses it on top of Direct3D 12.
 
 **Why does Renegade use so little of my CPU?**
-All guest cores run on one host thread at the moment. More threads are on the [roadmap](../ROADMAP.md).
+The threads of a program run on up to four threads of your computer, and the graphics on more. Many programs still do nearly
+everything on one thread, and then the others have nothing to do.
 
 **Why does my antivirus not like it?**
 The program is new, not signed, and writes code into memory while it runs, as every JIT does. The source is here, and you can

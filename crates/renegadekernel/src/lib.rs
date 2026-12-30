@@ -29,17 +29,18 @@
 
 //! High-level emulation of the Horizon kernel: one process, its threads and its supervisor calls.
 //!
-//! Guest threads take turns on one host thread. They run round robin whatever their priority, because threads of
-//! different priorities run side by side on a real console's cores and may wait for each other. Priority still
-//! decides who gets a lock first.
+//! Guest threads take turns on the console's cores, which `cores` runs on threads of the host.
 
+mod alarm;
 mod calls;
+mod cores;
 mod idle;
 mod ipc;
 mod services;
 mod svc;
 mod sync;
 
+pub use cores::MOST_WORKERS;
 pub use services::audio::{Speaker, RATE as SOUND_RATE};
 pub use services::display::{Frame, Shown};
 pub use services::hid::{button, Controller, Touch, MAX_TOUCHES, SCREEN};
@@ -139,7 +140,16 @@ impl Engine {
         Ok(Engine::Interpreter)
     }
 
-    fn run(&mut self, cpu: &mut Cpu, mem: &mut Memory) -> Option<Stop> {
+    /// For another core of the same process.
+    fn another(&self) -> Engine {
+        match self {
+            #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+            Engine::Jit(jit) => Engine::Jit(Box::new(jit.another())),
+            Engine::Interpreter => Engine::Interpreter,
+        }
+    }
+
+    fn run(&mut self, cpu: &mut Cpu, mem: &Memory) -> Option<Stop> {
         match self {
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             Engine::Jit(jit) => jit.run(cpu, mem, QUANTUM),
@@ -175,7 +185,8 @@ enum State {
 }
 
 struct Thread {
-    cpu: Cpu,
+    /// Stays in one place, as a worker uses it while the kernel does other things.
+    cpu: Box<Cpu>,
     state: State,
     /// When a timed wait gives up.
     deadline: Option<Instant>,
@@ -190,6 +201,10 @@ struct Thread {
     cores: u64,
     /// Another thread stopped it for a while.
     paused: bool,
+    /// A worker has it now, and nobody else may touch its registers.
+    running: bool,
+    /// The thread that stopped it and waits until it really does.
+    stopper: Option<usize>,
     /// When it last ran, counted in turns.
     ran: u64,
 }
@@ -209,15 +224,22 @@ pub enum End {
 }
 
 pub struct Process {
-    pub mem: Memory,
+    pub mem: Arc<Memory>,
     /// Everything the guest printed with `OutputDebugString`.
     pub output: Vec<u8>,
-    engine: Engine,
+    /// One for each worker.
+    engines: Vec<Box<Engine>>,
     threads: Vec<Thread>,
-    /// The running thread.
+    /// The thread whose call is being answered.
     current: usize,
-    /// The core whose turn it is, and how many turns there have been.
-    core: u32,
+    workers: cores::Workers,
+    /// When the workers stop.
+    give_up: Instant,
+    /// Something new happens at a certain time.
+    clock_changed: bool,
+    errand: Option<cores::Errand>,
+    /// The core that had the last turn at each worker, and how many turns there have been.
+    core: [u32; CORES as usize],
     turns: u64,
     /// Where threads run that do not say.
     default_core: u32,
@@ -246,7 +268,7 @@ pub struct Process {
 impl Drop for Process {
     fn drop(&mut self) {
         #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-        if let Engine::Jit(jit) = &mut self.engine {
+        if let Engine::Jit(jit) = &mut *self.engines[0] {
             jit.save(&self.mem);
         }
     }
@@ -256,7 +278,7 @@ impl Process {
     /// Keeps compiled code in this folder, which should be for one program only.
     pub fn set_code_cache(&mut self, folder: PathBuf) {
         #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-        if let Engine::Jit(jit) = &mut self.engine {
+        if let Engine::Jit(jit) = &mut *self.engines[0] {
             jit.set_cache(folder);
         }
         #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
@@ -264,8 +286,8 @@ impl Process {
     }
 
     /// Gives the 3D engine something that draws for it.
-    pub fn set_renderer(&mut self, renderer: Box<dyn renegademaxwell::render::Renderer>) {
-        self.system.nv.renderer = Some(renderer);
+    pub fn set_renderer(&mut self, renderer: Box<dyn renegademaxwell::render::Renderer + Send>) {
+        self.system.nv.gpu.set_renderer(renderer);
     }
 
     /// Where sound goes.
@@ -332,13 +354,20 @@ impl Process {
     }
 
     fn new(engine: EngineKind) -> std::io::Result<Process> {
-        Ok(Process {
-            mem: Memory::new(),
+        let mem = Arc::new(Memory::new());
+        let workers = cores::Workers::new();
+        let gpu = services::gpu::Gpu::new(Some(mem.clone()), workers.alarms[0].clone());
+        let mut process = Process {
+            mem,
             output: Vec::new(),
-            engine: Engine::new(engine)?,
+            engines: vec![Box::new(Engine::new(engine)?)],
             threads: Vec::new(),
             current: 0,
-            core: 0,
+            workers,
+            give_up: Instant::now(),
+            clock_changed: false,
+            errand: None,
+            core: [0; CORES as usize],
             turns: 0,
             default_core: 0,
             handles: HashMap::new(),
@@ -346,7 +375,7 @@ impl Process {
             events: Vec::new(),
             sessions: Vec::new(),
             shared: Vec::new(),
-            system: services::System::default(),
+            system: services::System::new(gpu),
             retry: false,
             reported: HashSet::new(),
             told: HashSet::new(),
@@ -356,7 +385,9 @@ impl Process {
             program_id: 0,
             modules: Vec::new(),
             end: None,
-        })
+        };
+        process.make_engines();
+        Ok(process)
     }
 
     fn load_module(&mut self, module: &Module) -> u64 {
@@ -388,7 +419,7 @@ impl Process {
         let index = self.threads.len();
         let tls = TLS_BASE + index as u64 * PAGE;
         self.mem.map(tls, PAGE, Perm::RW, state::THREAD_LOCAL).expect("thread-local space is free");
-        let mut cpu = Cpu::new(ticks);
+        let mut cpu = Box::new(Cpu::new(ticks));
         cpu.pc = entry;
         cpu.x[0] = arg;
         cpu.x[SP] = stack_top;
@@ -405,6 +436,8 @@ impl Process {
             core,
             cores: 1 << core,
             paused: false,
+            running: false,
+            stopper: None,
             ran: 0,
         });
         self.add_handle(Object::Thread(index))
@@ -419,68 +452,10 @@ impl Process {
 
     /// Runs until the process ends or `limit` has passed.
     pub fn run(&mut self, limit: Duration) -> End {
-        let give_up = Instant::now() + limit;
-        let mut looked = cycles().wrapping_sub(LOOK_AGAIN + 1);
-        loop {
-            if let Some(end) = &self.end {
-                return end.clone();
-            }
-            // Asking the host for the time takes longer than many of the slices.
-            let cycles = cycles();
-            if cycles.wrapping_sub(looked) > LOOK_AGAIN {
-                looked = cycles;
-                let now = Instant::now();
-                if now >= give_up {
-                    return End::TimedOut;
-                }
-                self.refresh_screen(now);
-                self.play_sound(now);
-                self.expire_waits(now);
-            }
-            let Some(next) = self.next_thread() else {
-                looked = cycles.wrapping_sub(LOOK_AGAIN + 1);
-                let thread = self.threads.iter().filter_map(|t| t.deadline).min();
-                match thread.into_iter().chain(self.next_vsync()).chain(self.next_sound()).min() {
-                    Some(deadline) => idle::wait_until(deadline.min(give_up), thread == Some(deadline)),
-                    // Everything waits for what somebody types.
-                    None if self.question().is_some() => idle::wait_until(give_up, false),
-                    None => return End::Deadlock,
-                }
-                continue;
-            };
-            if next != self.current {
-                self.threads[next].cpu.exclusive = Default::default();
-                self.current = next;
-            }
-            self.run_current();
+        if self.end.is_none() {
+            self.work_until(Instant::now() + limit);
         }
-    }
-
-    /// The most important thread of a core, and the one that waited the longest if there are several.
-    fn best_of(&self, core: u32) -> Option<usize> {
-        let ready = self.threads.iter().enumerate().filter(|(_, t)| t.state == State::Ready && t.core == core && !t.paused);
-        ready.min_by_key(|(_, t)| (t.effective, t.ran)).map(|(i, _)| i)
-    }
-
-    /// Goes to the next core with something to do. All cores share one host thread and take turns.
-    fn next_thread(&mut self) -> Option<usize> {
-        for i in 1..=CORES {
-            let core = (self.core + i) % CORES;
-            let next = self.best_of(core).or_else(|| {
-                // An idle core takes a thread that does not get its turn on its own.
-                let ready = |t: &Thread| t.state == State::Ready && !t.paused && t.core != core && t.cores >> core & 1 != 0;
-                let mut waiting = (0..self.threads.len()).filter(|&i| ready(&self.threads[i]));
-                waiting.find(|&i| self.best_of(self.threads[i].core) != Some(i))
-            });
-            if let Some(next) = next {
-                self.core = core;
-                self.turns += 1;
-                let thread = &mut self.threads[next];
-                (thread.core, thread.ran) = (core, self.turns);
-                return Some(next);
-            }
-        }
-        None
+        self.end.clone().unwrap_or(End::TimedOut)
     }
 
     /// The path and command line of the program that homebrew wants to run after it.
@@ -502,6 +477,11 @@ impl Process {
     /// The data that came with a retail title.
     pub fn set_data(&mut self, data: Data) {
         self.system.data = Some(Arc::new(data));
+    }
+
+    /// What was bought for the title later, by its whole number.
+    pub fn add_add_on(&mut self, id: u64, data: Data) {
+        self.system.add_ons.insert(id, Arc::new(data));
     }
 
     /// Who can play. The first one does.
@@ -532,9 +512,10 @@ impl Process {
         self.system.controller = controller;
     }
 
-    fn run_current(&mut self) {
-        let cpu = &mut self.threads[self.current].cpu;
-        match self.engine.run(cpu, &mut self.mem) {
+    /// Does what the current thread stopped for.
+    fn handle(&mut self, stop: Option<Stop>) {
+        let cpu = &self.threads[self.current].cpu;
+        match stop {
             None => {}
             Some(Stop::Svc(number)) => self.supervisor_call(number),
             Some(Stop::Fault(_)) if cpu.pc == RETURN_ADDRESS => self.end = Some(End::Exited),

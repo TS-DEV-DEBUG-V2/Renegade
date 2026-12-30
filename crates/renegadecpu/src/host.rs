@@ -346,6 +346,10 @@ pub struct Backing {
     section: os::Section,
 }
 
+// SAFETY: this is only the memory itself, and the handle can be used from any thread.
+unsafe impl Send for Backing {}
+unsafe impl Sync for Backing {}
+
 impl Backing {
     pub fn new(size: u64) -> Backing {
         let size = usize::try_from(size).expect("mapping too large for host");
@@ -369,6 +373,9 @@ pub struct Window {
     views: BTreeMap<u64, u64>,
     free: BTreeMap<u64, u64>,
 }
+
+// SAFETY: nothing here belongs to a thread.
+unsafe impl Send for Window {}
 
 impl Window {
     /// `None` if the host cannot do this.
@@ -410,14 +417,14 @@ impl Window {
     /// host does not let them change.
     pub fn protect(&mut self, start: u64, end: u64, writable: bool) -> bool {
         let inside = self.views.range(..=start).next_back().is_some_and(|(_, &to)| end <= to);
-        // SAFETY: just checked, and compiled code does not run now.
+        // SAFETY: just checked, and compiled code finds out by a fault, which it handles.
         inside && start < end && unsafe { os::protect(self.base.add(start as usize), (end - start) as usize, writable) }
     }
 
     /// Hides everything that `show` put at `start`.
     pub fn hide(&mut self, start: u64) {
         let Some(end) = self.views.remove(&start) else { return };
-        // SAFETY: this is a whole view, and compiled code does not run now.
+        // SAFETY: this is a whole view, and compiled code finds out by a fault, which it handles.
         unsafe { os::unmap(self.base.add(start as usize), (end - start) as usize) };
         let (mut from, mut to) = (start, end);
         if let Some((&s, _)) = self.free.range(..start).next_back().filter(|(_, &e)| e == start) {

@@ -46,8 +46,11 @@ games would feel slow to react.
 
 ## Kernel: `renegadekernel`
 
-One process with its threads. Supervisor calls are in `svc.rs`, waiting and waking in `sync.rs`. Guest threads are switched by
-Renegade, not by the host, so runs are repeatable, and only one runs at a time.
+One process with its threads. Supervisor calls are in `svc.rs`, waiting and waking in `sync.rs`. `cores.rs` has up to
+four host threads, each of which stands for a core of the console and runs whichever guest thread is next. Everything in the
+kernel is behind one lock, which is released while guest code runs. The GPU works on a thread of its own, in
+`services/gpu.rs`, and wakes the kernel through `alarm.rs`. With `--cores 1` only one guest thread runs at a time, which helps
+to tell whether a problem comes from several of them.
 
 Services are in `services/`. A message arrives in thread-local memory, `ipc.rs` takes it apart, and a Rust function answers.
 To add one:
@@ -66,6 +69,7 @@ Knows the hardware, but draws nothing itself.
 - **`macros.rs`** runs the small programs that games upload
 - **`three_d.rs`** reads registers when something is drawn, and describes it as a `Draw`
 - **`two_d.rs`, `copy.rs`, `inline.rs`** copy and convert
+- **`counters.rs`** counts what is seen. Reports first say that everything was, and are corrected once the host knows
 - **`shader.rs`** translates shaders to WGSL. Branches become a loop over blocks, registers become variables
 - **`tiling.rs`, `astc.rs`** decode memory layouts and textures
 - **`render.rs`** is the interface to whoever really draws

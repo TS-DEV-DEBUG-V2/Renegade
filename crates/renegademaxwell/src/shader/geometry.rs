@@ -38,7 +38,7 @@ use crate::render::Topology;
 
 /// Which layer of the targets a primitive goes to.
 pub(super) const LAYER: u32 = 0x64;
-const PRIMITIVE_NUMBER: u32 = 0x60;
+pub(super) const PRIMITIVE_NUMBER: u32 = 0x60;
 /// Marks where vertices come out, and where a strip of them ends.
 const EMIT: &str = "@emit@";
 const CUT: &str = "@cut@";

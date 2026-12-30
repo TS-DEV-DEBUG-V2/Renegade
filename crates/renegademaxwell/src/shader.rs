@@ -38,12 +38,15 @@ use std::fmt::Write;
 use crate::render::{Compare, Format, Kind, Shape};
 
 mod compute;
+mod doubles;
 mod gather;
 mod geometry;
 mod images;
 mod memory;
+mod pair;
 mod rare;
 mod switches;
+mod tessellation;
 #[cfg(test)]
 mod more_tests;
 #[cfg(test)]
@@ -52,6 +55,8 @@ mod tests;
 pub use compute::{link_compute, Group};
 pub use geometry::{attributes, corners, Geometry};
 pub use images::{is_image, Image};
+pub use pair::translate_pair;
+pub use tessellation::{Grid, Tessellation, HEAD};
 
 /// Before the instructions.
 pub const HEADER_SIZE: usize = 0x50;
@@ -62,6 +67,9 @@ const TRUE: u8 = 7;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Stage {
     Vertex,
+    /// Those that make a grid out of patches.
+    Control,
+    Evaluation,
     Geometry,
     Fragment,
     Compute,
@@ -147,6 +155,16 @@ pub struct Shader {
     writes_depth: bool,
     /// Only for geometry programs.
     pub geometry: Option<Geometry>,
+    /// Whether it calculates with floats of 64 bits.
+    doubles: bool,
+    /// The first part of a vertex program, and what it leaves for the second one.
+    is_first: bool,
+    between: BTreeSet<u32>,
+    /// What control and evaluation programs have for a whole patch, and how many corners the first ones make.
+    patch: BTreeSet<u32>,
+    threads: u32,
+    /// Whether a control program looks at corners that it makes.
+    reads_made: bool,
     /// Bytes that belong to it, with the header.
     pub size: usize,
 }
@@ -190,6 +208,11 @@ type Known = HashMap<u8, Constant>;
 
 /// Translates a program. `code` starts with the header and may go on after the end.
 pub fn translate(stage: Stage, code: &[u8]) -> Result<Shader, String> {
+    translate_after(stage, code, &Shader::default())
+}
+
+/// The same for the second part of a program, after the first one.
+fn translate_after(stage: Stage, code: &[u8], before: &Shader) -> Result<Shader, String> {
     let words: Vec<u64> = code.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
     if words.len() <= HEADER_SIZE / 8 {
         return Err("it is too short".into());
@@ -199,14 +222,14 @@ pub fn translate(stage: Stage, code: &[u8]) -> Result<Shader, String> {
     let mut limits: BTreeMap<usize, Known> = BTreeMap::new();
     const MOST_ROUNDS: usize = 16;
     for _ in 0..MOST_ROUNDS {
-        let (shader, wrong) = translate_once(stage, &words, &flow, &limits);
+        let (shader, wrong) = translate_once(stage, &words, &flow, &limits, before);
         if wrong.is_empty() {
             return shader;
         }
         limits.extend(wrong);
     }
     let nothing = flow.blocks.keys().map(|&start| (start, Known::new())).collect();
-    translate_once(stage, &words, &flow, &nothing).0
+    translate_once(stage, &words, &flow, &nothing, before).0
 }
 
 /// Also returns the blocks that believed too much, with what they can know at most.
@@ -215,10 +238,11 @@ fn translate_once(
     words: &[u64],
     flow: &Flow,
     limits: &BTreeMap<usize, Known>,
+    before: &Shader,
 ) -> (Result<Shader, String>, BTreeMap<usize, Known>) {
     let first = HEADER_SIZE / 8;
     let header = std::array::from_fn(|i| (words[i / 2] >> (i % 2 * 32)) as u32);
-    let mut shader = Shader::default();
+    let mut shader = before.clone();
     let mut t = Translator { stage, header, out: &mut shader, known: HashMap::new() };
     if stage == Stage::Fragment {
         t.out.colors = header[18];
@@ -230,6 +254,9 @@ fn translate_once(
         if t.out.geometry.is_none() {
             return (Err("it makes unknown primitives".into()), BTreeMap::new());
         }
+    }
+    if stage == Stage::Control {
+        t.out.threads = header[2] >> 24;
     }
     let several = flow.blocks.len() > 1;
     if several {
@@ -679,6 +706,8 @@ impl Translator<'_> {
     fn prefix(&self, kind: char) -> String {
         let stage = match self.stage {
             Stage::Vertex => 'v',
+            Stage::Control => 'h',
+            Stage::Evaluation => 'e',
             Stage::Geometry => 'g',
             Stage::Fragment => 'f',
             Stage::Compute => 'c',
@@ -987,7 +1016,7 @@ impl Translator<'_> {
                 let words = (self.header[1] & 0xff_ffff) / 4 + (self.header[2] & 0xff_ffff) / 4;
                 // Compute programs have no header to say it.
                 let words = if self.stage == Stage::Compute { MOST } else { words };
-                self.out.local = words.clamp(64, MOST);
+                self.out.local = words.clamp(64, MOST).max(self.out.local);
                 let from = (bits(w, 20, 24) << 8) as i32 >> 8;
                 let x = self.reg(a);
                 self.emit(format_args!("{{ let at = ({x} + {:#x}u) / 4u;", from as u32));
@@ -1049,6 +1078,10 @@ impl Translator<'_> {
             0x5080..=0x5087 => {
                 let x = self.float(a);
                 let x = modified(x, bit(w, 46), bit(w, 48));
+                if matches!(bits(w, 20, 4), 6 | 7) {
+                    self.double_function(dst, bits(w, 20, 4) == 7, &x);
+                    return Some(());
+                }
                 let value = match bits(w, 20, 4) {
                     0 => format!("cos({x})"),
                     1 => format!("sin({x})"),
@@ -1114,17 +1147,20 @@ impl Translator<'_> {
             0xefd8..=0xefdf if a as u8 == ZERO => {
                 for i in 0..=bits(w, 47, 2) {
                     let at = bits(w, 20, 10) + i * 4;
-                    let is_geometry = self.stage == Stage::Geometry;
-                    let value = if is_geometry { self.read_vertex(at, bits(w, 39, 8))? } else { self.read(at)? };
+                    let value = match self.stage {
+                        Stage::Geometry => self.read_vertex(at, bits(w, 39, 8))?,
+                        Stage::Control | Stage::Evaluation => self.read_patch(at, w)?,
+                        _ => self.read(at)?,
+                    };
                     self.set(dst + i, &value);
                 }
             }
-            0xeff0..=0xeff7 if a as u8 == ZERO && matches!(self.stage, Stage::Vertex | Stage::Geometry) => {
+            0xeff0..=0xeff7 if a as u8 == ZERO && !matches!(self.stage, Stage::Fragment | Stage::Compute) => {
                 for i in 0..=bits(w, 47, 2) {
                     let at = bits(w, 20, 10) + i * 4;
                     let source = if dst as u8 == ZERO { "0u".into() } else { self.reg(dst + i) };
-                    self.out.writes.insert(at);
-                    self.emit(format_args!("o{at} = {source};"));
+                    let to = if self.stage == Stage::Control { self.patch_output(at, w)? } else { self.output(at) };
+                    self.emit(format_args!("{to} = {source};"));
                 }
             }
             0xe000..=0xe0ff if a as u8 == ZERO && self.stage == Stage::Fragment => {
@@ -1144,7 +1180,10 @@ impl Translator<'_> {
             0xe300..=0xe30f => self.when(w, EXIT),
             // Nothing to do, or done by the flow between blocks.
             0x50b0..=0x50bf | 0xe240..=0xe25f | 0xe260..=0xe26f | 0xe290..=0xe2bf | 0xe320..=0xe32f | 0xe340..=0xe35f | 0xf0f0..=0xf0ff => {}
-            _ if self.stage == Stage::Geometry && self.geometry_operation(w, top).is_some() => {}
+            // Those of a patch run one after the other, so there is nobody to wait for.
+            0xf0a8..=0xf0af if self.stage == Stage::Control => {}
+            _ if matches!(self.stage, Stage::Geometry | Stage::Control) && self.geometry_operation(w, top).is_some() => {}
+            _ if self.double_operation(w, top).is_some() => {}
             _ if self.rare_operation(w, top).is_some() => {}
             _ => self.memory_operation(w, top)?,
         }
@@ -1673,6 +1712,9 @@ impl Translator<'_> {
                 _ => {}
             }
         }
+        if !self.out.is_first && self.out.between.contains(&at) {
+            return Some(format!("m{at}"));
+        }
         let known = (GENERIC..GENERIC_END).contains(&at) && self.stage == Stage::Vertex;
         known.then(|| {
             self.out.reads.insert(at);
@@ -2140,20 +2182,38 @@ fn declare(stages: &[(Stage, &Shader, char)], purpose: &Purpose) -> Declared {
         }
         write!(functions, "fn {p}keep() {{\n{keep}}}\n").unwrap();
     }
+    if stages.iter().any(|s| s.1.doubles) {
+        functions.insert_str(0, doubles::FUNCTIONS);
+    }
     write!(w, "{setup}{places}}}\n@group(0) @binding(0) var<uniform> u: Setup;\n{globals}{HELPERS}{functions}").unwrap();
     Declared { wgsl: w, bindings, next: at }
 }
 
-pub fn link(vertex: &Shader, fragment: &Shader, purpose: &Purpose) -> Program {
-    link_all(vertex, None, fragment, purpose)
+/// The stages of a program between vertices and pixels.
+#[derive(Clone, Copy)]
+pub enum Between<'a> {
+    Nothing,
+    /// For primitives with some number of corners.
+    Geometry(&'a Shader, u32),
+    Tessellation(Tessellation<'a>),
 }
 
-/// The same with a geometry program, for primitives with some number of corners. One more storage buffer comes last.
-pub fn link_all(vertex: &Shader, geometry: Option<(&Shader, u32)>, fragment: &Shader, purpose: &Purpose) -> Program {
-    let mut stages = vec![(Stage::Vertex, vertex, 'v'), (Stage::Fragment, fragment, 'f')];
-    if let Some((geometry, _)) = geometry {
-        stages.insert(1, (Stage::Geometry, geometry, 'g'));
+pub fn link(vertex: &Shader, fragment: &Shader, purpose: &Purpose) -> Program {
+    link_all(vertex, Between::Nothing, fragment, purpose)
+}
+
+/// The same with more stages. One more storage buffer comes last if there are any.
+pub fn link_all(vertex: &Shader, between: Between, fragment: &Shader, purpose: &Purpose) -> Program {
+    let mut stages = vec![(Stage::Vertex, vertex, 'v')];
+    match between {
+        Between::Nothing => {}
+        Between::Geometry(geometry, _) => stages.push((Stage::Geometry, geometry, 'g')),
+        Between::Tessellation(t) => {
+            stages.extend(t.control.map(|c| (Stage::Control, c, 'h')));
+            stages.push((Stage::Evaluation, t.evaluation, 'e'));
+        }
     }
+    stages.push((Stage::Fragment, fragment, 'f'));
     let declared = declare(&stages, purpose);
     let (mut w, mut bindings) = (declared.wgsl, declared.bindings);
 
@@ -2170,12 +2230,14 @@ pub fn link_all(vertex: &Shader, geometry: Option<(&Shader, u32)>, fragment: &Sh
     writeln!(w, "}}").unwrap();
 
     let mut attributes = attributes(vertex);
-    if let Some((geometry, corners)) = geometry {
-        w += &geometry::stage(vertex, geometry, &passed, corners, declared.next);
+    w += &match between {
+        Between::Nothing => vertex_stage(vertex, &passed, &attributes),
+        Between::Geometry(geometry, corners) => geometry::stage(vertex, geometry, &passed, corners, declared.next),
+        Between::Tessellation(t) => tessellation::stage(vertex, &t, &passed, declared.next),
+    };
+    if !matches!(between, Between::Nothing) {
         bindings.push(Binding::Storage { writes: false });
         attributes.clear();
-    } else {
-        w += &vertex_stage(vertex, &passed, &attributes);
     }
 
     let colors = fragment.color_registers().map(|(target, _)| target as usize + 1).max().unwrap_or(0);

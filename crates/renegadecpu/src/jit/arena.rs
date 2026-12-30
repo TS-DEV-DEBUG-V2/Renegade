@@ -87,6 +87,9 @@ pub struct Arena {
     used: usize,
 }
 
+// SAFETY: this is only the memory itself.
+unsafe impl Send for Arena {}
+
 impl Arena {
     pub fn new() -> std::io::Result<Arena> {
         let base = os::alloc(SIZE);
@@ -151,13 +154,15 @@ impl Arena {
         self.used
     }
 
-    /// Points the `jmp rel32` at `site` to `target`.
+    /// Points the `jmp rel32` at `site` to `target`. Other cores may be running it, and see the old or the new one, as the
+    /// distance lies in 8 aligned bytes.
     pub fn patch_jump(&mut self, site: u64, target: u64) {
         let at = (site - self.base as u64) as usize;
         assert!(at + 5 <= self.used);
         let rel = target.wrapping_sub(site + 5) as i32;
-        // SAFETY: inside the arena, as just checked.
-        unsafe { self.base.add(at + 1).cast::<i32>().write_unaligned(rel) };
+        debug_assert!((site + 1) % 8 <= 4);
+        // SAFETY: inside the arena, as just checked. Written in one piece, which Rust has no name for at such addresses.
+        unsafe { std::arch::asm!("mov dword ptr [{at}], {rel:e}", at = in(reg) self.base.add(at + 1), rel = in(reg) rel) };
     }
 }
 

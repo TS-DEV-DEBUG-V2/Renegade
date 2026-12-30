@@ -36,15 +36,15 @@ fn main() {
     use std::time::Instant;
 
     let code = include_bytes!("../tests/guest/bench.bin");
-    let run = |name: &str, rounds: u64, engine: &mut dyn FnMut(&mut Cpu, &mut Memory) -> Option<Stop>| {
-        let mut mem = Memory::new();
+    let run = |name: &str, rounds: u64, engine: &mut dyn FnMut(&mut Cpu, &Memory) -> Option<Stop>| {
+        let mem = Memory::new();
         mem.map(0x1000, 0x1000, Perm::RX, 0).unwrap();
         mem.write_forced(0x1000, code).unwrap();
         mem.map(0x10000, 0x2000, Perm::RW, 0).unwrap();
         let mut cpu = Cpu::new(|| 0);
         (cpu.pc, cpu.x[0], cpu.x[28]) = (0x1000, rounds, 0x10000);
         let start = Instant::now();
-        assert_eq!(engine(&mut cpu, &mut mem), Some(Stop::Svc(0)));
+        assert_eq!(engine(&mut cpu, &mem), Some(Stop::Svc(0)));
         let instructions = rounds * (1024 * 6 + 8);
         let mips = instructions as f64 / start.elapsed().as_secs_f64() / 1e6;
         println!("{name}: {mips:.0} million guest instructions per second (result {:x})", cpu.x[0]);

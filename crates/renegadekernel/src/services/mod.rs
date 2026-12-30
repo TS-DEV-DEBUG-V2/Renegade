@@ -30,9 +30,11 @@
 //! High-level system services. Command numbers and layouts follow Switchbrew.
 
 mod account;
+mod addons;
 mod applet;
 pub mod audio;
 mod device;
+mod effects;
 mod extra;
 mod files;
 mod inline;
@@ -43,6 +45,7 @@ pub mod motion;
 pub mod display;
 mod font;
 mod fs;
+pub mod gpu;
 pub mod hid;
 mod logger;
 pub mod names;
@@ -50,12 +53,15 @@ pub mod net;
 mod nv;
 mod opus;
 mod retail;
+mod saves;
 mod settings;
+mod splitter;
 mod symbols;
 mod system;
 mod time;
 pub mod users;
 pub mod vibration;
+mod video;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -68,7 +74,6 @@ use crate::Process;
 pub const FIRMWARE: [u8; 3] = [19, 0, 1];
 
 /// State that services share.
-#[derive(Default)]
 pub struct System {
     pub sd: Option<PathBuf>,
     pub users: users::Users,
@@ -93,6 +98,34 @@ pub struct System {
     pub user_told: bool,
     /// What the program can read of what it came with.
     pub data: Option<std::sync::Arc<renegadeloader::data::Data>>,
+    /// Add-ons of the program, by their whole number.
+    pub add_ons: std::collections::BTreeMap<u64, std::sync::Arc<renegadeloader::data::Data>>,
+}
+
+impl System {
+    pub fn new(gpu: gpu::Gpu) -> System {
+        System {
+            sd: None,
+            users: Default::default(),
+            files: Default::default(),
+            hid: None,
+            controller: Default::default(),
+            attitude: Default::default(),
+            motors: Default::default(),
+            samples: 0,
+            font: None,
+            display: Default::default(),
+            nv: nv::Nv::new(gpu),
+            audio: Default::default(),
+            net: Default::default(),
+            keyboard: Default::default(),
+            unchecked: None,
+            saves: None,
+            user_told: false,
+            data: None,
+            add_ons: Default::default(),
+        }
+    }
 }
 
 /// A service whose commands need no state of their own.
@@ -170,7 +203,7 @@ fn open(name: &str, reply: &mut Reply) -> bool {
         "audout:u" => reply.service(Simple { name: "audout", run: audio::outputs }),
         "audren:u" => reply.service(Simple { name: "audren", run: audio::renderers }),
         "fsp-srv" => reply.service(Simple { name: "fsp-srv", run: fs::root }),
-        "aoc:u" => reply.service(Simple { name: "aoc", run: retail::add_ons }),
+        "aoc:u" => reply.service(Simple { name: "aoc", run: addons::root }),
         "ectx:aw" => reply.service(Simple { name: "ectx", run: retail::error_context }),
         "pctl" | "pctl:a" | "pctl:s" | "pctl:r" => reply.service(Simple { name: "pctl", run: retail::parental_control }),
         "mm:u" => reply.service(Simple { name: "mm", run: retail::speeds }),

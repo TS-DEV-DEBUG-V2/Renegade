@@ -120,6 +120,8 @@ pub struct Cpu {
     pub(crate) slow_paths: u64,
     /// Address of its table of places that indirect jumps went to.
     pub(crate) jump_cache: u64,
+    /// What the guest's code was like when the compiled code was made.
+    pub(crate) code_version: u64,
 }
 
 impl Cpu {
@@ -140,6 +142,7 @@ impl Cpu {
             spill: [0; 9],
             slow_paths: 0,
             jump_cache: 0,
+            code_version: 0,
         }
     }
 }

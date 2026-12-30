@@ -37,6 +37,10 @@ const EXIT: u64 = 0xe300_0000_0007_000f;
 
 /// Launches a program in groups of 4 by 1 by 1, with `DATA` bytes of storage at `BUFFER`.
 fn launch(m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)]) {
+    launch_on(&mut Channel::default(), m, code, groups, after, true);
+}
+
+fn launch_on(channel: &mut Channel, m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)], semaphore: bool) {
     const DATA: u32 = 0x100;
     // Without a header.
     m.write(CODE, &shader(&[], code)[80..]);
@@ -65,11 +69,13 @@ fn launch(m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u3
     set(1, 0xad, &[(JOB >> 8) as u32]);
     set(1, 0xaf, &[3]);
     // A semaphore, after which memory has to be right.
-    set(0, 0x6c0, &[0, 0x3_a000, 1, 1 << 28]);
+    if semaphore {
+        set(0, 0x6c0, &[0, 0x3_a000, 1, 1 << 28]);
+    }
     after.iter().for_each(|(method, values)| set(0, *method, values));
     let bytes: Vec<u8> = commands.iter().flat_map(|c| c.to_le_bytes()).collect();
     m.write(COMMANDS, &bytes);
-    Channel::default().run(m, Entry { at: COMMANDS, words: commands.len() });
+    channel.run(m, Entry { at: COMMANDS, words: commands.len() });
 }
 
 fn machine() -> Option<Machine> {
@@ -160,6 +166,20 @@ fn storage_buffers_and_shared_memory() {
         .collect();
     launch(&mut m, &code, [2, 1, 1], &[]);
     assert_eq!(words(&m, BUFFER, 8), [1, 0, 3, 2, 5, 4, 7, 6], "from the neighbor");
+}
+
+/// Without anything that looks at memory in the commands, results are there when the work is said to be done.
+#[test]
+fn results_are_there_at_the_end() {
+    let Some(mut m) = machine() else { return };
+    let mut channel = Channel::default();
+    let mut code = start();
+    code.extend([0xeedc_2000_0007_0000 | 2 << 8 | 8, EXIT]);
+    m.write(BUFFER, &[9; 0x100]);
+    launch_on(&mut channel, &mut m, &code, [1, 1, 1], &[], false);
+    channel.finish(&mut m);
+    let first: Vec<u8> = (0..4u32).flat_map(u32::to_le_bytes).chain([9; 4]).collect();
+    assert_eq!(m.memory[BUFFER as usize..][..20], first);
 }
 
 /// A program writes to a texture, and a draw then sees it.

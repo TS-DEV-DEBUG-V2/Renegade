@@ -62,6 +62,11 @@ pub(super) fn pulled(indices: &[u32], vertices: &[u8], instance: u32) -> Storage
     data.extend_from_slice(&(indices.len() as u32).to_le_bytes());
     indices.iter().for_each(|i| data.extend_from_slice(&i.to_le_bytes()));
     data.extend_from_slice(vertices);
+    named(data, instance)
+}
+
+/// A buffer that the vertex stage reads by itself.
+pub(super) fn named(data: Vec<u8>, instance: u32) -> Storage {
     // A few places are enough, as draws that wait keep their buffer.
     Storage { at: PULLED + (instance as u64 & 7) * 0x1000, size: data.len() as u32, data: Some(data) }
 }

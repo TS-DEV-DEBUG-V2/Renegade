@@ -52,6 +52,7 @@ use crate::settings::Saved;
 use crate::sound::{Sound, VOLUME};
 use crate::ui::controls::Held;
 use crate::ui::keyboard::Keyboard;
+use crate::ui::github;
 use crate::ui::logo::{self, Logo};
 use crate::ui::menu::{show_speed, Menu, Message, Wish};
 use crate::ui::scene::Scene;
@@ -489,6 +490,11 @@ impl App {
                 let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
                 if let Err(error) = std::process::Command::new(program).arg(data::folder()).spawn() {
                     screen.message.tell(format!("The folder cannot be opened: {error}"));
+                }
+            }
+            Action::ShowPage => {
+                if let Err(error) = github::open() {
+                    screen.message.tell(format!("The browser cannot be opened: {error}"));
                 }
             }
             Action::Fullscreen => self.wish(Wish::Fullscreen),

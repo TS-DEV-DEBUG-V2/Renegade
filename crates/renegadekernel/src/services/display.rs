@@ -37,6 +37,7 @@ use renegademaxwell::buffer::Buffer;
 use renegademaxwell::render::Image;
 use renegademaxwell::tiling::Layout;
 
+use super::gpu::Drawn;
 use super::Simple;
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::svc::result;
@@ -123,7 +124,10 @@ struct Slot {
 /// The one screen, shared by every display service.
 pub struct Display {
     slots: Vec<Slot>,
-    queued: VecDeque<usize>,
+    /// Slots that will be shown, and by what to ask the GPU for their pictures.
+    queued: VecDeque<(usize, Option<u64>)>,
+    /// The screen was refreshed without the picture that waits, which was not finished.
+    is_late: bool,
     /// Signaled when a slot becomes free.
     free_event: Option<Object>,
     vsync_event: Option<Object>,
@@ -138,6 +142,7 @@ impl Default for Display {
         Display {
             slots: vec![Slot::default(); SLOTS],
             queued: VecDeque::new(),
+            is_late: false,
             free_event: None,
             vsync_event: None,
             next_vsync: None,
@@ -203,27 +208,49 @@ impl Process {
         let Some(due) = display.next_vsync.filter(|&t| t <= now) else { return };
         // After a long stall there is no point in catching up.
         display.next_vsync = Some((due + FRAME_TIME).max(now));
-        let (vsync, free) = (display.vsync_event, display.free_event);
-        if let Some(next) = display.queued.pop_front() {
-            for slot in display.slots.iter_mut().filter(|s| s.state == SlotState::Shown) {
-                slot.state = SlotState::Free;
-            }
-            display.slots[next].state = SlotState::Shown;
-            let (surface, crop, transform) = (display.slots[next].surface, display.slots[next].crop, display.slots[next].transform);
-            let old = std::mem::take(&mut self.system.display.frame);
-            // The old picture stays if there is no new one.
-            let (frame, new) = match surface {
-                Some(s) => self.read_surface(s, crop, mirrored(transform), old),
-                None => (old, false),
-            };
-            self.system.display.frame = frame;
-            if new {
-                self.system.display.shown += 1;
-            }
-            self.signal(free);
-        }
+        let vsync = display.vsync_event;
+        self.system.display.is_late = !self.show_next() && !self.system.display.queued.is_empty();
         self.signal(vsync);
         self.update_controllers();
+    }
+
+    /// Shows a picture that should have been on the screen already, now that it is finished.
+    pub(crate) fn show_late(&mut self) {
+        if self.system.display.is_late && self.show_next() {
+            self.system.display.is_late = false;
+        }
+    }
+
+    /// `false` if there is no other picture, or it is not finished.
+    fn show_next(&mut self) -> bool {
+        let Some(&(next, ticket)) = self.system.display.queued.front() else { return false };
+        let drawn = match ticket {
+            Some(ticket) => match self.system.nv.gpu.picture(ticket) {
+                Some(drawn) => drawn,
+                None => return false,
+            },
+            None => None,
+        };
+        let display = &mut self.system.display;
+        display.queued.pop_front();
+        for slot in display.slots.iter_mut().filter(|s| s.state == SlotState::Shown) {
+            slot.state = SlotState::Free;
+        }
+        display.slots[next].state = SlotState::Shown;
+        let (surface, crop, transform) = (display.slots[next].surface, display.slots[next].crop, display.slots[next].transform);
+        let old = std::mem::take(&mut display.frame);
+        let free = display.free_event;
+        // The old picture stays if there is no new one.
+        let (frame, new) = match surface {
+            Some(s) => self.read_surface(s, drawn, crop, mirrored(transform), old),
+            None => (old, false),
+        };
+        self.system.display.frame = frame;
+        if new {
+            self.system.display.shown += 1;
+        }
+        self.signal(free);
+        true
     }
 
     pub(crate) fn signal(&mut self, event: Option<Object>) {
@@ -235,13 +262,12 @@ impl Process {
 
     fn start_screen(&mut self) {
         self.system.display.next_vsync.get_or_insert_with(|| Instant::now() + FRAME_TIME);
+        self.clock_changed = true;
     }
 
     /// Replaces a picture. `false` if the surface cannot be read, and the picture is as before.
-    fn read_surface(&mut self, s: Surface, crop: [i32; 4], mirrored: [bool; 2], mut frame: Frame) -> (Frame, bool) {
+    fn read_surface(&mut self, s: Surface, drawn: Drawn, crop: [i32; 4], mirrored: [bool; 2], mut frame: Frame) -> (Frame, bool) {
         // What the GPU drew is not in guest memory.
-        let at = self.system.nv.address(s.nvmap).and_then(|at| at.checked_add(s.offset as u64));
-        let drawn = at.and_then(|at| self.system.nv.renderer.as_mut()?.image(at));
         if let Some((image, [width, height])) = drawn {
             let (xs, ys) = shown_part((width as usize, height as usize), crop);
             let area = [xs.start, ys.start, xs.len(), ys.len()].map(|v| v as u32);
@@ -569,7 +595,10 @@ fn transact(p: &mut Process, code: u32, mut input: Reader) -> Parcel {
                 slot.crop = std::array::from_fn(|k| info.get(3 + k).map_or(0, |&v| v as i32));
                 slot.transform = info.get(8).copied().unwrap_or(0);
                 slot.state = SlotState::Queued;
-                display.queued.push_back(i);
+                let at = slot.surface.and_then(|s| p.system.nv.address(s.nvmap)?.checked_add(s.offset as u64));
+                // The GPU gets to this after everything that the program had it draw before.
+                let ticket = at.and_then(|at| p.system.nv.gpu.show(at));
+                display.queued.push_back((i, ticket));
             }
             screen(&mut out, display.queued.len());
             status(&mut out, if ok { 0 } else { BAD_VALUE });
@@ -610,7 +639,7 @@ fn transact(p: &mut Process, code: u32, mut input: Reader) -> Parcel {
             if let Some(slot) = display.slots.get_mut(i) {
                 *slot = Slot { surface: surface(&flattened), flattened, ..Slot::default() };
             }
-            display.queued.retain(|&q| q != i);
+            display.queued.retain(|q| q.0 != i);
             status(&mut out, 0);
             let free = display.free_event;
             p.signal(free);

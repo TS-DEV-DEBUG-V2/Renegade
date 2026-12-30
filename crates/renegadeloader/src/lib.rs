@@ -30,9 +30,11 @@
 //! Switch executables: NSO (retail titles) and NRO (homebrew), and the packages that games come in. Input is untrusted,
 //! so every offset is checked.
 
+pub mod addon;
 pub mod data;
 mod lz4;
 pub mod package;
+pub mod update;
 
 /// Far above any real module, this keeps a damaged header from asking for gigabytes.
 const MAX_IMAGE: usize = 1 << 30;

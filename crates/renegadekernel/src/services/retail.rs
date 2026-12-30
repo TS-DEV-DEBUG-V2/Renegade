@@ -33,27 +33,9 @@ use super::Simple;
 use crate::ipc::{Reply, Request, UNKNOWN_COMMAND};
 use crate::Process;
 
-/// `aoc:u`: add-ons, of which there are none.
-pub fn add_ons(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
-    /// Add-ons have the numbers after this one.
-    const BASE: u64 = 0x1000;
-    match request.command {
-        // How many there are, and a list of them.
-        2 | 3 => reply.u32(0),
-        5 => reply.u64(p.program_id + BASE),
-        8 | 10 => {
-            let event = p.new_event(false);
-            reply.copy(event);
-        }
-        // Add-ons that were opened, and whether that is still right.
-        11 | 12 | 50 => {}
-        100 | 101 => reply.service(Simple { name: "aoc purchases", run: purchases }),
-        _ => return Err(UNKNOWN_COMMAND),
-    }
-    Ok(())
-}
+/// Ways to buy add-ons, which are not here.
 
-fn purchases(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
+pub fn purchases(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     const NOTHING_BOUGHT: u32 = 166 | 400 << 9;
     match request.command {
         0 | 1 => {}

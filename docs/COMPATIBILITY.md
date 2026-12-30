@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested with Renegade 0.3.0 on Windows 10, with a GeForce GTX 1660.
+Tested with Renegade 0.3.0 and later builds on Windows 10, with a GeForce GTX 1660.
 
 🟢 playable or does its job · 🟡 starts, but is incomplete, slow or not tested further · 🔴 does not start · ⚪ not tried yet
 
@@ -10,7 +10,7 @@ Tested with Renegade 0.3.0 on Windows 10, with a GeForce GTX 1660.
 | --- | --- | --- |
 | Balatro | 🟡 | Loads in about 15 seconds. Intro and main menu are drawn correctly, mostly at 60 FPS. Playing a whole run is not tested |
 | Super Mario Bros. Wonder | ⚪ | The goal. Needs more of the GPU first |
-| Pokémon Violet | ⚪ | The dream. Needs more of the GPU and several guest cores |
+| Pokémon Violet | ⚪ | The dream. What was known to be missing is there now, apart from films, but nobody has tried it yet |
 
 ## Homebrew
 

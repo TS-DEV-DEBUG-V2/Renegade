@@ -33,6 +33,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use renegadeloader::package::{self, PackageError};
+use renegadeloader::{addon, update};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
@@ -69,6 +70,9 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Program> {
 
 fn visit(folder: &Path, depth: usize, found: &mut Vec<Program>) {
     const DEEPEST: usize = 5;
+    if update::is_update(folder) || addon::is_add_on(folder) {
+        return;
+    }
     if package::is_game_folder(folder) {
         found.push(describe(folder, "Game", 0, None));
         return;
@@ -82,6 +86,9 @@ fn visit(folder: &Path, depth: usize, found: &mut Vec<Program>) {
         if kind.is_dir() && depth < DEEPEST {
             visit(&path, depth + 1, found);
         } else if kind.is_file() {
+            if update::is_update(&path) || addon::is_add_on(&path) {
+                continue;
+            }
             let size = entry.metadata().map_or(0, |m| m.len());
             found.extend(file(&path, size));
         }

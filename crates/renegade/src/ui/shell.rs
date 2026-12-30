@@ -42,6 +42,7 @@ use crate::library::{Cover, Program};
 use crate::settings::{Detail, Network, Played, Saved, Settings};
 use crate::ui::accounts::{self, Pictures};
 use crate::ui::controls::{Controls, Held};
+use crate::ui::github;
 use crate::ui::logo::Logo;
 use crate::ui::menu::while_playing;
 use crate::ui::scene;
@@ -68,6 +69,8 @@ pub enum Action {
     /// For the account with this number.
     ChoosePicture(String),
     ShowData,
+    /// The project on GitHub, in the browser.
+    ShowPage,
     Fullscreen,
     /// Light in another color.
     Light([f32; 3]),
@@ -86,6 +89,7 @@ pub struct Shell {
     since_page: Instant,
     pub controls: Controls,
     pub pictures: Pictures,
+    github: github::Mark,
     entries: Vec<Entry>,
     is_scanning: bool,
     /// Path of the program that is chosen.
@@ -116,6 +120,7 @@ impl Shell {
             since_page: Instant::now(),
             controls: Controls::default(),
             pictures: Pictures::default(),
+            github: github::Mark::default(),
             entries: Vec::new(),
             is_scanning: true,
             chosen: None,
@@ -348,7 +353,7 @@ impl Shell {
             tab.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, self.page == page, name));
             x = rect.right() + 12.0;
         }
-        // On the right: the gamepad, who plays, and full screen.
+        // On the right: the gamepad, the project's page, who plays, and full screen.
         let full = Rect::from_center_size(pos2(area.right() - 26.0, area.center().y), vec2(52.0, 52.0));
         let button = ui.interact(full, ui.id().with("full"), Sense::CLICK).on_hover_text("Full screen (F11)");
         let over = ease_out(ui.ctx().animate_bool_with_time(button.id, button.hovered(), 0.2));
@@ -373,8 +378,18 @@ impl Shell {
                 self.go_to(Page::Settings);
             }
         }
+        let page = user.translate(vec2(-64.0, 0.0));
+        let button = ui.interact(page, ui.id().with("github"), Sense::CLICK).on_hover_text("Renegade on GitHub");
+        let over = ease_out(ui.ctx().animate_bool_with_time(button.id, button.hovered(), 0.2));
+        let face = theme::paint_button(ui, &button, theme::PLAIN);
+        let side = 24.0 + over * 4.0;
+        self.github.paint(ui, Rect::from_center_size(face.center(), vec2(side, side)), theme::mix(DIM, TEXT, over));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Renegade on GitHub"));
+        if button.clicked() {
+            actions.push(Action::ShowPage);
+        }
         if let Some(name) = held.pad.name.as_ref().filter(|_| area.width() > 900.0) {
-            let at = pos2(user.left() - 16.0, area.center().y);
+            let at = pos2(page.left() - 16.0, area.center().y);
             let text = ui.painter().text(at, Align2::RIGHT_CENTER, name, theme::text(14.0), DIM);
             ui.painter().circle_filled(pos2(text.left() - 12.0, area.center().y), 3.5, Color32::from_rgb(110, 230, 140));
         }

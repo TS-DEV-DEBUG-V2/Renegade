@@ -190,6 +190,12 @@ impl Channel {
         }
         (0..self.engines.len()).for_each(|i| self.finish_macro(host, i));
         self.engines.iter_mut().for_each(|e| e.three_d.release(host));
+        self.engines.iter_mut().for_each(|e| e.three_d.counters.correct(host));
+    }
+
+    /// Puts all results in memory, before somebody is told that the work is done.
+    pub fn finish(&mut self, host: &mut dyn Host) {
+        self.settle(host);
     }
 
     fn word(&mut self, host: &mut dyn Host, word: u32) {
@@ -260,8 +266,9 @@ impl Channel {
         }
         // Whatever may look at memory now has to see what shaders wrote.
         let looks = match self.engines[subchannel].class {
-            Class::ThreeD => matches!(method, 0x35e | 0x5f8 | 0xb2 | 0x6c3),
-            Class::Compute => method == 0x6c3,
+            // Draws look for themselves.
+            Class::ThreeD => matches!(method, 0xb2 | 0x6c3 | inline::LAUNCH),
+            Class::Compute | Class::Inline => matches!(method, 0x6c3 | inline::LAUNCH),
             Class::Copy => method == copy::LAUNCH,
             Class::TwoD => method == two_d::LAUNCH,
             _ => false,
@@ -301,7 +308,7 @@ impl Channel {
                 Some(())
             }
             (Class::ThreeD, counters::RESET) => {
-                engine.three_d.counters.reset(value);
+                engine.three_d.counters.reset(host, value);
                 Some(())
             }
             (Class::ThreeD, 0x45..=0x48) => {
@@ -315,7 +322,9 @@ impl Channel {
             }
             // Data for the selected constant buffer.
             (Class::ThreeD, 0x8e4..=0x8f3) => {
-                let done = host.write(address(r, 0x8e1) + r[0x8e3] as u64, &value.to_le_bytes());
+                let at = address(r, 0x8e1) + r[0x8e3] as u64;
+                engine.three_d.settle_for(host, [(at, 4)]);
+                let done = host.write(at, &value.to_le_bytes());
                 engine.registers[0x8e3] = r[0x8e3].wrapping_add(4);
                 done.then_some(())
             }

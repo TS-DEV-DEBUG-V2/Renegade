@@ -46,7 +46,7 @@ const BLOCK: usize = 12;
 const SITE: usize = 8;
 const PATH: usize = 34;
 
-pub(super) struct Cache {
+pub struct Cache {
     folder: PathBuf,
     /// Names the guest code that the blocks belong to.
     key: Option<u64>,
@@ -59,6 +59,20 @@ pub(super) struct Cache {
 impl Jit {
     /// Keeps compiled code in this folder, which should be for one program only.
     pub fn set_cache(&mut self, folder: PathBuf) {
+        self.shared.code().set_cache(folder);
+    }
+
+    /// Writes the code if much of it is new.
+    pub fn save(&mut self, mem: &Memory) {
+        // The guest code may have changed without anyone noticing, and then the file would be wrong for ever.
+        if self.shared.fits(mem) {
+            self.shared.code().save(mem);
+        }
+    }
+}
+
+impl Code {
+    fn set_cache(&mut self, folder: PathBuf) {
         // What it counts is in the code, and has an address.
         if !cfg!(feature = "profile") {
             self.cache = Some(Cache { folder, key: None, known: 0, tries: 16 });
@@ -92,13 +106,13 @@ impl Jit {
         }
     }
 
-    /// Writes the code if much of it is new.
-    pub fn save(&mut self, mem: &Memory) {
+    fn save(&mut self, mem: &Memory) {
+        /// The whole file is written again, so a few more blocks have to wait for others.
         const WORTH: usize = 1000;
+        const SHARE: usize = 16;
         let Some(cache) = &self.cache else { return };
         let (Some(key_then), new) = (cache.key, self.blocks.len().saturating_sub(cache.known)) else { return };
-        // The guest code may have changed without anyone noticing, and then the file would be wrong for ever.
-        if new < WORTH || mem.code_changed() || key(mem, self.features, self.direct) != key_then {
+        if new < WORTH.max(cache.known / SHARE) || key(mem, self.features, self.direct) != key_then {
             return;
         }
         let start = Instant::now();
@@ -146,8 +160,11 @@ impl Jit {
         let at = |data: &[u8]| base + u32::from_le_bytes(data[..4].try_into().unwrap()) as u64;
         let number = |data: &[u8]| u64::from_le_bytes(data[..8].try_into().unwrap());
         self.blocks = block_data.chunks_exact(BLOCK).map(|b| (number(b), at(&b[8..]))).collect();
-        self.sites = site_data.chunks_exact(SITE).map(|s| (at(s), at(&s[4..]))).collect();
-        self.slow_paths = path_data
+        // SAFETY: nobody runs compiled code while it is read.
+        let add_site = |site| unsafe { self.sites.push(site) };
+        site_data.chunks_exact(SITE).map(|s| (at(s), at(&s[4..]))).for_each(add_site);
+        let add_path = |path| unsafe { self.slow_paths.push(path) };
+        path_data
             .chunks_exact(PATH)
             .map(|p| SlowPath {
                 save: p[..9].try_into().unwrap(),
@@ -156,7 +173,7 @@ impl Jit {
                 word: u32::from_le_bytes(p[26..30].try_into().unwrap()),
                 resume: at(&p[30..]),
             })
-            .collect();
+            .for_each(add_path);
         Ok(())
     }
 
@@ -169,11 +186,11 @@ impl Jit {
             tables.extend_from_slice(&pc.to_le_bytes());
             tables.extend_from_slice(&at(*code));
         }
-        for (access, slow) in &self.sites {
+        for (access, slow) in self.sites.iter() {
             tables.extend_from_slice(&at(*access));
             tables.extend_from_slice(&at(*slow));
         }
-        for path in &self.slow_paths {
+        for path in self.slow_paths.iter() {
             tables.extend_from_slice(&path.save);
             tables.extend_from_slice(&path.reload);
             tables.extend_from_slice(&path.pc.to_le_bytes());
@@ -192,13 +209,23 @@ impl Jit {
         // It only gets its name once it is complete.
         let part = path.with_extension("part");
         let mut file = File::create(&part)?;
-        for data in [&header[..], code, &tables] {
+        let (mut slowest, mut place, mut written) = (std::time::Duration::ZERO, 0, 0);
+        for data in [&header[..], code, &tables].into_iter().flat_map(|d| d.chunks(PIECE)) {
+            let start = Instant::now();
             file.write_all(data)?;
+            written += data.len();
+            if start.elapsed() > slowest {
+                (slowest, place) = (start.elapsed(), written);
+            }
         }
+        renegadelog::debug!(Cpu, "Wrote {written} bytes, the slowest piece took {} ms at {place}", slowest.as_millis());
         drop(file);
         fs::rename(part, path)
     }
 }
+
+/// Bytes that are written at once.
+const PIECE: usize = 4 << 20;
 
 fn name(key: u64) -> String {
     format!("{key:016x}.code")
@@ -266,7 +293,7 @@ mod tests {
 
     fn machine() -> (Cpu, Memory) {
         let code = include_bytes!("../../tests/guest/integer.bin");
-        let mut mem = Memory::new();
+        let mem = Memory::new();
         mem.map(CODE, (code.len() as u64).next_multiple_of(0x1000), Perm::RX, 0).unwrap();
         mem.write_forced(CODE, code).unwrap();
         mem.map(DATA, 0x4000, Perm::RW, 0).unwrap();
@@ -278,8 +305,8 @@ mod tests {
 
     /// Runs the program, which checks itself.
     fn run(jit: &mut Jit) -> Memory {
-        let (mut cpu, mut mem) = machine();
-        assert_eq!(jit.run(&mut cpu, &mut mem, 1_000_000), Some(Stop::Svc(0)));
+        let (mut cpu, mem) = machine();
+        assert_eq!(jit.run(&mut cpu, &mem, 1_000_000), Some(Stop::Svc(0)));
         assert_eq!(cpu.x[0], 0);
         mem
     }
@@ -291,12 +318,14 @@ mod tests {
         // Both exist at once, so that they cannot be at the same address.
         let (mut first, mut second, mut third) = (Jit::new().unwrap(), Jit::new().unwrap(), Jit::new().unwrap());
         let mem = run(&mut first);
+        let first = first.shared.code();
         let key_now = key(&mem, first.features, first.direct);
         first.store(&path, key_now).unwrap();
         fs::rename(&path, folder.join(name(key_now))).unwrap();
 
         second.set_cache(folder.clone());
         run(&mut second);
+        let second = second.shared.code();
         assert_eq!(second.cache.as_ref().unwrap().known, first.blocks.len());
         assert_eq!(second.blocks.len(), first.blocks.len(), "nothing had to be compiled");
 
@@ -308,6 +337,7 @@ mod tests {
         fs::write(&path, &data).unwrap();
         third.set_cache(folder.clone());
         run(&mut third);
+        let third = third.shared.code();
         assert_eq!(third.cache.as_ref().unwrap().known, 0);
         assert_eq!(third.blocks.len(), first.blocks.len());
         fs::remove_dir_all(folder).unwrap();
@@ -315,7 +345,7 @@ mod tests {
 
     #[test]
     fn the_key_names_the_code() {
-        let (_, mut mem) = machine();
+        let (_, mem) = machine();
         let features = vector::Features::detect();
         let before = key(&mem, features, true);
         assert_eq!(before, key(&machine().1, features, true));

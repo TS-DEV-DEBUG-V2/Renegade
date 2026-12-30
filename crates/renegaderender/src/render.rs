@@ -42,6 +42,7 @@ mod announcer;
 mod builder;
 mod cache;
 mod compute;
+mod counts;
 mod depths;
 
 pub(crate) use announcer::Announcer;
@@ -133,6 +134,7 @@ struct Waiting {
     has_rows: bool,
     instances: u32,
     indices: std::ops::Range<u32>,
+    group: u64,
 }
 
 enum Resource {
@@ -152,6 +154,8 @@ struct Batch {
     clear_depth: Option<f32>,
     clear_stencil: Option<u8>,
     draws: Vec<Waiting>,
+    /// Groups of draws that end with this.
+    ended: Vec<u64>,
     /// Whether anything in it changes the depth buffer.
     writes_depth: bool,
     uniforms: Vec<u8>,
@@ -176,6 +180,7 @@ pub struct GpuRenderer {
     versions: u64,
     batch: Batch,
     jobs: compute::Jobs,
+    counts: counts::Counts,
     copier: depths::DepthCopier,
     fill: Arc<Program>,
     readback: Option<wgpu::Buffer>,
@@ -324,6 +329,7 @@ impl GpuRenderer {
             versions: 0,
             batch: Batch::default(),
             jobs: Default::default(),
+            counts: Default::default(),
             copier: Default::default(),
             fill: Arc::new(fill),
             readback: None,
@@ -412,10 +418,18 @@ impl GpuRenderer {
     fn flush(&mut self) {
         let mut batch = std::mem::take(&mut self.batch);
         // Those that the host does not take are left out.
-        batch.draws.retain(|d| self.builder.get(&d.pipeline).is_some());
+        let mut left_out: Vec<u64> = Vec::new();
+        batch.draws.retain(|d| {
+            let is_there = self.builder.get(&d.pipeline).is_some();
+            if !is_there && d.group != 0 {
+                left_out.push(d.group);
+            }
+            is_there
+        });
         renegadelog::counts::DRAWS.add(batch.draws.len() as u64);
         let clears = batch.clear_color.is_some() || batch.clear_depth.is_some() || batch.clear_stencil.is_some();
         if batch.draws.is_empty() && !clears {
+            self.sent(None, batch.ended, left_out);
             return;
         }
         self.versions += 1;
@@ -441,6 +455,13 @@ impl GpuRenderer {
         let indices = buffer("indices", &index_bytes, wgpu::BufferUsages::INDEX);
         let groups: Vec<_> = batch.draws.iter().map(|d| self.bind(d, &uniforms)).collect();
 
+        let counting = counts::Counting::new(&self.device, batch.draws.iter().map(|d| d.group));
+        let numbers = counting.as_ref().map(|c| c.1.clone());
+        for (draw, number) in batch.draws.iter().zip(numbers.iter().flatten()) {
+            if draw.group != 0 && number.is_none() {
+                left_out.push(draw.group);
+            }
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let color = |[r, g, b, a]: [f32; 4]| wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: a as f64 };
@@ -472,10 +493,22 @@ impl GpuRenderer {
                         store: wgpu::StoreOp::Store,
                     }),
                 }),
+                occlusion_query_set: counting.as_ref().map(|c| &c.0.set),
                 ..Default::default()
             });
+            let mut counted = None;
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            for (draw, group) in batch.draws.iter().zip(&groups) {
+            for (i, (draw, group)) in batch.draws.iter().zip(&groups).enumerate() {
+                let number = numbers.as_ref().and_then(|n| n[i]);
+                if number != counted {
+                    if counted.is_some() {
+                        pass.end_occlusion_query();
+                    }
+                    if let Some(number) = number {
+                        pass.begin_occlusion_query(number);
+                    }
+                    counted = number;
+                }
                 pass.set_pipeline(self.render_pipeline(draw));
                 pass.set_bind_group(0, group, &[]);
                 let [x, y, w, h] = draw.area;
@@ -490,8 +523,16 @@ impl GpuRenderer {
                 }
                 pass.draw_indexed(draw.indices.clone(), 0, 0..draw.instances);
             }
+            if counted.is_some() {
+                pass.end_occlusion_query();
+            }
         }
+        let counting = counting.map(|(c, _)| {
+            let buffer = self.resolve(&mut encoder, &c);
+            (c, buffer)
+        });
         self.queue.submit([encoder.finish()]);
+        self.sent(counting, batch.ended, left_out);
     }
 
     fn render_pipeline<'a>(&self, draw: &'a Waiting) -> &'a wgpu::RenderPipeline {
@@ -715,6 +756,7 @@ impl Renderer for GpuRenderer {
             instances: 1,
             vertices: Vec::new(),
             indices: vec![0, 1, 2],
+            group: 0,
         });
     }
 
@@ -797,6 +839,7 @@ impl Renderer for GpuRenderer {
             has_rows: !draw.rows.is_empty(),
             instances: draw.instances,
             indices: first..batch.indices.len() as u32,
+            group: draw.group,
         });
         if !draw.images.is_empty() {
             self.flush();
@@ -807,8 +850,20 @@ impl Renderer for GpuRenderer {
         self.run(job);
     }
 
-    fn storage(&mut self, at: u64, size: u32) -> Option<Vec<u8>> {
-        self.read_storage(at, size)
+    fn storage(&mut self, buffers: &[(u64, u32)]) -> Vec<Option<Vec<u8>>> {
+        self.read_storage(buffers)
+    }
+
+    fn can_count(&self) -> bool {
+        true
+    }
+
+    fn end_count(&mut self, group: u64) {
+        self.batch.ended.push(group);
+    }
+
+    fn is_seen(&mut self, group: u64) -> Option<bool> {
+        self.is_group_seen(group)
     }
 
     fn upload(&mut self, key: TextureKey, data: &[u8]) {

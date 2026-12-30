@@ -37,12 +37,24 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::data::{Data, Piece};
+use crate::update::Patch;
 
 /// What a game consists of for the kernel.
 pub struct Package {
     /// The executables and `main.npdm`, by name.
     pub programs: Vec<(String, Piece)>,
     pub data: Option<Data>,
+    /// The part of the file with the data and its hashes, which updates refer to.
+    pub(crate) section: Option<Piece>,
+    /// Only in updates.
+    pub(crate) patch: Option<Patch>,
+}
+
+impl Package {
+    /// Whether it only has what changed, and cannot run without the game.
+    pub fn is_update(&self) -> bool {
+        self.patch.is_some()
+    }
 }
 
 #[derive(Debug)]
@@ -76,16 +88,16 @@ impl From<io::Error> for PackageError {
 
 type Result<T> = std::result::Result<T, PackageError>;
 
-fn word(bytes: &[u8], at: usize) -> u32 {
+pub(crate) fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn long(bytes: &[u8], at: usize) -> u64 {
+pub(crate) fn long(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
 /// The files of a PFS0 or HFS0 partition. `None` if it is neither.
-fn partition(piece: &Piece) -> Result<Option<Vec<(String, Piece)>>> {
+pub(crate) fn partition(piece: &Piece) -> Result<Option<Vec<(String, Piece)>>> {
     const HEADER: u64 = 0x10;
     const MOST_FILES: u64 = 0x1_0000;
     const MOST_NAMES: u64 = 0x100_0000;
@@ -117,7 +129,7 @@ fn partition(piece: &Piece) -> Result<Option<Vec<(String, Piece)>>> {
 }
 
 /// The partitions of a game card. Some copies have the card's keys in front.
-fn card(piece: &Piece) -> Result<Option<Vec<(String, Piece)>>> {
+pub(crate) fn card(piece: &Piece) -> Result<Option<Vec<(String, Piece)>>> {
     const MAGIC_AT: u64 = 0x100;
     const PARTITIONS_AT: usize = 0x30;
     const KEYS_SIZE: u64 = 0x1000;
@@ -148,7 +160,7 @@ fn content(piece: &Piece) -> Result<Option<Package>> {
     if header[0x205] != PROGRAM {
         return Ok(None);
     }
-    let mut package = Package { programs: Vec::new(), data: None };
+    let mut package = Package { programs: Vec::new(), data: None, section: None, patch: None };
     for i in 0..4 {
         let place = 0x240 + i * 0x10;
         let (start, end) = (word(&header, place) as u64 * UNIT, word(&header, place + 4) as u64 * UNIT);
@@ -171,11 +183,16 @@ fn content(piece: &Piece) -> Result<Option<Package>> {
             }
             DATA => {
                 const DATA_HEADER: u64 = 0x50;
+                package.patch = Patch::new(&section, info)?;
+                if package.is_update() {
+                    continue;
+                }
                 let data = inner(0x90)?;
                 if data.bytes(0, 8).map_err(|_| DAMAGED)? != DATA_HEADER.to_le_bytes() {
                     return Err(PackageError::Encrypted);
                 }
                 package.data = Some(Data::image(data));
+                package.section = Some(section);
             }
             _ => {}
         }
@@ -224,7 +241,7 @@ pub fn open_folder(path: &Path) -> Result<Package> {
     } else {
         None
     };
-    Ok(Package { programs: files, data })
+    Ok(Package { programs: files, data, section: None, patch: None })
 }
 
 /// Opens an NSP, XCI or NCA file.
@@ -243,7 +260,7 @@ pub fn open(path: &Path) -> Result<Package> {
     };
     // Some programs are packed without the layer in between.
     if files.iter().any(|(name, _)| name == "main.npdm") {
-        return Ok(Package { programs: files, data: None });
+        return Ok(Package { programs: files, data: None, section: None, patch: None });
     }
     let mut encrypted = false;
     for (name, piece) in &files {

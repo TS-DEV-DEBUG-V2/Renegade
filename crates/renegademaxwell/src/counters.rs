@@ -28,7 +28,14 @@
 // ==================================================================================================
 
 //! What the GPU counts while it draws, and draws that depend on it. Programs ask how much of an object could be seen, and
-//! leave it out if that is nothing. Here everything counts as seen: too much is drawn rather than too little.
+//! leave it out if that is nothing.
+//!
+//! The host only knows that some time later, and waiting for it would cost far more than it saves. So a report first says
+//! that everything was seen, and is corrected as soon as the host knows better. Whoever looks too early draws too much, and
+//! never too little.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{address, release, Host, Registers};
 
@@ -40,8 +47,25 @@ const CONDITION: usize = 0x554;
 /// Starts a count over.
 pub const RESET: usize = 0x54c;
 
+/// Something that decides about later reports.
+enum Event {
+    /// Draws that were counted together, with how many samples they have if they were seen.
+    Group(u64, u64),
+    Reset,
+    /// Where a count was put, how many bytes, and what it says now.
+    Report { at: u64, size: usize, value: u64 },
+}
+
 #[derive(Default)]
 pub struct Counters {
+    /// Whether anybody ever asked for samples.
+    is_wanted: bool,
+    /// The number of the draws that are counted together now, and their samples.
+    group: u64,
+    in_group: u64,
+    /// What is not corrected yet, and the right count before that.
+    events: VecDeque<Event>,
+    right: u64,
     samples: u64,
     vertices: u64,
     primitives: u64,
@@ -69,23 +93,94 @@ fn primitives(topology: u32, vertices: u64) -> u64 {
 impl Counters {
     pub fn add(&mut self, r: &Registers, vertices: u32) {
         let (w, h) = (r[AREA] >> 16, r[AREA + 1] >> 16);
-        self.samples += (w as u64 * h as u64).max(1);
+        let samples = (w as u64 * h as u64).max(1);
+        self.samples += samples;
+        self.in_group += samples;
         self.vertices += vertices as u64;
         self.primitives += primitives(r[TOPOLOGY], vertices as u64);
     }
 
-    pub fn reset(&mut self, which: u32) {
+    pub fn reset(&mut self, host: &mut dyn Host, which: u32) {
         const SAMPLES: u32 = 1;
         const PRIMITIVES: u32 = 0x12;
         match which {
-            SAMPLES => self.samples = 0,
+            SAMPLES => {
+                if self.is_wanted {
+                    if let Some(renderer) = host.renderer().filter(|_| self.group != 0) {
+                        renderer.end_count(self.group);
+                        self.events.push_back(Event::Group(self.group, 0));
+                    }
+                    self.events.push_back(Event::Reset);
+                }
+                (self.samples, self.group, self.in_group) = (0, 0, 0);
+            }
             PRIMITIVES => self.primitives = 0,
             _ => {}
         }
     }
 
+    /// The number for a draw now. 0 if nobody asks for counts.
+    pub fn group(&mut self) -> u64 {
+        // Several of these can use the same renderer.
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        if self.is_wanted && self.group == 0 {
+            self.group = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+        }
+        self.group
+    }
+
+    fn report_samples(&mut self, host: &mut dyn Host, at: u64, size: usize) {
+        const MOST_EVENTS: usize = 1 << 16;
+        let Some(renderer) = host.renderer().filter(|r| r.can_count()) else { return };
+        // Until the first report, draws were not counted.
+        if !self.is_wanted {
+            self.is_wanted = true;
+            self.right = self.samples;
+        } else if self.group != 0 {
+            renderer.end_count(self.group);
+            self.events.push_back(Event::Group(self.group, self.in_group));
+        } else {
+            // Draws that never got to the host.
+            self.right_later(self.in_group);
+        }
+        (self.group, self.in_group) = (0, 0);
+        if self.events.len() < MOST_EVENTS {
+            self.events.push_back(Event::Report { at, size, value: self.samples });
+        }
+    }
+
+    fn right_later(&mut self, samples: u64) {
+        if samples != 0 {
+            self.events.push_back(Event::Group(0, samples));
+        }
+    }
+
+    /// Corrects the reports that the host knows about by now.
+    pub fn correct(&mut self, host: &mut dyn Host) {
+        while let Some(event) = self.events.front() {
+            match *event {
+                Event::Group(0, samples) => self.right += samples,
+                Event::Group(group, samples) => match host.renderer().map(|r| r.is_seen(group)) {
+                    Some(None) => return,
+                    Some(Some(false)) => {}
+                    Some(Some(true)) | None => self.right += samples,
+                },
+                Event::Reset => self.right = 0,
+                Event::Report { at, size, value } => {
+                    let mut now = [0; 8];
+                    // The program may use the place for something else already.
+                    let is_same = host.read(at, &mut now[..size]) && now[..size] == value.to_le_bytes()[..size];
+                    if is_same && self.right != value {
+                        host.write(at, &self.right.to_le_bytes()[..size]);
+                    }
+                }
+            }
+            self.events.pop_front();
+        }
+    }
+
     /// The semaphore of the 3D and compute engines, which can also report these.
-    pub fn report(&self, r: &Registers, host: &mut dyn Host, value: u32) {
+    pub fn report(&mut self, r: &Registers, host: &mut dyn Host, value: u32) {
         const RELEASE: u32 = 0;
         const COUNTER: u32 = 2;
         let at = address(r, 0x6c0);
@@ -98,7 +193,12 @@ impl Counters {
         };
         match value & 3 {
             RELEASE => release(host, at, r[0x6c2] as u64, short),
-            COUNTER => release(host, at, count, short),
+            COUNTER => {
+                release(host, at, count, short);
+                if value >> 23 & 0x1f == 2 {
+                    self.report_samples(host, at, if short { 4 } else { 8 });
+                }
+            }
             _ => {}
         }
     }
@@ -173,7 +273,7 @@ mod tests {
         assert!(wanted(0x20, 3) && !wanted(0x20, 4) && !wanted(0x30, 3) && wanted(0x30, 4));
         assert!(!wanted(0x20, 2) && wanted(0x40, 2) && !wanted(0x20, 0) && wanted(0x20, 1));
         assert_eq!((counters.primitives, counters.vertices), (2, 6));
-        counters.reset(1);
+        counters.reset(&mut memory, 1);
         assert_eq!(counters.samples, 0);
     }
 }

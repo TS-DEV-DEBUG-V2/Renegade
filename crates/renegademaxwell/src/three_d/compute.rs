@@ -59,6 +59,7 @@ impl ThreeD {
 
     fn try_launch(&mut self, r: &Registers, host: &mut dyn Host) -> Result<(), String> {
         let mut data = [0; 256];
+        self.settle_for(host, [((r[0xad] as u64) << 8, data.len() as u64)]);
         if !host.read((r[0xad] as u64) << 8, &mut data) {
             return Err("no description".into());
         }
@@ -77,6 +78,8 @@ impl ThreeD {
             let buffer = (((high & 0xff) as u64) << 32 | low as u64, high >> 15);
             self.constants[5][i] = if is_there { buffer } else { (0, 0) };
         }
+        let constants = self.constants[5];
+        self.settle_for(host, constants.iter().map(|&(at, size)| (at, size as u64)));
         let shader = self.shader_at(host, Stage::Compute, address(r, 0x582).wrapping_add(word(8) as u64))?;
         let stages = [(Stage::Compute, &*shader.1)];
 

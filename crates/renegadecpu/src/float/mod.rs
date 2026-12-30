@@ -157,7 +157,7 @@ fn float_imm(size: u32, imm: u32) -> u64 {
     if size == 3 { v.to_bits() } else { (v as f32).to_bits() as u64 }
 }
 
-pub fn execute(cpu: &mut Cpu, mem: &mut Memory, w: u32) -> Result<(), Stop> {
+pub fn execute(cpu: &mut Cpu, mem: &Memory, w: u32) -> Result<(), Stop> {
     let done = if bits(w, 25, 5) == 0b00110 {
         structures(cpu, mem, w)?
     } else if bits(w, 24, 5) == 0b11110 && !bit(w, 30) && !bit(w, 29) {
@@ -1159,7 +1159,7 @@ fn by_element(cpu: &mut Cpu, w: u32, scalar: bool) -> Option<()> {
 
 // LD1 to LD4 and ST1 to ST4.
 
-fn structures(cpu: &mut Cpu, mem: &mut Memory, w: u32) -> Result<Option<()>, Stop> {
+fn structures(cpu: &mut Cpu, mem: &Memory, w: u32) -> Result<Option<()>, Stop> {
     let (rt, rn, rm) = (reg(w, 0), reg(w, 5), reg(w, 16));
     let (q, single_lane, post, load) = (bit(w, 30), bit(w, 24), bit(w, 23), bit(w, 22));
     if bit(w, 31) || !post && rm != 0 {

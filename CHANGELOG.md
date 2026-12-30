@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Everything that was known to stand in the way of large games such as Pokémon Violet. None of it was tried with such a game yet.
+
+### Added
+
+- Game updates: `game.update.nsp` next to a game, or a folder `update` inside of its folder
+- Add-ons (DLC): `game.dlc.nsp`, or a folder `dlc`
+- The threads of a program run on up to four threads of this computer at once. `--cores` says how many
+- Shaders: tessellation, programs with two vertex shaders, and floats of 64 bits
+- The GPU counts what could really be seen, without waiting for it
+- Sound: splitters, effects (echo, halls, filters, limiters, compressors, and sound that programs change themselves), and
+  lists that only have the mixes that changed, without which later games would be silent
+- Lists of saves, and devices for films. Films are not decoded yet and stay dark
+- A button for Renegade's page on GitHub in the launcher
+
+### Fixed
+
+- Results of compute programs reach the CPU before it is told that the work is done
+- Draws wait for results of compute programs only if they read them, and for all of them at once
+
 ## 0.3.0 - 2026-12-30
 
 ### Added

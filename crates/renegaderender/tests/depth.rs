@@ -91,6 +91,7 @@ fn draw(program: &Arc<Program>, targets: &[Target], depth: Option<(Compare, bool
         instances: 1,
         vertices: Vec::new(),
         indices: vec![0, 1, 2],
+        group: 0,
     }
 }
 

@@ -46,6 +46,7 @@ mod geometry;
 pub mod repeat;
 mod packed;
 mod spread;
+mod stages;
 mod storage;
 mod vertices;
 
@@ -65,10 +66,13 @@ pub struct ThreeD {
     constants: [[(u64, u32); CONSTANT_BUFFERS]; STAGES],
     /// Programs by address and stage.
     shaders: HashMap<(u64, Stage), Compiled>,
+    /// Vertex programs of two parts, by the addresses of both.
+    doubles: HashMap<[u64; 2], stages::Double>,
     /// How many shaders were translated.
     translated: usize,
-    /// By the numbers of the vertex, geometry and fragment shaders, and the corners of what goes into the second.
-    programs: HashMap<([usize; 3], u32, Purpose), Arc<Program>>,
+    /// By the numbers of the vertex and fragment shaders and those between them, the corners of what goes into these, and
+    /// what they make of patches.
+    programs: HashMap<([usize; 4], u32, Option<shader::Grid>, Purpose), Arc<Program>>,
     compute_programs: HashMap<(usize, Purpose, shader::Group), Arc<Program>>,
     storage: storage::Buffers,
     /// When textures were last looked at, and the hash of what they held.
@@ -161,6 +165,7 @@ impl ThreeD {
         if host.renderer().is_none() {
             return;
         }
+        self.settle_for_draw(r, host, indexed);
         if !crate::counters::is_wanted(r, host) {
             return;
         }
@@ -181,13 +186,16 @@ impl ThreeD {
         if vertices.is_empty() {
             return Ok(());
         }
-        if let Some(sub) = [0x800, 0x820, 0x830].iter().position(|&s| r[s] & 1 != 0 && s != 0x820) {
-            return Err(format!("a program with an additional stage ({sub})"));
-        }
         let restart = (r[0x591] & 1 != 0 && indexed).then_some(r[0x592]);
-        let has_geometry = r[0x840] & 1 != 0;
+        let has_grid = r[0x830] & 1 != 0;
+        // Whether there are stages between vertices and pixels.
+        let has_middle = has_grid || r[0x840] & 1 != 0;
         let (mut topology, mut corners) = (Topology::Triangles, 0);
-        let list = if has_geometry {
+        let list = if has_grid {
+            let (count, list) = stages::patches(r, &vertices, restart)?;
+            corners = count;
+            list
+        } else if has_middle {
             let (count, list) = geometry::assemble_for(r[0x586] & 0xffff, &vertices, restart)?;
             corners = count;
             list
@@ -201,13 +209,12 @@ impl ThreeD {
             return Ok(());
         }
 
-        let vertex = self.shader(r, host, Stage::Vertex, 0x810)?;
+        let vertex = self.vertex_shader(r, host)?;
         let fragment = self.shader(r, host, Stage::Fragment, 0x850)?;
-        let geometry = if has_geometry { Some(self.shader(r, host, Stage::Geometry, 0x840)?) } else { None };
-        let mut stages = vec![(Stage::Vertex, &*vertex.1), (Stage::Fragment, &*fragment.1)];
-        if let Some((_, shader)) = &geometry {
-            stages.insert(1, (Stage::Geometry, &**shader));
-        }
+        let middle = self.middle(r, host)?;
+        let mut stages = vec![(Stage::Vertex, &*vertex.1)];
+        stages.extend(middle.stages());
+        stages.push((Stage::Fragment, &*fragment.1));
         // Without a target there can still be something that shaders write to.
         let writes = stages.iter().any(|(_, s)| !s.images.is_empty() || s.uses_storage().1);
         let [x, y, w, h] = viewport_area(r);
@@ -238,11 +245,10 @@ impl ThreeD {
             alpha: if r[0x4bb] & 1 != 0 { Some(comparison(r[0x4c5])?) } else { None },
             images: images.iter().map(|i: &TextureKey| i.format).collect(),
         };
-        let numbers = [vertex.0, geometry.as_ref().map_or(0, |g| g.0), fragment.0];
-        let program = self.programs.entry((numbers, corners, purpose));
-        let link = |key: &(_, _, Purpose)| {
-            let geometry = geometry.as_ref().map(|g| (&*g.1, corners));
-            Arc::new(shader::link_all(&vertex.1, geometry, &fragment.1, &key.2))
+        let ([one, two], grid) = middle.numbers();
+        let program = self.programs.entry(([vertex.0, one, two, fragment.0], corners, grid, purpose));
+        let link = |key: &(_, _, _, Purpose)| {
+            Arc::new(shader::link_all(&vertex.1, middle.for_link(corners), &fragment.1, &key.3))
         };
         let program = program.or_insert_with_key(link).clone();
 
@@ -263,7 +269,7 @@ impl ThreeD {
             let a = r[0x458 + attribute as usize];
             a >> 6 & 1 == 0 && r[0x620 + (a & 0x1f) as usize] & 1 != 0
         };
-        let (once, each): (Vec<u32>, Vec<u32>) = attributes.iter().partition(|a| !has_geometry && is_instanced(a));
+        let (once, each): (Vec<u32>, Vec<u32>) = attributes.iter().partition(|a| middle.is_none() && is_instanced(a));
         let instanced = (0..).zip(&program.attributes).filter(|(_, a)| once.contains(a)).map(|(i, _)| 1 << i).sum();
         let mut vertices = fetch(r, host, &each, numbers, instance)?;
         let rows = fetch(r, host, &once, 0..1, instance)?;
@@ -280,7 +286,14 @@ impl ThreeD {
         }
         let textures: Vec<_> = found.iter().map(|f| (f.key, f.sampler)).collect();
         let mut storage = self.storage(host, &stages, &mut constants[0]);
-        if let Some(description) = geometry.as_ref().and_then(|g| g.1.geometry) {
+        if let stages::Middle::Tessellation { control, grid, .. } = &middle {
+            let (buffer, points) = stages::grids(r, *grid, control.is_some(), corners, &indices, &vertices, self.instance);
+            storage.push(buffer);
+            (topology, indices) = (grid.topology, points);
+            vertices.clear();
+        }
+        let description = if let stages::Middle::Geometry(g) = &middle { g.1.geometry } else { None };
+        if let Some(description) = description {
             storage.push(geometry::pulled(&indices, &vertices, self.instance));
             topology = description.topology;
             indices = (0..list.len() as u32 / corners * description.vertices()).collect();
@@ -326,7 +339,7 @@ impl ThreeD {
         };
         let blend_constant = std::array::from_fn(|i| float(r, 0x4c7 + i));
         // Only simple draws can wait for more instances.
-        let is_simple = steps.len() == 1 && !has_geometry && !writes;
+        let is_simple = steps.len() == 1 && middle.is_none() && !writes;
         for step in steps {
             let draw_setup = setup(r, step.size, ids, step.layer);
             constants[0][..draw_setup.len()].copy_from_slice(&draw_setup);
@@ -347,6 +360,7 @@ impl ThreeD {
                 rows: rows.clone(),
                 instances: 1,
                 indices: indices.clone(),
+                group: self.counters.group(),
             };
             // The renderer has what is in them from now on.
             storage.iter_mut().for_each(|s| s.data = None);
@@ -366,6 +380,8 @@ impl ThreeD {
     fn read_constants(&self, host: &dyn Host, stage: Stage, buffer: u32, from: u32, size: usize) -> Vec<u8> {
         let stage = match stage {
             Stage::Vertex => 0,
+            Stage::Control => 1,
+            Stage::Evaluation => 2,
             Stage::Geometry => 3,
             Stage::Fragment => 4,
             Stage::Compute => 5,
@@ -397,15 +413,7 @@ impl ThreeD {
             }
         }
         const PIECE: usize = 0x100;
-        const MOST: usize = 0x1_0000;
-        let mut code = Vec::new();
-        while code.len() < MOST {
-            let mut piece = [0; PIECE];
-            if !host.read(from + code.len() as u64, &mut piece) {
-                break;
-            }
-            code.extend_from_slice(&piece);
-        }
+        let mut code = code_at(host, from);
         // Compute programs start without a header.
         let missing = if stage == Stage::Compute { shader::HEADER_SIZE } else { 0 };
         let whole: Vec<u8> = std::iter::repeat_n(0, missing).chain(code.iter().copied()).collect();
@@ -639,6 +647,7 @@ impl ThreeD {
         key: TextureKey,
         unpack: impl FnOnce(&[u8]) -> Result<Vec<u8>, String>,
     ) -> Result<(), String> {
+        self.settle_for(host, [(at, raw as u64)]);
         let known = self.textures.get(&key).copied();
         if known.is_some_and(|(epoch, _)| epoch == self.epoch) {
             return Ok(());
@@ -664,6 +673,21 @@ impl ThreeD {
         }
         Ok(())
     }
+}
+
+/// Memory from the start of a program to somewhere behind its end.
+fn code_at(host: &dyn Host, from: u64) -> Vec<u8> {
+    const PIECE: usize = 0x100;
+    const MOST: usize = 0x1_0000;
+    let mut code = Vec::new();
+    while code.len() < MOST {
+        let mut piece = [0; PIECE];
+        if !host.read(from + code.len() as u64, &mut piece) {
+            break;
+        }
+        code.extend_from_slice(&piece);
+    }
+    code
 }
 
 /// A texture that a shader uses in a draw.

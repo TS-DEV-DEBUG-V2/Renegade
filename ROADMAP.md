@@ -33,18 +33,21 @@ only then Wonder.
 - Longer traces of compiled code, and loops that keep guest registers in host registers
 - Opus, accounts, rumble, motion, an on-screen keyboard, and services for parts of the console that nobody uses
 - GPU counters, draws that depend on them, and shaders that jump by a table
+- The guest's cores on several host cores
+- Counters of what can really be seen, corrected later without waiting, and results of compute programs in time for the CPU
+- Tessellation, programs with two vertex shaders, and floats of 64 bits. Tessellation together with a geometry program is not
+  done, control programs share out at most 16 parts on a side, and fractional spacing uses equal parts
+- Updates and add-ons of games, sound effects and splitters
 
 ## Next
 
 1. **More homebrew**: run more programs, and fix what breaks.
 2. **Speed of drawing with the CPU**: vector registers kept in host registers. hbmenu draws this way, and gets about 27
    frames per second.
-3. **GPU**: counters that count what can really be seen, where everything counts as seen now, and results of compute
-   programs that the CPU sees at once.
-4. **Shaders**: the tessellation stages, programs with two vertex shaders, floats of 64 bits, and video instructions.
-   Check: Wonder's first frames.
-5. **Services**: sound effects, sound on Linux, and what else Wonder asks for.
-6. **Speed**: the guest's cores on several host cores.
+3. **Films**: decoding what the console's video chip does. Such films stay dark now.
+4. **Shaders**: video instructions, and the limits of tessellation above. Check: Wonder's first frames.
+5. **Services**: sound on Linux, and what else Wonder asks for.
+6. **Real games**: updates, add-ons and all that was only checked with small tests so far.
 
 ## Other hosts
 

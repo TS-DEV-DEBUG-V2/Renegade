@@ -29,6 +29,8 @@
 
 //! The portable interpreter. It defines the behaviour every JIT is tested against.
 
+use std::sync::atomic::{fence, Ordering};
+
 use crate::decode::{decode, Addr, Binary, Field, Inst, Kind, Logic, Operand, Shift, Unary, Wide};
 use crate::mem::{Fault, Memory};
 use crate::{Cpu, Exclusive, Flags, Stop, SP};
@@ -54,7 +56,7 @@ impl From<Fault> for Stop {
 }
 
 /// Runs up to `limit` instructions. `None` means that the limit was reached.
-pub fn run(cpu: &mut Cpu, mem: &mut Memory, limit: u64) -> Option<Stop> {
+pub fn run(cpu: &mut Cpu, mem: &Memory, limit: u64) -> Option<Stop> {
     for _ in 0..limit {
         let word = match mem.read(cpu.pc) {
             Ok(bytes) => u32::from_le_bytes(bytes),
@@ -187,7 +189,7 @@ fn load(mem: &Memory, addr: u64, size: u8) -> Result<u128, Fault> {
     })
 }
 
-fn store(mem: &mut Memory, addr: u64, size: u8, v: u128) -> Result<(), Fault> {
+fn store(mem: &Memory, addr: u64, size: u8, v: u128) -> Result<(), Fault> {
     match size {
         0 => mem.write(addr, (v as u8).to_le_bytes()),
         1 => mem.write(addr, (v as u16).to_le_bytes()),
@@ -204,7 +206,7 @@ fn join(size: u8, low: u64, high: u64) -> u128 {
 }
 
 /// Runs one instruction and moves PC. State is unchanged if it faults.
-pub fn execute(cpu: &mut Cpu, mem: &mut Memory, inst: Inst) -> Result<(), Stop> {
+pub fn execute(cpu: &mut Cpu, mem: &Memory, inst: Inst) -> Result<(), Stop> {
     let pc = cpu.pc;
     let mut next = pc.wrapping_add(4);
     match inst {
@@ -438,11 +440,9 @@ pub fn execute(cpu: &mut Cpu, mem: &mut Memory, inst: Inst) -> Result<(), Stop> 
             let at = cpu.x[rn as usize];
             let total = size + pair as u8;
             let last = cpu.exclusive;
-            let held = last.at == at && last.bytes == 1 << total && load(mem, at, total)? == last.value;
-            if held {
-                let v = if pair { join(size, cpu.r(rt), cpu.r(rt2)) } else { cpu.r(rt) as u128 };
-                store(mem, at, total, v)?;
-            }
+            let v = if pair { join(size, cpu.r(rt), cpu.r(rt2)) } else { cpu.r(rt) as u128 };
+            // Others may write in between, so this has to be one step.
+            let held = last.at == at && last.bytes == 1 << total && mem.compare_exchange(at, last.bytes, last.value, v)?;
             cpu.exclusive = Exclusive::default();
             cpu.set(rs, !held as u64);
         }
@@ -453,6 +453,11 @@ pub fn execute(cpu: &mut Cpu, mem: &mut Memory, inst: Inst) -> Result<(), Stop> 
         }
         Inst::Brk(n) => return Err(Stop::Break(n)),
         Inst::Nop => {}
+        Inst::Barrier => fence(Ordering::SeqCst),
+        Inst::StoreRelease { size, rt, rn } => {
+            store(mem, cpu.x[rn as usize], size, cpu.r(rt) as u128)?;
+            fence(Ordering::SeqCst);
+        }
         Inst::ClearExclusive => cpu.exclusive = Exclusive::default(),
         Inst::ZeroCacheLine { rt } => mem.write(cpu.r(rt) & !(CACHE_LINE - 1), [0; CACHE_LINE as usize])?,
         Inst::ReadSystem { reg, rt } => {

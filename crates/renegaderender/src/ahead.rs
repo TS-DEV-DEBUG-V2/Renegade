@@ -29,8 +29,8 @@
 
 //! A renderer on a thread of its own, so that the guest goes on while its last picture is still being drawn.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -51,7 +51,10 @@ enum Job {
     Clear(Clear),
     Draw(Draw),
     Compute(Compute),
-    Storage(u64, u32, SyncSender<Option<Vec<u8>>>),
+    Storage(Vec<(u64, u32)>, SyncSender<Vec<Option<Vec<u8>>>>),
+    EndCount(u64),
+    /// Hands over which groups of draws were seen.
+    Counts,
     Upload(TextureKey, Vec<u8>),
     Compose(TextureKey, Vec<Part>),
     Written(u64, u64),
@@ -88,6 +91,9 @@ pub struct AheadRenderer {
     depths: BTreeSet<u64>,
     /// Pictures that may not be ready. Usually only the one before.
     last: Vec<Arc<Late>>,
+    /// Which groups of draws were seen, as far as that is known.
+    seen: HashMap<u64, bool>,
+    counts: Receiver<Vec<(u64, bool)>>,
     /// When the guest asked for the one before.
     asked: Instant,
     announcer: Announcer,
@@ -104,13 +110,16 @@ impl AheadRenderer {
     pub fn with(device: wgpu::Device, queue: wgpu::Queue, builder: Arc<Builder>) -> Option<AheadRenderer> {
         let (jobs, waiting) = sync_channel(MOST_WAITING);
         let renderer = GpuRenderer::with(device, queue, builder.clone());
-        let work = move || run(renderer, waiting);
+        let (tell, counts) = channel();
+        let work = move || run(renderer, waiting, tell);
         std::thread::Builder::new().name("renderer".into()).spawn(work).ok()?;
         Some(AheadRenderer {
             jobs,
             targets: BTreeMap::new(),
             depths: BTreeSet::new(),
             last: Vec::new(),
+            seen: HashMap::new(),
+            counts,
             asked: Instant::now(),
             announcer: Announcer::new(builder),
         })
@@ -127,14 +136,21 @@ impl AheadRenderer {
 }
 
 /// Ends when the guest drops its side.
-fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>) {
+fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>, counts: Sender<Vec<(u64, bool)>>) {
     for job in jobs {
         match job {
             Job::Clear(clear) => renderer.clear(clear),
             Job::Draw(draw) => renderer.draw(draw),
             Job::Compute(job) => renderer.compute(job),
-            Job::Storage(at, size, answer) => {
-                let _ = answer.send(renderer.storage(at, size));
+            Job::Storage(buffers, answer) => {
+                let _ = answer.send(renderer.storage(&buffers));
+            }
+            Job::EndCount(group) => renderer.end_count(group),
+            Job::Counts => {
+                let new = renderer.collect_counts();
+                if !new.is_empty() {
+                    let _ = counts.send(new);
+                }
             }
             Job::Upload(key, data) => renderer.upload(key, &data),
             Job::Compose(key, parts) => renderer.compose(key, &parts),
@@ -188,10 +204,27 @@ impl Renderer for AheadRenderer {
         self.send(Job::Compute(job));
     }
 
-    fn storage(&mut self, at: u64, size: u32) -> Option<Vec<u8>> {
+    fn storage(&mut self, buffers: &[(u64, u32)]) -> Vec<Option<Vec<u8>>> {
         let (answer, answered) = sync_channel(1);
-        self.send(Job::Storage(at, size, answer));
-        answered.recv().ok()?
+        self.send(Job::Storage(buffers.to_vec(), answer));
+        answered.recv().unwrap_or_default()
+    }
+
+    fn can_count(&self) -> bool {
+        true
+    }
+
+    fn end_count(&mut self, group: u64) {
+        self.send(Job::EndCount(group));
+    }
+
+    fn is_seen(&mut self, group: u64) -> Option<bool> {
+        self.counts.try_iter().for_each(|new| self.seen.extend(new));
+        let known = self.seen.remove(&group);
+        if known.is_none() {
+            self.send(Job::Counts);
+        }
+        known
     }
 
     fn upload(&mut self, texture: TextureKey, data: &[u8]) {

@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use renegaderender::{AheadRenderer, Builder, Gpu, GpuRenderer};
 use renegadekernel::{End, EngineKind, Frame, NetworkAccess, Process, User};
 use renegadelog::counts;
-use renegadeloader::package;
+use renegadeloader::{addon, package, update};
 
 use crate::accounts::Accounts;
 use crate::data;
@@ -351,6 +351,16 @@ fn load_game(path: &Path, engine: EngineKind) -> Result<Process> {
     } else {
         package::open(path).map_err(|e| format!("{name}: {e}"))?
     };
+    if package.is_update() {
+        return Err(format!("{name} is an update. Put it next to its game, as in game.nsp and game.update.nsp").into());
+    }
+    let package = match update::find(path) {
+        Some(file) => {
+            renegadelog::info!(Loader, "With the update \"{}\"", file.display());
+            update::apply(package, &file).map_err(|e| format!("{}: {e}", file.display()))?
+        }
+        None => package,
+    };
     let find = |name: &str| package.programs.iter().find(|p| p.0 == name).map(|p| p.1.bytes(0, p.1.size()));
     let npdm = find("main.npdm").ok_or("the game has no main.npdm")??;
     let npdm = renegadeloader::npdm(&npdm).map_err(|e| format!("main.npdm: {e}"))?;
@@ -375,6 +385,17 @@ fn load_game(path: &Path, engine: EngineKind) -> Result<Process> {
             process.set_data(data);
         }
         None => renegadelog::warn!(Loader, "Program {:016x} has no romfs, which most games need", npdm.program_id),
+    }
+    for file in addon::find(path) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match addon::open(&file) {
+            Ok(all) => {
+                renegadelog::info!(Loader, "With {} add-ons from \"{name}\"", all.len());
+                all.into_iter().for_each(|a| process.add_add_on(a.id, a.data));
+            }
+            // The game itself runs without it.
+            Err(error) => renegadelog::warn!(Loader, "The add-on \"{name}\" is left out: {error}"),
+        }
     }
     Ok(process)
 }

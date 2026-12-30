@@ -57,6 +57,8 @@ pub mod result {
 use crate::calls::WAIT_IF_EQUAL_WIDE;
 use result::*;
 
+/// Nanoseconds in which any thread gets to the end of its turn.
+const SHORT_WAIT: i64 = 50_000;
 const CURRENT_THREAD: u32 = 0xffff_8000;
 pub const CURRENT_PROCESS: u32 = 0xffff_8001;
 const PROCESS_ID: u64 = 0x51;
@@ -270,9 +272,21 @@ impl Process {
             },
             0x32 => match self.thread(w[0]) {
                 Some(i) if i == me => BUSY,
+                // Whoever stops a thread counts on it doing nothing from then on, so it has to be off its core.
+                Some(i) if self.threads[i].stopper == Some(me) => {
+                    if self.threads[i].running {
+                        return self.call_again_after(SHORT_WAIT);
+                    }
+                    self.threads[i].stopper = None;
+                    OK
+                }
                 Some(i) if w[1] > 1 || self.threads[i].paused == (w[1] == 1) => INVALID_STATE,
                 Some(i) => {
                     self.threads[i].paused = w[1] == 1;
+                    if self.threads[i].paused && self.threads[i].running {
+                        self.threads[i].stopper = Some(me);
+                        return self.call_again_after(SHORT_WAIT);
+                    }
                     OK
                 }
                 None => INVALID_HANDLE,

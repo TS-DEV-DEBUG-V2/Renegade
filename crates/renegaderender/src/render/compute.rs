@@ -59,24 +59,38 @@ impl GpuRenderer {
         Resource::Storage(known.unwrap_or_else(|| make(&vec![0; storage.size as usize])))
     }
 
-    pub(super) fn read_storage(&mut self, at: u64, size: u32) -> Option<Vec<u8>> {
+    /// Everything at once, as waiting for the GPU takes the longest.
+    pub(super) fn read_storage(&mut self, wanted: &[(u64, u32)]) -> Vec<Option<Vec<u8>>> {
         self.flush();
-        let buffer = self.jobs.buffers.get(&at)?;
-        let size = (size as u64).min(buffer.size());
+        let mut total = 0;
+        let places: Vec<_> = wanted
+            .iter()
+            .map(|(at, size)| {
+                let buffer = self.jobs.buffers.get(at)?;
+                let size = (*size as u64).min(buffer.size());
+                total += size;
+                Some((buffer, total - size, size))
+            })
+            .collect();
+        if total == 0 {
+            return vec![None; wanted.len()];
+        }
         let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size,
+            size: total,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(buffer, 0, &copy, 0, size);
+        for (buffer, to, size) in places.iter().flatten() {
+            encoder.copy_buffer_to_buffer(buffer, 0, &copy, *to, *size);
+        }
         self.queue.submit([encoder.finish()]);
         let slice = copy.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         self.device.poll(wgpu::Maintain::Wait);
-        let data = slice.get_mapped_range().to_vec();
-        Some(data)
+        let data = slice.get_mapped_range();
+        places.iter().map(|p| p.map(|(_, from, size)| data[from as usize..(from + size) as usize].to_vec())).collect()
     }
 
     /// A copy of a texture that programs can write to, unless it is one already.
