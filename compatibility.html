@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What runs in Renegade</title>
+<meta name="description" content="Renegade is a free Nintendo Switch emulator written from scratch in Rust. For homebrew, and games from your own console.">
+<meta property="og:title" content="What runs in Renegade">
+<meta property="og:description" content="Renegade is a free Nintendo Switch emulator written from scratch in Rust. For homebrew, and games from your own console.">
+<meta property="og:image" content="https://ts-dev-debug-v2.github.io/Renegade/media/banner.png">
+<link rel="icon" href="media/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="media/logo.svg" alt="">RENEGADE</a>
+<nav aria-label="Pages"><a href="index.html">Home</a><a href="guides.html">Guides</a><a href="compatibility.html" aria-current=page>Compatibility</a><a href="https://github.com/TS-DEV-DEBUG-V2/Renegade">GitHub</a></nav>
+</div></header>
+<main id="main">
+<section><div class="wrap">
+<h1>What runs</h1>
+<p>Every line is a game or program, with the tests that people made. Did you try one? Add your own test, also if it is here already: other computers behave differently.</p>
+<div class="actions"><a class="button" href="https://github.com/TS-DEV-DEBUG-V2/Renegade/issues/new?template=compatibility.yml">Add a test</a><span class="soft">Needs a GitHub account. It shows up here within a few minutes.</span></div>
+<div class="tools">
+<label class="search">Name <input id="search" type="search" autocomplete="off"></label>
+<label>How far it gets <select id="state"><option value="">All</option><option>Playable</option><option>Reaches its menu</option><option>Shows something</option><option>Does not start</option></select></label>
+<label>Added by <select id="by"><option value="">Everyone</option><option value="developer">Developers</option><option value="user">Users</option></select></label>
+</div>
+<p class="soft" id="status" role="status">Loading the list…</p>
+<div id="games"></div>
+<noscript><p>This list needs JavaScript. The tests of the developers are also <a href="https://github.com/TS-DEV-DEBUG-V2/Renegade/blob/main/docs/COMPATIBILITY.md">on GitHub</a>.</p></noscript>
+</div></section>
+<script src="compatibility.js"></script>
+</main>
+<footer><div class="wrap">
+<p>Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of Nintendo, and it does not decrypt anything. It is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.</p>
+<p>Copyright 2026 TS-DEV-DEBUG-V2. Free software under the <a href="https://github.com/TS-DEV-DEBUG-V2/Renegade/blob/main/LICENSE">AGPL 3.0</a>.</p>
+</div></footer>
+</body>
+</html>

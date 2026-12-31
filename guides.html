@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guides for Renegade</title>
+<meta name="description" content="Renegade is a free Nintendo Switch emulator written from scratch in Rust. For homebrew, and games from your own console.">
+<meta property="og:title" content="Guides for Renegade">
+<meta property="og:description" content="Renegade is a free Nintendo Switch emulator written from scratch in Rust. For homebrew, and games from your own console.">
+<meta property="og:image" content="https://ts-dev-debug-v2.github.io/Renegade/media/banner.png">
+<link rel="icon" href="media/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="media/logo.svg" alt="">RENEGADE</a>
+<nav aria-label="Pages"><a href="index.html">Home</a><a href="guides.html" aria-current=page>Guides</a><a href="compatibility.html">Compatibility</a><a href="https://github.com/TS-DEV-DEBUG-V2/Renegade">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="wrap guide">
+<aside><ul>
+<li><a href="#start">The first start</a></li>
+<li><a href="#games">Games and formats</a></li>
+<li><a href="#controls">Controls</a></li>
+<li><a href="#updates">Updates and add-ons</a></li>
+<li><a href="#mods">Mods and cheats</a></li>
+<li><a href="#saves">Saves</a></li>
+<li><a href="#speed">More speed</a></li>
+<li><a href="#problems">Problems</a></li>
+<li><a href="#questions">Questions</a></li>
+</ul></aside>
+<article>
+<h1>Guides</h1>
+<section id="start"><h2>The first start</h2>
+<ol>
+<li>Download the ZIP from the <a href="https://github.com/TS-DEV-DEBUG-V2/Renegade/releases">releases</a>, and unpack all of it into a folder of your choice.</li>
+<li>Start <code>renegade.exe</code>. Windows may warn about an unknown publisher, because the program is not signed. Choose <i>More info</i>, then <i>Run anyway</i>.</li>
+<li>Choose <i>Add a folder</i>, and pick the one with your homebrew or games.</li>
+<li>Pick something, and choose <i>Play</i>. The first start of a large game takes longer, because its shaders are prepared.</li>
+<li>Press <kbd>Esc</kbd> in a game for the menu.</li>
+</ol>
+<p>Nothing to play yet? Homebrew such as <a href="https://github.com/RedTopper/Super-Haxagon">Super Haxagon</a> is free and a good first test.</p>
+</section>
+<section id="games"><h2>Games and formats</h2>
+<div class="scroll"><table>
+<tr><th>Format</th><th>What it is</th><th>Opens</th></tr>
+<tr><td><code>.nro</code></td><td>Homebrew</td><td>Yes</td></tr>
+<tr><td>A folder with <code>exefs</code> and <code>romfs</code></td><td>An unpacked game</td><td>Yes</td></tr>
+<tr><td><code>.nsp</code>, <code>.xci</code>, <code>.nca</code></td><td>A packed game</td><td>Only if it is already decrypted</td></tr>
+</table></div>
+<p style="margin-top:20px">Renegade never reads key files and has no code that decrypts games. That is a decision, not a missing feature. Please do not ask for games, keys or firmware.</p>
+<p>A game folder looks like this:</p>
+<pre>My Game/
+├── exefs/        main, main.npdm, rtld, sdk ...
+├── romfs/        or a romfs.bin file
+└── cover.jpg     optional, a cover for the library</pre>
+</section>
+<section id="controls"><h2>Controls</h2>
+<p>These are the original ones. Everything can be changed on the <i>Controls</i> page, and what you press there is only tried out.</p>
+<div class="scroll"><table>
+<tr><th>Console</th><th>Keyboard</th><th>Gamepad (by place)</th></tr>
+<tr><td>A</td><td>X</td><td>Right</td></tr>
+<tr><td>B</td><td>Z</td><td>Bottom</td></tr>
+<tr><td>X</td><td>S</td><td>Top</td></tr>
+<tr><td>Y</td><td>A</td><td>Left</td></tr>
+<tr><td>Directions</td><td>Arrows</td><td>D-pad</td></tr>
+<tr><td>L / R</td><td>Q / W</td><td>LB / RB</td></tr>
+<tr><td>ZL / ZR</td><td>1 / 2</td><td>LT / RT</td></tr>
+<tr><td>Plus / Minus</td><td>Enter / Backspace</td><td>Start / Select</td></tr>
+<tr><td>Left stick</td><td>I J K L</td><td>Left stick</td></tr>
+<tr><td>Right stick</td><td>T F G H</td><td>Right stick</td></tr>
+<tr><td>Press the sticks</td><td>U / R</td><td>Press the sticks</td></tr>
+<tr><td>Tilt</td><td>V, or hold the right mouse button and move</td><td>Sensors, if it has them</td></tr>
+<tr><td>Shake</td><td>Space</td><td>Sensors, if it has them</td></tr>
+</table></div>
+<p style="margin-top:20px">Letters on gamepads differ from maker to maker, so games go by where a button is. The A of the console is on the right, where an Xbox gamepad has its B.</p>
+<h3 style="margin-top:32px">Renegade itself</h3>
+<div class="scroll"><table>
+<tr><th>Renegade</th><th>Keyboard</th><th>Gamepad</th><th>Touch</th></tr>
+<tr><td>Menu</td><td>Esc</td><td>Home, or both sticks pressed</td><td>Four fingers</td></tr>
+<tr><td>Show the speed</td><td>F3</td><td></td><td></td></tr>
+<tr><td>Full screen</td><td>F11</td><td></td><td></td></tr>
+<tr><td>Save a picture</td><td>F12</td><td></td><td></td></tr>
+<tr><td>Save this moment, and go back to it</td><td>F5 and F9</td><td>In the menu</td><td>In the menu</td></tr>
+<tr><td>Fast forward</td><td>Hold Tab</td><td></td><td></td></tr>
+<tr><td>Go through menus</td><td>Arrows, Enter</td><td>D-pad or left stick, A and B as printed on it</td><td>Tap</td></tr>
+<tr><td>Next page</td><td>Page Down</td><td>RB</td><td>Tap it</td></tr>
+<tr><td>Page before</td><td>Page Up</td><td>LB</td><td>Tap it</td></tr>
+</table></div>
+</section>
+<section id="updates"><h2>Updates and add-ons</h2>
+<p>Choose a game in the library, open its options with <kbd>F10</kbd> or <kbd>+</kbd>, and add files or folders under <i>Updates and add-ons</i>. They stay where they are, and each has a switch. Like games, they have to be decrypted already.</p>
+<p>Files next to a game are found without that, if they are called <code>game.update.nsp</code> or <code>game.dlc.nsp</code> for a game called <code>game.nsp</code>.</p>
+</section>
+<section id="mods"><h2>Mods and cheats</h2>
+<p>Add a mod in the options of a game, from a folder or a ZIP file. Mods and cheats look as they do for consoles, so what is made for those works. They are kept in <code>%APPDATA%\Renegade\mods</code>.</p>
+</section>
+<section id="saves"><h2>Saves</h2>
+<p>The options of a game list the saves that Ryujinx, Yuzu, Eden and Citron have for it, and also take folders and ZIP files. The save that was there before is copied first, so you can go back.</p>
+<p>Your own saves are in <code>%APPDATA%\Renegade\saves</code>. They stay when you delete or replace the program.</p>
+</section>
+<section id="speed"><h2>More speed</h2>
+<ul>
+<li>Set <i>3D resolution</i> to 67 % and <i>Upscaling</i> to AMD FSR. This helps if the graphics card is what is slow.</li>
+<li>Set <i>Terminal</i> to <i>Normal</i>. More lines there make games slower.</li>
+<li>Try the other choice of <i>WebGPU renderer</i>. Which of Vulkan and DirectX 12 is faster depends on the card.</li>
+<li>Frame generation makes a steady game look smoother. It does not make a slow game fast.</li>
+</ul>
+</section>
+<section id="problems"><h2>Problems</h2>
+<div class="scroll"><table>
+<tr><th>What you see</th><th>What helps</th></tr>
+<tr><td>There is no usable GPU</td><td>Update the graphics driver. Vulkan or DirectX 12 is needed</td></tr>
+<tr><td>The library is empty</td><td>Add the folder that contains the games. Renegade looks five folders deep</td></tr>
+<tr><td>Still encrypted</td><td>Renegade cannot open that file</td></tr>
+<tr><td>The game stops, and the library comes back</td><td>Please <a href="https://github.com/TS-DEV-DEBUG-V2/Renegade/issues/new/choose">report it</a>, with the log from <code>%APPDATA%\Renegade\last-run.txt</code></td></tr>
+<tr><td>No sound</td><td>Check the volume in the menu, and that Windows has an output</td></tr>
+<tr><td>A save is broken</td><td>Copies from before the last starts are in <code>%APPDATA%\Renegade\backups</code></td></tr>
+<tr><td>Settings are broken</td><td>Delete <code>%APPDATA%\Renegade\settings.json</code>. Saves are not in it</td></tr>
+</table></div>
+<p style="margin-top:20px">More of them are in the <a href="https://github.com/TS-DEV-DEBUG-V2/Renegade/blob/main/docs/TROUBLESHOOTING.md">troubleshooting page</a> on GitHub.</p>
+</section>
+<section id="questions" class="faq"><h2>Questions</h2>
+<details><summary>Do I need firmware or key files?</summary><p>No. Renegade has no use for them and never reads them.</p></details>
+<details><summary>Where do I get games?</summary><p>From your own console. Please do not ask for links.</p></details>
+<details><summary>Is emulation legal?</summary><p>Writing and using an emulator generally is, but laws differ, above all about copying your own games. We are not lawyers.</p></details>
+<details><summary>Why does my antivirus not like it?</summary><p>The program is new, not signed, and writes code into memory while it runs, as every emulator with a JIT does. The source is public, and you can build it yourself.</p></details>
+<details><summary>When does it run on Linux, Xbox or Android?</summary><p>Linux is planned next. Others may follow after that.</p></details>
+</section>
+</article>
+</div>
+</main>
+<footer><div class="wrap">
+<p>Renegade does not enable piracy. It contains no games, no keys, no firmware and no code of Nintendo, and it does not decrypt anything. It is not affiliated with, or endorsed by, Nintendo. Nintendo Switch is their trademark.</p>
+<p>Copyright 2026 TS-DEV-DEBUG-V2. Free software under the <a href="https://github.com/TS-DEV-DEBUG-V2/Renegade/blob/main/LICENSE">AGPL 3.0</a>.</p>
+</div></footer>
+</body>
+</html>

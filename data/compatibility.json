@@ -1,0 +1,122 @@
+[
+  {
+    "game": "Pokémon Violet",
+    "state": "Playable",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "Title, making a character, the story, films, home, and the start of the open world at 25 to 30 FPS, also in the village of Cabo Poco. Slower where many people stand together. Saving works. What comes later is not tested"
+  },
+  {
+    "game": "Balatro",
+    "state": "Playable",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "The first commercial game to boot. Loads in about 15 seconds. Intro and main menu are drawn correctly, mostly at 60 FPS. Ingame works, too"
+  },
+  {
+    "game": "Super Mario Bros. Wonder",
+    "state": "Playable",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "Title, choosing a character, and the first level, at about 44 FPS on average with short stops while it loads. What comes later is not tested"
+  },
+  {
+    "game": "FlappyBirdNX",
+    "state": "Playable",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS. B flaps"
+  },
+  {
+    "game": "Super Haxagon",
+    "state": "Playable",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS"
+  },
+  {
+    "game": "SuperTuxKart",
+    "state": "Playable",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "30 FPS. The first 3D game to boot. Menus and races. It limits itself to 30 FPS. Only the tutorial was driven so far"
+  },
+  {
+    "game": "ftpd",
+    "state": "Playable",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS. Needs the network turned on"
+  },
+  {
+    "game": "hbmenu",
+    "state": "Reaches its menu",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "27 FPS. Starts other programs"
+  },
+  {
+    "game": "NX-Shell",
+    "state": "Reaches its menu",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS. Shows the files on the SD card"
+  },
+  {
+    "game": "Checkpoint",
+    "state": "Reaches its menu",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS. Shows its menu, there are no saves to manage"
+  },
+  {
+    "game": "Moonlight",
+    "state": "Reaches its menu",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS. Shows its menu. Not connected to a computer yet"
+  },
+  {
+    "game": "pNES",
+    "state": "Reaches its menu",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "32 FPS. Shows its menu"
+  },
+  {
+    "game": "DevilutionX",
+    "state": "Shows something",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS. Asks for the data of the game"
+  },
+  {
+    "game": "ftpd-classic",
+    "state": "Shows something",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "60 FPS. Shows its screen"
+  },
+  {
+    "game": "ftpsrv",
+    "state": "Shows something",
+    "renegade": "1.0.0",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2026-12-31",
+    "notes": "Asks for its configuration"
+  }
+]
