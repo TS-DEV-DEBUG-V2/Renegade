@@ -28,19 +28,34 @@
 // ==================================================================================================
 
 mod accounts;
+mod apis;
 mod app;
+mod awake;
+mod backups;
 mod banner;
+mod cheats;
+mod clock;
 mod data;
+mod filters;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod heap;
 mod input;
 mod launch;
 mod library;
+mod lossless;
+mod mods;
 mod png;
 mod remote;
 mod rumble;
 mod sensors;
 mod settings;
 mod sound;
+mod states;
 mod ui;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[global_allocator]
+static HEAP: heap::Heap = heap::Heap;
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -54,7 +69,7 @@ use launch::{describe, report, Launcher, Monitor};
 use renegadekernel::{Controller, End, EngineKind, Frame};
 use renegaderender::Gpu;
 use remote::{Command, Remote};
-use settings::{Detail, Network, Saved};
+use settings::{Behind, Detail, Network, Saved};
 use sound::Sound;
 
 const USAGE: &str = "usage: renegade [options] [file.nro, .nsp, .xci or game folder]
@@ -69,22 +84,27 @@ Without a file, the launcher opens. Games have to be decrypted already. A game f
   --seconds <n>            how long that is, 5 by default
   --press <button>@<n>     then also press a button after n seconds, as in A@2.5, STICK-LEFT@3 or, for the
                            touchscreen, 640,360@4. Can be repeated
+  --state <save|load>@<n>  save the moment after n seconds, or go back to it. Can be repeated
   --remote <file.txt>      take presses, picture <file.png> and quit from lines that are added to a file
-  --every <n>              save a picture every n seconds too
+  --every <n>[@second]     save a picture every n seconds too, maybe only from some second on
   --sound <file.wav>       save the sound to a file instead of playing it
   --network <off|local|open>  off by default. With local, programs can connect to others, but only this
                            computer can connect to them. With open, others can too
   --volume <0 to 100>      how loud it is
   --resolution <n>         how many times more pixels there are in each direction, as in 2 or 1.5. With --screenshot it
                            can be repeated, and 2@30 changes it after 30 seconds
+  --behind <slow|auto|lag> what games do that are too slow: slow down, or lag, which leaves pictures out but keeps their
+                           speed
   --fullscreen             start without a window frame
   --log-file <file.txt>    also write that to a file
+  --api <name>             what WebGPU runs on: auto, vulkan, dx12, metal or opengl
   --log <quiet|normal|all> how much to tell in the terminal: only problems, what happens, or everything
 
 Options that are not given are as in the launcher's settings. Saves, settings and pictures are in the user's data folder,
 or where RENEGADE_DATA says.
 
-Esc opens the menu, F3 shows the speed, F11 changes to full screen and back, F12 saves a picture.
+Esc opens the menu, F3 shows the speed, F5 saves the moment and F9 goes back to it, Tab lets time go faster while it is held,
+F11 changes to full screen and back, F12 saves a picture.
 
 Four fingers on the screen, or Home or both sticks of a gamepad, open the menu as well. Keys and buttons can be chosen
 in the launcher.";
@@ -115,10 +135,12 @@ struct Script {
     length: Duration,
     presses: Vec<(Duration, Controller)>,
     remote: Option<Remote>,
-    /// Time between more pictures on the way, which have their second in their name.
-    every: Option<Duration>,
+    /// How often to save a picture, and from when on.
+    every: Option<(Duration, Duration)>,
     /// Changes of the internal resolution, in percent.
     resolutions: Vec<(Duration, u32)>,
+    /// When to save the state and when to go back to it, the earliest first.
+    states: Vec<(Duration, states::Step)>,
 }
 
 fn run() -> Result<bool, Box<dyn Error>> {
@@ -127,9 +149,11 @@ fn run() -> Result<bool, Box<dyn Error>> {
     let (mut path, mut card, mut file, mut sound) = (None, None, None, None);
     let mut log_file = None;
     let mut fullscreen = false;
+    let mut behind = None;
     let mut length = Duration::from_secs(5);
     let mut presses = Vec::new();
-    let mut every = None;
+    let (mut every, mut states) = (None, Vec::new());
+    let mut api = None;
     let mut remote = None;
     let mut resolutions = Vec::new();
     let mut args = std::env::args_os().skip(1);
@@ -156,6 +180,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
             Some("--volume") => volume = Some(text(value()?)?.parse::<u32>()?.min(100)),
             Some("--resolution") => resolutions.push(resolution(&text(value()?)?)?),
             Some("--fullscreen") => fullscreen = true,
+            Some("--api") => api = Some(apis::named(&text(value()?)?).ok_or(USAGE)?),
+            Some("--behind") => behind = Some(Behind::named(&text(value()?)?).ok_or(USAGE)?),
             Some("--log-file") => log_file = Some(PathBuf::from(value()?)),
             Some("--cores") => {
                 let count = text(value()?)?.parse().ok().filter(|n| (1..=4).contains(n)).ok_or(USAGE)?;
@@ -166,7 +192,12 @@ fn run() -> Result<bool, Box<dyn Error>> {
             Some("--screenshot") => file = Some(PathBuf::from(value()?)),
             Some("--sound") => sound = Some(PathBuf::from(value()?)),
             Some("--seconds") => length = seconds(&text(value()?)?)?,
-            Some("--every") => every = Some(seconds(&text(value()?)?)?),
+            Some("--every") => every = Some(often(&text(value()?)?)?),
+            Some("--state") => {
+                let text = text(value()?)?;
+                let (step, at) = states::step(&text).ok_or(USAGE)?;
+                states.push((seconds(at)?, step));
+            }
             Some("--remote") => remote = Some(Remote::new(PathBuf::from(value()?))),
             Some("--press") => presses.push(press(&text(value()?)?)?),
             Some(option) if option.starts_with("--") => return Err(USAGE.into()),
@@ -180,14 +211,16 @@ fn run() -> Result<bool, Box<dyn Error>> {
         save_log(log_file)?;
         greet(engine);
         sound::VOLUME.store(volume.unwrap_or(100), Ordering::Relaxed);
+        renegadekernel::set_slow(behind.unwrap_or_default().slow());
         let sound = sound.map(|path| open_sound(&path)).transpose()?;
         let network = network.unwrap_or(Network::Off).access();
+        renegaderender::choose(api.unwrap_or_default(), None);
         let gpu = pollster::block_on(Gpu::open());
         if gpu.is_none() {
             renegadelog::error!(Gpu, "There is no usable GPU, so nothing in 3D will show");
         }
         let launcher = Launcher::new(path.ok_or(USAGE)?, card, engine, sound, network, gpu)?;
-        return match run_script(launcher, Script { file, length, presses, every, remote, resolutions })? {
+        return match run_script(launcher, Script { file, length, presses, every, remote, resolutions, states })? {
             Some((end, text)) if end != End::Exited => Err(format!("Stopped: {text}").into()),
             _ => goodbye(),
         };
@@ -205,6 +238,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
         settings.volume = volume.unwrap_or(settings.volume);
         settings.resolution = resolutions.first().map_or(settings.resolution, |r: &(Duration, u32)| r.1);
         settings.fullscreen |= fullscreen;
+        settings.api = api.unwrap_or(settings.api);
+        settings.behind = behind.unwrap_or(settings.behind);
     });
     renegadelog::set_level(saved.settings.log.level());
     save_log(log_file.or(prepared.is_ok().then(data::last_log)))?;
@@ -239,6 +274,12 @@ fn seconds(text: &str) -> Result<Duration, Box<dyn Error>> {
     Ok(Duration::try_from_secs_f64(text.parse()?)?)
 }
 
+/// How often, and from when on.
+fn often(text: &str) -> Result<(Duration, Duration), Box<dyn Error>> {
+    let (every, from) = text.split_once('@').unwrap_or((text, "0"));
+    Ok((seconds(every)?.max(Duration::from_millis(1)), seconds(from)?))
+}
+
 fn resolution(text: &str) -> Result<(Duration, u32), Box<dyn Error>> {
     let (times, at) = text.split_once('@').unwrap_or((text, "0"));
     Ok((seconds(at)?, (times.parse::<f32>()? * 100.0) as u32))
@@ -252,14 +293,17 @@ fn press(text: &str) -> Result<(Duration, Controller), Box<dyn Error>> {
 /// Runs without a window. Returns how the program ended, or `None` if time ran out first.
 fn run_script(mut launcher: Launcher, mut script: Script) -> Result<Option<(End, String)>, Box<dyn Error>> {
     launcher.prepare(|_, _| true);
+    let mut slot = states::Slot::default();
+    script.states.sort_by_key(|s| s.0);
     let mut process = launcher.first()?;
     let start = Instant::now();
     let (mut last, mut total) = (None, 0);
     let mut monitor = Monitor::default();
     let (mut pictures, mut taken) = (1, 1);
+    let (mut kept, mut kept_bytes) = (Vec::new(), 0);
     let ended = loop {
         let now = start.elapsed();
-        if script.every.is_some_and(|every| now >= every * pictures) {
+        if script.every.is_some_and(|(every, from)| now >= from + every * pictures) {
             pictures += 1;
         }
         let is_time = pictures != taken;
@@ -267,8 +311,25 @@ fn run_script(mut launcher: Launcher, mut script: Script) -> Result<Option<(End,
         // There may be no picture yet.
         if is_time && process.frame().0.width != 0 {
             let mut frame = process.frame().0.clone();
-            let name = format!("{}-{}.png", script.file.with_extension("").display(), now.as_secs());
-            save_picture(&launcher, &mut frame, Path::new(&name))?;
+            let often = script.every.is_some_and(|(every, _)| every < Duration::from_secs(1));
+            let at = if often { format!("{:06}", now.as_millis()) } else { now.as_secs().to_string() };
+            let name = format!("{}-{at}.png", script.file.with_extension("").display());
+            if often {
+                // Disks are too slow for that many at once.
+                if let Some(gpu) = &launcher.gpu {
+                    launch::fetch(gpu, &mut frame);
+                }
+                // Nor has the memory room for all of them.
+                const MOST_BYTES: usize = 1 << 30;
+                kept_bytes += frame.pixels.len();
+                if kept_bytes > MOST_BYTES {
+                    save_picture(&launcher, &mut frame, Path::new(&name))?;
+                } else {
+                    kept.push((name, frame));
+                }
+            } else {
+                save_picture(&launcher, &mut frame, Path::new(&name))?;
+            }
         }
         if now >= script.length {
             break None;
@@ -285,8 +346,11 @@ fn run_script(mut launcher: Launcher, mut script: Script) -> Result<Option<(End,
         if quits {
             break None;
         }
+        if script.states.first().is_some_and(|s| s.0 <= now) {
+            slot.take(script.states.remove(0).1, &mut process);
+        }
         // It only stops for what cannot be done while it runs.
-        let next = script.every.map_or(script.length, |every| (every * pictures).min(script.length));
+        let next = script.every.map_or(script.length, |(every, from)| (from + every * pictures).min(script.length));
         let end = process.run_visited(SLICE, &mut |p| {
             let now = start.elapsed();
             p.set_controller(remote::held(&script.presses, now));
@@ -294,7 +358,7 @@ fn run_script(mut launcher: Launcher, mut script: Script) -> Result<Option<(End,
                 renegaderender::set_resolution(script.resolutions.remove(due).1);
             }
             monitor.update(p);
-            now < next && script.remote.is_none()
+            now < next && script.states.first().is_none_or(|s| now < s.0) && script.remote.is_none()
         });
         if end != End::TimedOut {
             let (frame, count) = process.frame();
@@ -302,7 +366,10 @@ fn run_script(mut launcher: Launcher, mut script: Script) -> Result<Option<(End,
                 (last, total) = (Some(frame.clone()), total + count);
             }
             match launcher.after(&process, &end)? {
-                Some(next) => process = next,
+                Some(next) => {
+                    process = next;
+                    slot.forget();
+                }
                 None => {
                     report(&process, &end);
                     break Some((end.clone(), describe(&process, &end)));
@@ -315,6 +382,9 @@ fn run_script(mut launcher: Launcher, mut script: Script) -> Result<Option<(End,
         if count != 0 {
             (last, total) = (Some(frame.clone()), total + count);
         }
+    }
+    for (name, frame) in kept {
+        std::fs::write(name, png::encode(frame.width, frame.height, &frame.pixels))?;
     }
     if ended.is_none() {
         let state = process.threads().into_iter().chain(process.report());

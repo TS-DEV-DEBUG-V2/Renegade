@@ -223,8 +223,8 @@ const STRUCTURES: [(u32, u32); 7] = [
 ];
 
 /// The scalar forms of conversions.
-const FLOAT_LANES: [(u32, u32); 3] =
-    [(0xffbf_fc00, 0x5e21_d800), (0xdfbf_fc00, 0x5ea1_b800), (0xffff_fc00, 0x2e20_5800)];
+const FLOAT_LANES: [(u32, u32); 5] =
+    [(0xff80_f400, 0x5f80_9000), (0xff80_b400, 0x5f80_1000), (0xffbf_fc00, 0x5e21_d800), (0xdfbf_fc00, 0x5ea1_b800), (0xffff_fc00, 0x2e20_5800)];
 
 impl Random {
     /// `scratch` is any memory.

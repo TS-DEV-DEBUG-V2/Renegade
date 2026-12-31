@@ -75,6 +75,8 @@ fn signals_come_after_results() {
     channel.end(&mut watcher, 5);
     channel.end(&mut watcher, 6);
     assert!(channel.is_waiting() && watcher.told.is_empty(), "nobody hears of it before the results are there");
+    channel.complete_until(&mut watcher, &|| true);
+    assert!(channel.is_waiting() && watcher.told.is_empty(), "other work comes first");
     channel.complete(&mut watcher);
     assert!(!channel.is_waiting());
     assert_eq!(watcher.told, [(5, 1), (6, 1)]);
@@ -87,6 +89,6 @@ fn signals_come_after_results() {
     launch_on(&mut channel, &mut m, &code, [1, 1, 1], &[], false);
     let mut watcher = Watcher { machine: &mut m, told: Vec::new() };
     channel.end(&mut watcher, 8);
-    channel.complete(&mut watcher);
+    channel.complete_until(&mut watcher, &|| false);
     assert_eq!(watcher.told.last(), Some(&(8, 1)));
 }

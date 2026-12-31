@@ -46,5 +46,5 @@ fn vertex(@builtin(vertex_index) index: u32) -> Vertex {
 
 @fragment
 fn fragment(in: Vertex) -> @location(0) vec4f {
-    return vec4f(textureSample(picture, smooth_sampler, part.xy + in.uv * part.zw).rgb, 1.0);
+    return colored(textureSample(picture, smooth_sampler, part.xy + in.uv * part.zw).rgb);
 }

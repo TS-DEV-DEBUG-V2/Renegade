@@ -42,6 +42,8 @@ pub(super) struct Repeating {
     /// Vertices or indices: the first one and how many.
     range: [u32; 2],
     indexed: bool,
+    /// How many instances there can be.
+    most: u32,
 }
 
 /// Where a draw starts and how long it is.
@@ -62,10 +64,12 @@ pub fn repeats(r: &Registers, method: usize, value: u32) -> bool {
 
 impl ThreeD {
     /// Keeps a draw until it is known how many instances there are.
-    pub(super) fn hold(&mut self, r: &Registers, host: &mut dyn Host, draws: Vec<Draw>, attributes: Vec<u32>, indexed: bool) {
+    pub(super) fn hold(
+        &mut self, r: &Registers, host: &mut dyn Host, draws: Vec<Draw>, attributes: Vec<u32>, indexed: bool, most: u32,
+    ) {
         self.release(host);
         let range = range(r, indexed);
-        self.repeating = Some(Repeating { draws, attributes, instance: self.instance, range, indexed });
+        self.repeating = Some(Repeating { draws, attributes, instance: self.instance, range, indexed, most });
     }
 
     /// Hands over the draw that waits, if there is one.
@@ -86,7 +90,7 @@ impl ThreeD {
         const MOST: u32 = 1 << 16;
         let Some(last) = &mut self.repeating else { return false };
         let is_next = self.instance == last.instance.wrapping_add(1);
-        let is_full = last.draws.iter().any(|d| d.instances >= MOST);
+        let is_full = last.draws.iter().any(|d| d.instances >= MOST.min(last.most));
         if !is_next || indexed != last.indexed || range(r, indexed) != last.range || is_full {
             return false;
         }
@@ -100,7 +104,7 @@ impl ThreeD {
             self.settle_streams(r, host, &attributes);
         }
         let Some(last) = &mut self.repeating else { return false };
-        let Ok(row) = fetch(r, host, &last.attributes, 0..1, [self.instance, r[0x50e]]) else { return false };
+        let Ok(row) = rows::row(r, host, &last.attributes, [self.instance, r[0x50e]]) else { return false };
         for draw in &mut last.draws {
             draw.rows.extend_from_slice(&row);
             draw.instances += 1;

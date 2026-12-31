@@ -391,7 +391,7 @@ fn pass(
                 let fast = match *inst {
                     Inst::Float(w) => b.vector(w, here),
                     Inst::ZeroCacheLine { rt } => b.clear_line(rt, word, here),
-                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here) || b.ordered(inst, word, here),
+                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here) || b.ordered(inst, word, here) || b.swapped_parts(inst),
                 };
                 if !fast {
                     b.fallback(word, here);
@@ -550,7 +550,7 @@ impl Block {
         }
     }
 
-    fn set(&mut self, guest: u8, src: u8, sp: bool) {
+    pub(super) fn set(&mut self, guest: u8, src: u8, sp: bool) {
         if guest != 31 || sp {
             let dst = self.host(guest, false);
             self.a.mov(true, dst, src);
@@ -1390,6 +1390,30 @@ impl Block {
                 if let Some(host) = host {
                     self.a.mov(true, host, RAX);
                     self.mark_dirty(rt);
+                }
+                let (resume, reload) = (self.a.here(), self.cached(false));
+                self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });
+            }
+            Inst::LoadExclusive { size: 3, pair: true, rt, rt2, rn } if rt != rt2 => {
+                // Two steps are enough, as storing compares both.
+                let base = self.host(rn, true);
+                let hosts = [rt, rt2].map(|r| (r != 31).then(|| self.host(r, false)));
+                self.a.mov(true, RAX, base);
+                let (_, jumps) = self.window_address(false, 16);
+                let save = self.cached(true);
+                let mut sites = vec![self.a.here()];
+                self.load_int(3, Kind::Int, RCX, (R12, RDX, 0, 8));
+                sites.push(self.a.here());
+                self.load_int(3, Kind::Int, RAX, at);
+                self.a.store(RBX, EXCLUSIVE_AT, base);
+                self.store_const(EXCLUSIVE_BYTES, 16);
+                self.a.store(RBX, EXCLUSIVE_VALUE, RAX);
+                self.a.store(RBX, EXCLUSIVE_VALUE + 8, RCX);
+                for ((host, from), guest) in hosts.into_iter().zip([RAX, RCX]).zip([rt, rt2]) {
+                    if let Some(host) = host {
+                        self.a.mov(true, host, from);
+                        self.mark_dirty(guest);
+                    }
                 }
                 let (resume, reload) = (self.a.here(), self.cached(false));
                 self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });

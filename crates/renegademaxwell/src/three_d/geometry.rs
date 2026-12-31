@@ -68,5 +68,5 @@ pub(super) fn pulled(indices: &[u32], vertices: &[u8], instance: u32) -> Storage
 /// A buffer that the vertex stage reads by itself.
 pub(super) fn named(data: Vec<u8>, instance: u32) -> Storage {
     // A few places are enough, as draws that wait keep their buffer.
-    Storage { at: PULLED + (instance as u64 & 7) * 0x1000, size: data.len() as u32, data: Some(data), kept: None }
+    Storage { at: PULLED + (instance as u64 & 7) * 0x1000, size: data.len() as u32, data: Some(data), kept: None, parts: Vec::new() }
 }

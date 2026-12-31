@@ -34,6 +34,14 @@
 
 use std::collections::BTreeMap;
 
+/// What compiled code may do with pages.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Access {
+    Nothing,
+    Read,
+    Write,
+}
+
 /// Compiled code may reach this many bytes past both ends of the window, where there is never anything.
 pub const GUARD: i32 = 1 << 16;
 
@@ -180,13 +188,18 @@ mod os {
         }
     }
 
-    /// Allows or forbids writes to pages that a view shows.
+    /// Changes what is allowed in pages that a view shows.
     ///
     /// # Safety
     /// The range is inside one view that was writable at first.
-    pub unsafe fn protect(at: *mut u8, size: usize, writable: bool) -> bool {
+    pub unsafe fn protect(at: *mut u8, size: usize, access: super::Access) -> bool {
         let mut old = 0;
-        VirtualProtect(at.cast(), size, if writable { READ_WRITE } else { READ_ONLY }, &mut old) != 0
+        let kind = match access {
+            super::Access::Nothing => NO_ACCESS,
+            super::Access::Read => READ_ONLY,
+            super::Access::Write => READ_WRITE,
+        };
+        VirtualProtect(at.cast(), size, kind, &mut old) != 0
     }
 
     /// Makes one free range out of several that follow each other.
@@ -286,8 +299,13 @@ mod os {
 
     /// # Safety
     /// The range is inside one view that was writable at first.
-    pub unsafe fn protect(at: *mut u8, size: usize, writable: bool) -> bool {
-        mprotect(at.cast(), size, if writable { READ_WRITE } else { READ }) == 0
+    pub unsafe fn protect(at: *mut u8, size: usize, access: super::Access) -> bool {
+        let kind = match access {
+            super::Access::Nothing => 0,
+            super::Access::Read => READ,
+            super::Access::Write => READ_WRITE,
+        };
+        mprotect(at.cast(), size, kind) == 0
     }
 
     /// # Safety
@@ -332,7 +350,7 @@ mod os {
 
     pub unsafe fn unmap(_at: *mut u8, _size: usize) {}
 
-    pub unsafe fn protect(_at: *mut u8, _size: usize, _writable: bool) -> bool {
+    pub unsafe fn protect(_at: *mut u8, _size: usize, _access: super::Access) -> bool {
         false
     }
 
@@ -413,12 +431,12 @@ impl Window {
         self.views.insert(start, end);
     }
 
-    /// Allows or forbids writes to pages of a view that `show` made writable. `false` if they are not in one view or the
+    /// Changes what is allowed in pages of a view that `show` made writable. `false` if they are not in one view or the
     /// host does not let them change.
-    pub fn protect(&mut self, start: u64, end: u64, writable: bool) -> bool {
+    pub fn protect(&mut self, start: u64, end: u64, access: Access) -> bool {
         let inside = self.views.range(..=start).next_back().is_some_and(|(_, &to)| end <= to);
         // SAFETY: just checked, and compiled code finds out by a fault, which it handles.
-        inside && start < end && unsafe { os::protect(self.base.add(start as usize), (end - start) as usize, writable) }
+        inside && start < end && unsafe { os::protect(self.base.add(start as usize), (end - start) as usize, access) }
     }
 
     /// Hides everything that `show` put at `start`.

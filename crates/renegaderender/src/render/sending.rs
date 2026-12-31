@@ -36,6 +36,9 @@ use super::*;
 const CHUNK: usize = 4 << 20;
 /// Passes after which the host gets something to do, even though the picture is not finished.
 const MOST_PASSES: usize = 48;
+/// How much a thread gets to record at once, in draws. A step is as much work as a few of them.
+const ENOUGH: usize = 64;
+const STEP: usize = 4;
 
 /// A buffer that fills up.
 struct Chunk {
@@ -60,14 +63,49 @@ impl Place {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Sending {
+    /// What was recorded here, and comes last.
     commands: Option<wgpu::CommandEncoder>,
+    /// Or what others are going to record next, and how much that is.
+    steps: Vec<passes::Step>,
+    work: usize,
+    /// What comes before those, in this order.
+    pieces: Vec<passes::Piece>,
+    recorders: passes::Recorders,
+    submitter: submit::Submitter,
     passes: usize,
     /// The last one is the one that is being filled.
     chunks: Vec<Chunk>,
     /// Those that the host has everything of. What is written to them next comes after all that was sent before.
     free: Vec<Chunk>,
+    after: Vec<submit::After>,
+}
+
+impl Sending {
+    pub fn new(queue: wgpu::Queue) -> Sending {
+        Sending {
+            commands: None,
+            steps: Vec::new(),
+            work: 0,
+            pieces: Vec::new(),
+            recorders: Default::default(),
+            submitter: submit::Submitter::new(queue),
+            passes: 0,
+            chunks: Vec::new(),
+            free: Vec::new(),
+            after: Vec::new(),
+        }
+    }
+
+    /// Ends what is being recorded, here or elsewhere, so that something else can come after it.
+    fn cut(&mut self, device: &wgpu::Device) {
+        self.pieces.extend(self.commands.take().map(passes::Piece::Here));
+        self.work = 0;
+        if !self.steps.is_empty() {
+            let piece = self.recorders.take(device, std::mem::take(&mut self.steps));
+            self.pieces.push(piece);
+        }
+    }
 }
 
 impl GpuRenderer {
@@ -98,14 +136,48 @@ impl GpuRenderer {
         Place { buffer: chunk.buffer.clone(), at: at as u64, size: data.len() as u64 }
     }
 
-    /// Adds commands to those that go to the host next.
+    /// Adds commands to those that go to the host next. They are recorded right now, so `step` is better where it can be used.
     pub(super) fn record<T>(&mut self, commands: impl FnOnce(&mut Self, &mut wgpu::CommandEncoder) -> T) -> T {
         self.record_jobs();
+        if !self.sending.steps.is_empty() {
+            self.sending.cut(&self.device);
+        }
         let encoder = self.sending.commands.take();
         let mut encoder = encoder.unwrap_or_else(|| self.device.create_command_encoder(&Default::default()));
         let out = commands(self, &mut encoder);
         self.sending.commands = Some(encoder);
         out
+    }
+
+    /// The same for commands that another thread records. `work` is how many draws they are.
+    pub(super) fn step(&mut self, work: usize, commands: impl FnOnce(&mut wgpu::CommandEncoder) + Send + 'static) {
+        self.record_jobs();
+        let s = &mut self.sending;
+        if s.commands.is_some() {
+            s.cut(&self.device);
+        }
+        s.steps.push(Box::new(commands));
+        s.work += work + STEP;
+        if s.work >= ENOUGH {
+            s.cut(&self.device);
+        }
+    }
+
+    /// Does something once the host has all commands so far. They still have to be sent.
+    pub(super) fn after(&mut self, then: impl FnOnce() + Send + 'static) {
+        self.sending.after.push(Box::new(then));
+    }
+
+    /// Adds a pass, with the counts and the buffer that they go to.
+    pub(super) fn pass(&mut self, pass: passes::Pass, counting: Option<(counts::Counting, wgpu::Buffer)>) -> Option<(counts::Counting, wgpu::Buffer)> {
+        let resolve = counting.as_ref().map(|(counting, buffer)| self.resolve(counting, buffer.clone()));
+        self.step(pass.draws.len(), move |encoder| {
+            pass.record(encoder);
+            if let Some(resolve) = resolve {
+                resolve(encoder);
+            }
+        });
+        counting
     }
 
     /// Counts a pass, and does not let too many wait.
@@ -116,20 +188,28 @@ impl GpuRenderer {
         }
     }
 
-    /// Hands over everything that was recorded.
-    pub(super) fn send(&mut self) -> Option<wgpu::SubmissionIndex> {
+    /// Hands over everything so far. The host may get it a little later, see `catch_up`.
+    pub(super) fn send(&mut self) {
         self.record_jobs();
         let s = &mut self.sending;
         s.passes = 0;
-        let commands = s.commands.take()?;
-        for mut chunk in s.chunks.drain(..) {
-            self.queue.write_buffer(&chunk.buffer, 0, &chunk.data);
-            chunk.data.clear();
+        s.cut(&self.device);
+        for (buffer, data) in s.submitter.free() {
             // Unusually large ones are not worth keeping.
-            if chunk.size <= CHUNK {
-                s.free.push(chunk);
+            let size = buffer.size() as usize;
+            if size <= CHUNK {
+                s.free.push(Chunk { buffer, data, size });
             }
         }
-        Some(self.queue.submit([commands.finish()]))
+        if s.pieces.is_empty() && s.after.is_empty() {
+            return;
+        }
+        let data = s.chunks.drain(..).map(|c| (c.buffer, c.data)).collect();
+        s.submitter.send(submit::Package { data, pieces: std::mem::take(&mut s.pieces), after: std::mem::take(&mut s.after) });
+    }
+
+    /// Waits until the host has everything that was sent.
+    pub(super) fn catch_up(&mut self) -> Option<wgpu::SubmissionIndex> {
+        self.sending.submitter.catch_up()
     }
 }

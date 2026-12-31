@@ -45,6 +45,7 @@ const FINE: Duration = Duration::from_micros(60);
 /// times in a frame, and the host would add a half to each. It only looks at the clock all the time if no tick fits.
 /// Ends early if the alarm rings.
 pub fn wait_until(end: Instant, exact: bool, alarm: &Alarm) {
+    // The clock goes on between two looks, so nothing may count on both.
     let left = || end.saturating_duration_since(Instant::now());
     if !exact {
         alarm.sleep(Some(left()));
@@ -52,7 +53,7 @@ pub fn wait_until(end: Instant, exact: bool, alarm: &Alarm) {
     }
     if cfg!(windows) {
         if left() > NEAR + TICK {
-            tick_after(left() - NEAR, alarm);
+            tick_after(left().saturating_sub(NEAR), alarm);
         }
         let to_tick = LAST_TICK.get().and_then(|last| {
             // The last tick that is not too late, if it is still to come.
@@ -62,7 +63,7 @@ pub fn wait_until(end: Instant, exact: bool, alarm: &Alarm) {
         match to_tick {
             // Asking for a time between two ticks gets the later one.
             Some(time) if time > TICK / 2 => tick_after(time - TICK / 2, alarm),
-            None if left() > TICK + TICK / 2 => tick_after(left() - TICK - TICK / 4, alarm),
+            None if left() > TICK + TICK / 2 => tick_after(left().saturating_sub(TICK + TICK / 4), alarm),
             _ => {}
         }
     } else if let Some(sleep) = left().checked_sub(Duration::from_micros(100)) {

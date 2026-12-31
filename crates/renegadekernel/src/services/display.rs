@@ -29,6 +29,8 @@
 
 //! `vi`: displays and layers, and the Android buffer queue that frames go through.
 
+pub(crate) mod kept;
+
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -37,7 +39,8 @@ use renegademaxwell::buffer::Buffer;
 use renegademaxwell::render::Image;
 use renegademaxwell::tiling::Layout;
 
-use super::gpu::Drawn;
+use super::gpu::{Drawn, Finished};
+use super::pace::{self, Schedule, Turn};
 use super::Simple;
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::svc::result;
@@ -102,7 +105,7 @@ impl Frame {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-enum SlotState {
+pub(super) enum SlotState {
     #[default]
     Free,
     Dequeued,
@@ -123,8 +126,8 @@ struct Surface {
 }
 
 #[derive(Clone, Default)]
-struct Slot {
-    state: SlotState,
+pub(super) struct Slot {
+    pub state: SlotState,
     /// The flattened buffer as the client gave it, which it can ask for again.
     flattened: Vec<u8>,
     surface: Option<Surface>,
@@ -135,11 +138,11 @@ struct Slot {
 
 /// The one screen, shared by every display service.
 pub struct Display {
-    slots: Vec<Slot>,
+    pub(super) slots: Vec<Slot>,
     /// Slots that will be shown, and by what to ask the GPU for their pictures.
-    queued: VecDeque<(usize, Option<u64>)>,
+    pub(super) queued: VecDeque<(usize, Option<u64>)>,
     /// The screen was refreshed without the picture that waits, which was not finished.
-    is_late: bool,
+    pub(super) is_late: bool,
     /// Signaled when a slot becomes free.
     free_event: Option<Object>,
     vsync_event: Option<Object>,
@@ -147,6 +150,11 @@ pub struct Display {
     pub frame: Frame,
     /// Counts the frames that were shown.
     pub shown: u64,
+    /// Counts the frames of the program, also those that were left out.
+    pub passed: u64,
+    /// For how many refreshes of the screen each frame should stay.
+    pub interval: u32,
+    pub(super) schedule: Schedule,
 }
 
 impl Default for Display {
@@ -160,7 +168,19 @@ impl Default for Display {
             next_vsync: None,
             frame: Frame::default(),
             shown: 0,
+            passed: 0,
+            interval: 1,
+            schedule: Schedule::default(),
         }
+    }
+}
+
+impl Display {
+    /// When a picture that comes now should be on the screen, after all that wait already.
+    fn due_after_queued(&self) -> Option<Instant> {
+        let refreshes = self.schedule.left() + self.queued.len() as i64 * self.interval as i64;
+        let time = crate::speed::on_host(FRAME_TIME) * refreshes.unsigned_abs() as u32;
+        self.next_vsync.and_then(|next| if refreshes < 0 { next.checked_sub(time) } else { next.checked_add(time) })
     }
 }
 
@@ -219,32 +239,74 @@ impl Process {
         let display = &mut self.system.display;
         let Some(due) = display.next_vsync.filter(|&t| t <= now) else { return };
         // After a long stall there is no point in catching up.
-        display.next_vsync = Some((due + FRAME_TIME).max(now));
+        display.next_vsync = Some((due + crate::speed::on_host(FRAME_TIME)).max(now));
+        display.schedule.refresh();
         let vsync = display.vsync_event;
-        self.system.display.is_late = !self.show_next() && !self.system.display.queued.is_empty();
+        self.system.display.is_late = false;
+        if !self.show_next() {
+            self.take_turn();
+        }
         self.signal(vsync);
         self.update_controllers();
     }
 
     /// Shows a picture that should have been on the screen already, now that it is finished.
     pub(crate) fn show_late(&mut self) {
+        self.pass_left_out();
         if self.system.display.is_late && self.show_next() {
             self.system.display.is_late = false;
         }
     }
 
-    /// `false` if there is no other picture, or it is not finished.
+    /// The next picture was not drawn.
+    fn leave_out(&mut self, slot: usize) {
+        let display = &mut self.system.display;
+        display.queued.pop_front();
+        display.slots[slot].state = SlotState::Free;
+        display.passed += 1;
+        display.schedule.passed(display.interval, true);
+    }
+
+    /// Gives the program back what was not drawn, without waiting for the screen.
+    fn pass_left_out(&mut self) {
+        let mut is_any = false;
+        while let Some(&(slot, Some(ticket))) = self.system.display.queued.front() {
+            if !self.system.nv.gpu.is_left_out(ticket) {
+                break;
+            }
+            self.leave_out(slot);
+            is_any = true;
+        }
+        if is_any {
+            self.tell_of_free_buffers();
+        }
+    }
+
+    /// `false` if there is no other picture, or it is not finished or not its turn yet.
     fn show_next(&mut self) -> bool {
+        self.pass_left_out();
         let Some(&(next, ticket)) = self.system.display.queued.front() else { return false };
+        // The one on the screen stays as long as the program wants.
+        if !self.system.display.schedule.is_due() {
+            return false;
+        }
         let drawn = match ticket {
             Some(ticket) => match self.system.nv.gpu.picture(ticket) {
-                Some(drawn) => drawn,
+                Some(Finished::Drawn(drawn)) => drawn,
+                // It was finished just now.
+                Some(Finished::LeftOut) => {
+                    self.leave_out(next);
+                    self.tell_of_free_buffers();
+                    return self.show_next();
+                }
                 None => return false,
             },
             None => None,
         };
         let display = &mut self.system.display;
         display.queued.pop_front();
+        display.passed += 1;
+        display.schedule.passed(display.interval, pace::catches_up(display.interval));
         for slot in display.slots.iter_mut().filter(|s| s.state == SlotState::Shown) {
             slot.state = SlotState::Free;
         }
@@ -266,7 +328,7 @@ impl Process {
 
     /// Programs wait for this event before they ask for a buffer. If it stayed on while there is none, they would ask again and
     /// again, tens of thousands of times a second.
-    fn tell_of_free_buffers(&mut self) {
+    pub(super) fn tell_of_free_buffers(&mut self) {
         let display = &self.system.display;
         let mut known = display.slots.iter().filter(|s| s.surface.is_some()).peekable();
         let is_free = known.peek().is_none() || known.any(|s| s.state == SlotState::Free);
@@ -284,7 +346,7 @@ impl Process {
     }
 
     fn start_screen(&mut self) {
-        self.system.display.next_vsync.get_or_insert_with(|| Instant::now() + FRAME_TIME);
+        self.system.display.next_vsync.get_or_insert_with(|| Instant::now() + crate::speed::on_host(FRAME_TIME));
         self.clock_changed = true;
     }
 
@@ -541,6 +603,7 @@ impl Service for Binder {
                 let mut parcel = vec![0; size.min(MAX_PARCEL) as usize];
                 p.mem.read_bytes(at, &mut parcel).map_err(|_| result::INVALID_ADDRESS)?;
                 let answer = transact(p, request.u32(4), Reader::new(&parcel)).finish(&[]);
+                p.take_turn();
                 p.tell_of_free_buffers();
                 let (at, size) = request.output(0);
                 let size = answer.len().min(size as usize);
@@ -620,9 +683,11 @@ fn transact(p: &mut Process, code: u32, mut input: Reader) -> Parcel {
                 slot.crop = std::array::from_fn(|k| info.get(3 + k).map_or(0, |&v| v as i32));
                 slot.transform = info.get(8).copied().unwrap_or(0);
                 slot.state = SlotState::Queued;
+                display.interval = info.get(11).copied().unwrap_or(1).clamp(1, 4);
                 let at = slot.surface.and_then(|s| p.system.nv.address(s.nvmap)?.checked_add(s.offset as u64));
+                let turn = Turn { due: display.due_after_queued(), interval: display.interval };
                 // The GPU gets to this after everything that the program had it draw before.
-                let ticket = at.and_then(|at| p.system.nv.gpu.show(at));
+                let ticket = at.and_then(|at| p.system.nv.gpu.show(at, turn));
                 display.queued.push_back((i, ticket));
             }
             screen(&mut out, display.queued.len());

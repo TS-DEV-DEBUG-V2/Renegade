@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.5.0 - 2026-12-31
+
+The open world of Pokémon Violet at 25 to 30 FPS, close to the 30 of the console
+
+### Added
+
+- **Saved moments**: F5 keeps the whole game as it is, and F9 goes back to it, until the game closes
+- **AMD FidelityFX Super Resolution 1.0** with a sharpness to choose, and upscaling by Renegade's own edge filter or with whole
+  pixels
+- **3D resolution** in percent, from 33 to 600, with the steps that AMD recommends
+- **WebGPU renderer**: Vulkan, DirectX 12 or what else there is, and which graphics card. `--api` on the command line
+- **Frame generation with RIFE**, a neural network, and with Lossless Scaling for those who own it and choose their own
+  `Lossless.dll`
+- Settings for texture sharpness, brightness, contrast, saturation, vertical sync, filling the window, language and region, and
+  for what happens in the background
+- Fast forward while Tab is held
+- Copies of saves, made before a game starts
+- Cheats, and mods that replace files or change code
+- A new library, where one game is in the middle and lights up the background
+- The pause menu works with a gamepad, and tells when shaders are compiled
+- Games that are too slow can leave pictures out instead of slowing down
+- The screen stays on while a game runs
+- Services: filtering of words, what is attached to controllers, and copies of saves on servers
+- Shaders: checks before divisions, and instructions for caches
+
+### Faster
+
+- Pokémon Violet's open world went from 9 to between 25 and 30 FPS on the same computer
+- Shaders with many memory accesses compile up to nine times faster, as each access only looks into the buffer that it can
+  reach. The finished pipelines of the driver are kept on disk, so the second start of a game has hundreds of them in under a
+  second
+- Several shaders are compiled at once
+- Compiled code for sums, largest and smallest of pairs of floats, steps towards 1/x and 1/√x, rounded products, swapped bytes
+  and pairs that are loaded exclusively, which the interpreter did before
+- Drawing goes on while results of compute programs are on their way, and results that nobody reads stay on the GPU
+- The GPU's commands are read on one thread and done on another
+- The frame generation methods *Motion* and *Fine motion* need about a tenth less time
+- Finding room for GPU memory no longer takes longer the more a game has
+
+### More accurate
+
+- *Motion* and *Fine motion* ask places that are further away how things move. Compared with real pictures of Pokémon Violet,
+  there are 9 to 30 % fewer wrong pixels, depending on the scene. Sudden turns can still break into small pieces
+
+### Known problems
+
+- Pokémon Violet hides the player after a save in the open world is loaded, until A is pressed when a white "!" pops up
+
+### Fixed
+
+- Balatro crashed after going back to a saved moment, as the sound was not taken back too
+- Ground, stairs and walls in the open world that were missing or black
+- A rare crash while waiting, when Windows took a processor away at the wrong moment
+- Threads of the same priority no longer interrupt each other, as on the console
+- Things that flickered where the same surface is drawn twice
+
 ## 0.4.0 - 2026-12-30
 
 Pokémon Violet runs: title, character, story, films, and walking around at home.

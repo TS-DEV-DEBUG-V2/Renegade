@@ -54,6 +54,16 @@ pub fn saves() -> PathBuf {
     folder().join("saves")
 }
 
+/// Copies of saves from before games started.
+pub fn backups() -> PathBuf {
+    folder().join("backups")
+}
+
+/// Where someone puts mods for a program.
+pub fn mods(program: u64) -> PathBuf {
+    folder().join("mods").join(format!("{program:016x}"))
+}
+
 pub fn settings() -> PathBuf {
     folder().join("settings.json")
 }

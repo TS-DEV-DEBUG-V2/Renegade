@@ -31,7 +31,7 @@
 
 use crate::Registers;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Macros {
     code: Vec<u32>,
     code_at: usize,
@@ -39,6 +39,8 @@ pub struct Macros {
     start_at: usize,
     /// The macro being called, and its parameters so far.
     call: Option<(usize, Vec<u32>)>,
+    /// Room for the parameters of the next one.
+    spare: Vec<u32>,
 }
 
 /// More steps than any real macro takes.
@@ -74,10 +76,22 @@ impl Macros {
     /// Takes a parameter. An even method also starts a call.
     pub fn parameter(&mut self, method: usize, value: u32) {
         if method % 2 == 0 {
-            self.call = Some(((method - 0xe00) / 2 % MACROS, vec![value]));
+            let mut parameters = std::mem::take(&mut self.spare);
+            parameters.clear();
+            parameters.push(value);
+            self.call = Some(((method - 0xe00) / 2 % MACROS, parameters));
         } else if let Some((_, parameters)) = &mut self.call {
             parameters.push(value);
         }
+    }
+
+    pub fn is_calling(&self) -> bool {
+        self.call.is_some()
+    }
+
+    /// Takes back the room for parameters.
+    pub fn done(&mut self, parameters: Vec<u32>) {
+        self.spare = parameters;
     }
 
     /// The call that is now complete, if there is one.
@@ -88,11 +102,11 @@ impl Macros {
     /// Runs a macro. Methods go to `send`, which may change the registers. `None` if the macro is bad.
     pub fn run(
         &self,
-        (index, parameters): (usize, Vec<u32>),
+        (index, parameters): (usize, &[u32]),
         registers: &mut Box<Registers>,
         mut send: impl FnMut(&mut Box<Registers>, usize, u32),
     ) -> Option<()> {
-        let mut parameters = parameters.into_iter();
+        let mut parameters = parameters.iter().copied();
         let mut r = [0u32; 8];
         r[1] = parameters.next().unwrap_or(0);
         let mut pc = *self.starts.get(index)?;
@@ -244,7 +258,7 @@ mod tests {
         m.parameter(0xe00, 3);
         let call = m.take_call().unwrap();
         let mut sent = Vec::new();
-        m.run(call, &mut vec![0; 0x2000].into_boxed_slice(), |_, _, value| sent.push(value)).unwrap();
+        m.run((call.0, &call.1), &mut vec![0; 0x2000].into_boxed_slice(), |_, _, value| sent.push(value)).unwrap();
         assert_eq!(sent, [2, 1, 0]);
     }
 
@@ -269,7 +283,7 @@ mod tests {
         [10, 20, 30].iter().for_each(|&p| m.parameter(0xe05, p));
         let call = m.take_call().unwrap();
         let mut sent = Vec::new();
-        m.run(call, &mut vec![0; 0x2000].into_boxed_slice(), |_, method, value| sent.push((method, value))).unwrap();
+        m.run((call.0, &call.1), &mut vec![0; 0x2000].into_boxed_slice(), |_, method, value| sent.push((method, value))).unwrap();
         assert_eq!(sent, [(0x100, 10), (0x101, 20), (0x102, 30), (0x103, 7)]);
     }
 }

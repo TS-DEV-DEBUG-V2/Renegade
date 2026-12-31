@@ -31,38 +31,35 @@
 //! remembers a number, and compares it with those of the pages. So a write costs the same however many are interested.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+
+use super::stamps::{parts, Stamps};
 
 const PAGES: u64 = 512;
 
 struct Chunk {
     /// One bit for each page that tells.
     guarded: [u64; PAGES as usize / 64],
-    /// When each page changed, and when any of them did.
-    changed: [u64; PAGES as usize],
-    newest: u64,
 }
 
 #[derive(Default)]
 pub(super) struct Marks {
     chunks: FxHashMap<u64, Box<Chunk>>,
+    /// When each page changed.
+    stamps: Arc<Stamps>,
     /// Goes up with every change.
     now: u64,
     /// How many pages tell.
     count: usize,
 }
 
-/// The parts of a range that are in one chunk each, with its number.
-fn parts(pages: Range<u64>) -> impl Iterator<Item = (u64, Range<usize>)> {
-    let chunks = pages.start / PAGES..pages.end.div_ceil(PAGES).max(pages.start / PAGES);
-    chunks.map(move |chunk| {
-        let first = chunk * PAGES;
-        (chunk, (pages.start.max(first) - first) as usize..(pages.end.min(first + PAGES) - first) as usize)
-    })
-}
-
 impl Marks {
+    pub fn with(stamps: Arc<Stamps>) -> Marks {
+        Marks { stamps, ..Default::default() }
+    }
+
     /// Everything that changes from now on gets a higher number.
     pub fn now(&self) -> u64 {
         self.now
@@ -75,8 +72,9 @@ impl Marks {
 
     pub fn guard(&mut self, pages: Range<u64>) {
         for (chunk, part) in parts(pages) {
+            self.stamps.start(chunk);
             let chunk = self.chunks.entry(chunk).or_insert_with(|| {
-                Box::new(Chunk { guarded: [0; PAGES as usize / 64], changed: [0; PAGES as usize], newest: 0 })
+                Box::new(Chunk { guarded: [0; PAGES as usize / 64] })
             });
             for bit in part {
                 let word = &mut chunk.guarded[bit / 64];
@@ -103,7 +101,7 @@ impl Marks {
                 if hit.is_empty() {
                     self.now += 1;
                 }
-                (chunk.changed[bit], chunk.newest) = (self.now, self.now);
+                self.stamps.change(number, bit, self.now);
                 hit.push(number * PAGES + bit as u64);
             }
         }
@@ -111,12 +109,9 @@ impl Marks {
         hit
     }
 
-    /// Whether none of the pages changed since `now` was `then`. They had to tell at that time.
-    pub fn are_same(&self, pages: Range<u64>, then: u64) -> bool {
-        parts(pages).all(|(number, part)| {
-            let Some(chunk) = self.chunks.get(&number) else { return false };
-            chunk.newest <= then || chunk.changed[part].iter().all(|&at| at <= then)
-        })
+    #[cfg(test)]
+    fn are_same(&self, pages: Range<u64>, then: u64) -> bool {
+        self.stamps.are_same(pages, then)
     }
 }
 

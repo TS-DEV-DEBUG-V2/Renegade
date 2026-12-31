@@ -35,6 +35,7 @@ use std::hash::Hash;
 use rustc_hash::FxHashMap;
 
 use super::*;
+use crate::fingerprint;
 
 /// Points, lines or triangles, as a list of vertices.
 pub(super) struct List {
@@ -51,7 +52,9 @@ struct Entry<T> {
     made: T,
     /// Where it comes from, and what tells of writes to that.
     sources: Vec<(u64, usize, Option<u64>)>,
-    /// How often it was different in a row. What changes all the time is not worth watching.
+    /// The fingerprint of what was there.
+    print: u64,
+    /// How often in a row something wrote there, or close to it. What changes all the time is not worth watching.
     changes: u32,
     last_use: u64,
 }
@@ -59,12 +62,28 @@ struct Entry<T> {
 struct Cache<K, T> {
     entries: FxHashMap<K, Entry<T>>,
     clock: u64,
+    scratch: Vec<u8>,
 }
 
 impl<K, T> Default for Cache<K, T> {
     fn default() -> Self {
-        Cache { entries: FxHashMap::default(), clock: 0 }
+        Cache { entries: FxHashMap::default(), clock: 0, scratch: Vec::new() }
     }
+}
+
+/// The fingerprint of all sources together. `None` if some are not there.
+fn print_of(host: &dyn Host, scratch: &mut Vec<u8>, sources: impl Iterator<Item = (u64, usize)>) -> Option<u64> {
+    let mut all = 0u64;
+    for (at, size) in sources {
+        if scratch.len() < size {
+            scratch.resize(size, 0);
+        }
+        if !host.read(at, &mut scratch[..size]) {
+            return None;
+        }
+        all = all.rotate_left(17).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ fingerprint::of(&scratch[..size]);
+    }
+    Some(all)
 }
 
 impl<K: Hash + Eq, T: Clone> Cache<K, T> {
@@ -78,29 +97,35 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
         same: impl FnOnce(&T, &T) -> bool,
         again: impl FnOnce(&T),
     ) -> Result<T, String> {
-        /// Changes in a row before it is left alone, and for how many uses of the cache.
+        /// Writes in a row before it is not watched any more, and until it is again.
         const PATIENCE: u32 = 4;
-        const PAUSE: u64 = 1 << 16;
+        const PAUSE: u32 = 256;
         const SWEEP: u64 = 1 << 15;
         self.clock += 1;
         if self.clock % SWEEP == 0 {
             let clock = self.clock;
             self.entries.retain(|_, e| clock - e.last_use < SWEEP * 4);
         }
-        let known = self.entries.get_mut(&key);
-        let mut changes = 0;
-        if let Some(entry) = known {
-            if entry.changes >= PATIENCE {
-                if self.clock - entry.last_use < PAUSE {
-                    return make(host);
-                }
+        let (mut changes, mut print) = (0, None);
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_use = self.clock;
+            if entry.sources.iter().all(|&(at, size, watch)| host.unchanged(at, size, watch)) {
                 entry.changes = 0;
-            } else if entry.sources.iter().all(|&(at, size, watch)| host.unchanged(at, size, watch)) {
-                entry.last_use = self.clock;
                 again(&entry.made);
                 return Ok(entry.made.clone());
             }
-            changes = entry.changes + 1;
+            changes = (entry.changes + 1) % PAUSE;
+            // Most of the time only something else in the same pages is different, which is quicker to find out than
+            // making all of it again.
+            for source in &mut entry.sources {
+                source.2 = if changes < PATIENCE { host.watch(source.0, source.1) } else { None };
+            }
+            print = print_of(host, &mut self.scratch, entry.sources.iter().map(|s| (s.0, s.1)));
+            if print == Some(entry.print) {
+                entry.changes = changes;
+                again(&entry.made);
+                return Ok(entry.made.clone());
+            }
         }
         // Before reading, so that nothing gets lost in between.
         let watched = changes < PATIENCE;
@@ -108,6 +133,7 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
             .into_iter()
             .map(|(at, size)| (at, size, if watched { host.watch(at, size) } else { None }))
             .collect();
+        let print = print.or_else(|| print_of(host, &mut self.scratch, sources.iter().map(|s| (s.0, s.1)))).unwrap_or(0);
         let mut made = make(host)?;
         if let Some(entry) = self.entries.get(&key) {
             // Something else in the same pages may have changed.
@@ -117,7 +143,7 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
                 again(&made);
             }
         }
-        self.entries.insert(key, Entry { made: made.clone(), sources, changes, last_use: self.clock });
+        self.entries.insert(key, Entry { made: made.clone(), sources, print, changes, last_use: self.clock });
         Ok(made)
     }
 }

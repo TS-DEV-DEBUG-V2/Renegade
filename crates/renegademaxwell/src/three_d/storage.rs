@@ -39,12 +39,15 @@ pub(super) struct Buffers {
     /// Size and hash of what the renderer has, by address, and what tells of writes since then.
     known: HashMap<u64, (u32, u64, Option<u64>)>,
     /// Buffers that shaders wrote to.
-    changed: Ranges,
+    pub(super) changed: Ranges,
+    pub(super) quiet: quiet::Quiet,
     /// The buffers of the last draw or job.
     last: Vec<(u64, u32, u64)>,
     /// What the renderer got, or gave back, last.
     copies: HashMap<u64, Vec<u8>>,
     pub later: later::Later,
+    pub made: shared::Made,
+    mixed: mixed::Mixed,
 }
 
 impl Buffers {
@@ -57,14 +60,51 @@ impl Buffers {
         !self.changed.is_empty()
     }
 
-    /// All buffers that shaders wrote to, also in order.
-    pub fn take_changes(&mut self) -> (Ranges, Vec<(u64, (u32, u64))>) {
-        (self.changed.clone(), self.changed.take())
+    /// All buffers that shaders wrote to, in order.
+    pub fn take_changes(&mut self) -> Vec<(u64, (u32, u64))> {
+        self.changed.take()
+    }
+
+    /// Whether anything that shaders wrote may be between two places, or is going to be written there.
+    pub fn may_touch(&self, place: u64, at: u64, size: u64) -> bool {
+        self.changed.may_touch(place, place + size) || self.later.may_touch(place, place + size) || self.later.writes(at, size)
+    }
+
+    /// The buffers that shaders wrote to and that have something between two places.
+    pub fn touching(&self, from: u64, to: u64) -> Vec<(u64, (u32, u64))> {
+        self.changed.touching(from, to).chain(self.later.touching(from, to)).collect()
+    }
+
+    /// Whether the program did not write to a buffer after shaders did.
+    pub fn is_right(&self, host: &dyn Host, place: u64, at: u64, size: u32) -> bool {
+        let is_untouched = || self.known.get(&place).is_none_or(|k| k.2.is_none() || host.unchanged(at, size as usize, k.2));
+        self.quiet.has(place, size) || is_untouched() || self.is_same(host, place, at, size)
+    }
+
+    /// Whether memory still has what it had when the renderer got a buffer. Watches cannot tell small ones apart that are
+    /// next to each other.
+    fn is_same(&self, host: &dyn Host, place: u64, at: u64, size: u32) -> bool {
+        let Some(copy) = self.copies.get(&place).filter(|c| c.len() == size as usize) else { return false };
+        let mut part = [0; 512];
+        (at..).step_by(part.len()).zip(copy.chunks(part.len())).all(|(at, copy)| {
+            let part = &mut part[..copy.len()];
+            host.read(at, part) && *part == *copy
+        })
     }
 
     /// The buffer that shaders wrote to and that all of a range is in, with its size.
     pub fn holding(&self, place: u64, size: u64) -> Option<(u64, u32)> {
         self.changed.holding(place, size).or_else(|| self.later.holding(place, size))
+    }
+}
+
+/// Forgets the buffers that are all inside of one that gets new contents, which has what was in them.
+fn replace(changed: &mut Ranges, quiet: &mut quiet::Quiet, place: u64, size: u32) {
+    let end = place + size as u64;
+    let is_inside = |&(from, (length, _)): &(u64, (u32, u64))| from != place && place <= from && from + length as u64 <= end;
+    for (old, _) in changed.touching(place, end).filter(is_inside).collect::<Vec<_>>() {
+        changed.remove(old);
+        quiet.is_back(old);
     }
 }
 
@@ -75,7 +115,7 @@ impl ThreeD {
         self.storage.last.clear();
         let mut all = Vec::new();
         for &(stage, shader) in stages {
-            let regions = shader.regions();
+            let (regions, writes) = (shader.regions(), shader.uses_storage().1);
             if regions.is_empty() && shader.uses_storage().0 {
                 self.report(format!("a {stage:?} shader whose storage buffers cannot be found"));
             }
@@ -85,31 +125,34 @@ impl ThreeD {
                 let at = ((word(1) as u64) << 32 | word(0) as u64) & 0xff_ffff_ffff;
                 let size = word(2).next_multiple_of(4);
                 let place = host.locate(at).filter(|_| at != 0 && at % 4 == 0 && size != 0 && size <= MOST);
-                let found = place.and_then(|place| self.buffer(host, at, place, size));
+                let found = place.and_then(|place| self.buffer(host, at, place, size, writes));
                 let used = if found.is_some() { size } else { 0 };
                 [at as u32, used, 0, 0].iter().for_each(|v| setup.extend_from_slice(&v.to_le_bytes()));
                 if let Some(place) = place.filter(|_| found.is_some()) {
                     self.storage.last.push((place, size, at));
                 }
-                all.push(found.unwrap_or(Storage { at: 0, size: 0, data: None, kept: None }));
+                all.push(found.unwrap_or(Storage { at: 0, size: 0, data: None, kept: None, parts: Vec::new() }));
             }
         }
         all
     }
 
-    pub(super) fn buffer(&mut self, host: &mut dyn Host, at: u64, place: u64, size: u32) -> Option<Storage> {
-        let have = Storage { at: place, size, data: None, kept: None };
+    pub(super) fn buffer(&mut self, host: &mut dyn Host, at: u64, place: u64, size: u32, writes: bool) -> Option<Storage> {
+        let mut have = Storage { at: place, size, data: None, kept: None, parts: Vec::new() };
         if self.storage.changed.has(place, size) || self.storage.later.has(place, size) {
             // The program may have written to another part of it since then.
-            let known = self.storage.known.get(&place);
-            if known.is_none_or(|k| k.2.is_none() || host.unchanged(at, size as usize, k.2)) {
+            if self.storage.is_right(host, place, at, size) {
                 return Some(have);
             }
         }
         let end = place + size as u64;
-        self.settle_places(host, &[(place, end)]);
+        let parts = self.parts_of(host, at, place, size, writes).unwrap_or_else(|| {
+            self.settle_places(host, &[(place, end)]);
+            Vec::new()
+        });
         let known = self.storage.known.get(&place).copied().filter(|k| k.0 == size);
         if known.is_some_and(|k| host.unchanged(at, size as usize, k.2)) {
+            have.parts = self.storage.mixed.new_parts(place, parts, true);
             return Some(have);
         }
         let watch = host.watch(at, size as usize);
@@ -119,7 +162,9 @@ impl ThreeD {
         }
         let hash = fingerprint::of(&data);
         self.storage.known.insert(place, (size, hash, watch));
-        if known.is_some_and(|k| k.1 == hash) {
+        let has_all = known.is_some_and(|k| k.1 == hash);
+        have.parts = self.storage.mixed.new_parts(place, parts, has_all);
+        if has_all {
             return Some(have);
         }
         self.storage.copies.insert(place, data.clone());
@@ -131,37 +176,51 @@ impl ThreeD {
         let is_known = self.storage.known.get(&place).is_some_and(|k| k.0 == size);
         let end = place + size as u64;
         if !is_known || self.storage.changed.touching(place, end).any(|(other, _)| other != place) {
-            return self.buffer(host, at, place, size);
+            return self.buffer(host, at, place, size, true);
         }
         // Nothing of what was there stays.
         self.storage.copies.remove(&place);
-        Some(Storage { at: place, size, data: None, kept: None })
+        self.storage.mixed.forget(place);
+        Some(Storage { at: place, size, data: None, kept: None, parts: Vec::new() })
     }
 
     /// Remembers what the last draw or job may have changed.
     pub(super) fn wrote(&mut self, stages: &[(Stage, &Shader)]) {
         if stages.iter().any(|s| s.1.uses_storage().1) {
-            let Buffers { changed, last, .. } = &mut self.storage;
-            last.iter().for_each(|&(place, size, at)| changed.insert(place, (size, at)));
+            let is_job = stages.iter().all(|s| s.0 == Stage::Compute);
+            let Buffers { changed, last, made, quiet, mixed, .. } = &mut self.storage;
+            for &(place, size, at) in last.iter() {
+                replace(changed, quiet, place, size);
+                mixed.forget(place);
+                changed.insert(place, (size, at));
+                quiet.wrote(place, size);
+                if is_job { made.by_job(place) } else { made.by_draw(place) }
+            }
         }
     }
 
     /// The same for buffers that are not in `last`, as places with their sizes and addresses.
     pub(super) fn wrote_to(&mut self, buffers: Vec<(u64, (u32, u64))>) {
-        buffers.into_iter().for_each(|(place, buffer)| self.storage.changed.insert(place, buffer));
+        for (place, buffer) in buffers {
+            replace(&mut self.storage.changed, &mut self.storage.quiet, place, buffer.0);
+            self.storage.mixed.forget(place);
+            self.storage.changed.insert(place, buffer);
+            self.storage.quiet.wrote(place, buffer.0);
+            self.storage.made.by_job(place);
+        }
     }
 
     /// Puts what shaders wrote in guest memory, before anything else looks at it.
     pub fn settle(&mut self, host: &mut dyn Host) {
         self.deliver(host, true);
         if self.storage.has_new() {
-            let (_, changed) = self.storage.take_changes();
+            let changed = self.storage.take_changes();
             self.bring_back(host, changed);
         }
     }
 
     /// The same for the buffers that have something in one of these parts of guest memory, from start to end.
-    fn settle_places(&mut self, host: &mut dyn Host, places: &[(u64, u64)]) {
+    pub(super) fn settle_places(&mut self, host: &mut dyn Host, places: &[(u64, u64)]) {
         // Older results come first.
         if places.iter().any(|p| self.storage.later.touches(p.0, p.1)) {
             self.deliver(host, true);
@@ -182,13 +241,18 @@ impl ThreeD {
     }
 
     pub(super) fn put_back(&mut self, host: &mut dyn Host, places: Vec<(u64, (u32, u64))>, all: Vec<Option<Vec<u8>>>) {
-        for ((place, (size, at)), data) in places.into_iter().zip(all) {
-            let Some(data) = data else { continue };
+        for ((place, (size, at)), data) in places.into_iter().zip(all.into_iter().chain(std::iter::repeat(None))) {
+            self.storage.quiet.is_back(place);
+            let Some(data) = data else {
+                host.is_back(at, size as usize);
+                continue;
+            };
             self.storage.known.insert(place, (size, fingerprint::of(&data), None));
             let old = self.storage.copies.get(&place).map(|old| &old[..]);
             for (start, end) in merge::changes(old, &data) {
                 host.write(at + start as u64, &data[start..end]);
             }
+            host.is_back(at, size as usize);
             self.storage.copies.insert(place, data);
         }
         // Textures may be made of it.
@@ -200,7 +264,13 @@ impl ThreeD {
         if !self.storage.has_changes() {
             return;
         }
-        let ranges: Vec<_> = ranges.into_iter().collect();
+        let may_touch = |&(at, size): &(u64, u64)| {
+            size != 0 && host.locate(at).map_or(true, |place| self.storage.may_touch(place, at, size))
+        };
+        let ranges: Vec<_> = ranges.into_iter().filter(may_touch).collect();
+        if ranges.is_empty() {
+            return;
+        }
         if ranges.iter().any(|&(at, size)| self.storage.later.writes(at, size)) {
             self.deliver(host, true);
         }
@@ -223,6 +293,11 @@ impl ThreeD {
                 }
             };
             for (&buffer, &size) in &shader.constants {
+                // What the renderer has can stay there.
+                let place = buffers.get(buffer as usize).copied().unwrap_or_default();
+                if self.shared(host, place.0, place.1.min(size)).is_some() {
+                    continue;
+                }
                 // Programs that find their constants by number seem to read all. The end is only there because sizes are
                 // rounded up, and may be the start of something else.
                 const ANY: u32 = 0x1_0000;

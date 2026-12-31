@@ -44,10 +44,12 @@ const SHAPES: usize = 0x1c0;
 /// For each buffer 128 bytes, the numbers of the words.
 const WORDS: usize = 0xa00;
 
+pub type Filled = [u32; BUFFERS];
+
 #[derive(Default)]
 pub(super) struct Feedback {
     /// How far each buffer is filled, in bytes. Draws go on where the last one ended.
-    filled: [u32; BUFFERS],
+    pub(super) filled: Filled,
     programs: HashMap<(usize, Purpose, Vec<Recorded>), Arc<Program>>,
 }
 
@@ -104,7 +106,7 @@ impl ThreeD {
         }
         let base = if indexed { r[0x50d] } else { 0 };
         let numbers = first.wrapping_add(base)..last.wrapping_add(base).wrapping_add(1);
-        let points = self.points(r, host, &shader::attributes(&vertex.1), &numbers);
+        let points = self.points(r, host, &shader::attributes(&vertex.1), &numbers, false);
         // No program can read and write the same buffer.
         let place_of = |&i: &usize| host.locate(address(r, PLACES + i * 8 + 1));
         let is_shared = used.iter().filter_map(place_of).any(|at| points.places.iter().any(|p| p.0.at == at));
@@ -152,7 +154,7 @@ impl ThreeD {
         header[0] = count;
         used.iter().enumerate().for_each(|(k, &i)| header[1 + k] = self.feedback.filled[i] / 4);
         let input = self.inputs.get(header, list, &vertices);
-        storage.push(Storage { at: 0, size: input.len() as u32, data: None, kept: Some(input) });
+        storage.push(Storage { at: 0, size: input.len() as u32, data: None, kept: Some(input), parts: Vec::new() });
         let mut written = Vec::new();
         for (&i, shape) in used.iter().zip(&shapes) {
             let (at, size) = (address(r, PLACES + i * 8 + 1), r[PLACES + i * 8 + 3] & !3);
@@ -161,7 +163,7 @@ impl ThreeD {
             let is_all = self.feedback.filled[i] == 0 && more >= size && shape.words.len() as u32 >= shape.stride;
             let buffer = match is_all {
                 true => self.buffer_to_fill(host, at, place, size),
-                false => self.buffer(host, at, place, size),
+                false => self.buffer(host, at, place, size, true),
             };
             storage.push(buffer.ok_or("no memory for its points")?);
             written.push((place, (size, at)));

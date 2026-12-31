@@ -39,9 +39,12 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::host::{Backing, Window};
+use crate::host::{Access, Backing, Window};
 
+mod asleep;
 mod marks;
+pub mod snapshot;
+mod stamps;
 mod whole;
 
 pub use whole::Memory;
@@ -220,9 +223,37 @@ struct Tables {
     read: PageTable,
     write: PageTable,
     code_version: AtomicU64,
+    /// When pages changed that somebody watches.
+    stamps: Arc<stamps::Stamps>,
+    /// Pages that nobody may touch before their contents are back.
+    asleep: asleep::Asleep,
 }
 
 impl Tables {
+    /// Writes to pages that nobody watches and where no code is. `false` if it did nothing, as not all of them are such.
+    fn write_open(&self, addr: u64, data: &[u8]) -> bool {
+        let page = |at: u64| self.write.get(at);
+        let end = addr.wrapping_add(data.len() as u64);
+        let starts = || std::iter::successors(Some(addr), |at| Some((at & !(PAGE_SIZE - 1)) + PAGE_SIZE)).take_while(|&at| at < end);
+        if end < addr || !starts().all(|at| !page(at).is_null()) {
+            return false;
+        }
+        let mut done = 0;
+        for at in starts() {
+            let offset = (at & (PAGE_SIZE - 1)) as usize;
+            let len = (PAGE_SIZE as usize - offset).min(data.len() - done);
+            // Somebody may have started to watch it just now.
+            let to = page(at);
+            if to.is_null() {
+                return false;
+            }
+            // SAFETY: `len` stays inside both the page and `data`, and guest pages never overlap host buffers.
+            unsafe { std::ptr::copy_nonoverlapping(data[done..].as_ptr(), to.add(offset), len) };
+            done += len;
+        }
+        true
+    }
+
     fn read_bytes(&self, addr: u64, out: &mut [u8]) -> Result<(), Fault> {
         let mut done = 0;
         while done < out.len() {
@@ -256,12 +287,14 @@ impl Space {
     fn new() -> Space {
         /// Accesses that start inside the address space may end past it.
         const MARGIN: u64 = 0x1_0000;
-        let tables = Tables { read: PageTable::new(), write: PageTable::new(), code_version: AtomicU64::new(0) };
+        let stamps = Arc::<stamps::Stamps>::default();
+        let code_version = AtomicU64::new(0);
+        let tables = Tables { read: PageTable::new(), write: PageTable::new(), code_version, stamps: stamps.clone(), asleep: Default::default() };
         Space {
             tables: Arc::new(tables),
             regions: BTreeMap::new(),
             window: Window::new(ADDR_END + MARGIN),
-            marks: Default::default(),
+            marks: marks::Marks::with(stamps),
             leaving: Vec::new(),
         }
     }
@@ -486,13 +519,14 @@ impl Space {
                     while next < to && !guarded(next) {
                         next += PAGE_SIZE;
                     }
-                    if self.window.as_mut().is_some_and(|w| !w.protect(at, next, false)) {
+                    if self.window.as_mut().is_some_and(|w| !w.protect(at, next, Access::Read)) {
                         return false;
                     }
                     for page in at >> PAGE_BITS..next >> PAGE_BITS {
                         self.tables.write.set(page, std::ptr::null_mut());
                     }
                     self.marks.guard(at >> PAGE_BITS..next >> PAGE_BITS);
+                    self.hide_sleeping(at, next);
                 }
                 at = next;
             }
@@ -500,11 +534,6 @@ impl Space {
             self.marks.guard(from >> PAGE_BITS..to >> PAGE_BITS);
         }
         true
-    }
-
-    /// Whether nothing wrote to the range since `watch` gave this number for it.
-    fn unchanged(&self, addr: u64, size: u64, watch: u64) -> bool {
-        self.marks.are_same(addr >> PAGE_BITS..(addr + size).div_ceil(PAGE_SIZE), watch)
     }
 
     /// Ends all watches of the pages in a range.
@@ -529,8 +558,9 @@ impl Space {
         }
         if let Some(window) = &mut self.window {
             // If this fails, writes just keep taking the slow path.
-            window.protect(from, to, true);
+            window.protect(from, to, Access::Write);
         }
+        self.hide_sleeping(from, to);
     }
 
     fn insert(&mut self, start: u64, region: Region) {
@@ -556,6 +586,7 @@ impl Space {
             let writable = region.perm.has(Perm::W) && !region.perm.has(Perm::X);
             window.show(start, region.end, &region.backing, region.offset, writable);
         }
+        self.hide_sleeping(start, region.end);
     }
 
     fn overlapping(&self, start: u64, end: u64) -> Vec<(u64, Region)> {

@@ -120,6 +120,19 @@ fn homebrew(path: &Path, size: u64) -> Option<Program> {
     Some(program)
 }
 
+/// The number of a game's program. Homebrew has none.
+pub fn id_of(path: &Path) -> Option<u64> {
+    let game = if path.is_dir() {
+        package::open_folder(path)
+    } else {
+        // Only packages can be opened like this, and other files say so.
+        package::open(path)
+    };
+    let game = game.ok()?;
+    let npdm = &game.programs.iter().find(|p| p.0 == "main.npdm")?.1;
+    renegadeloader::npdm(&npdm.bytes(0, npdm.size()).ok()?).ok().map(|n| n.program_id)
+}
+
 /// The name that a file or folder gives a program that does not tell its own.
 pub fn name_of(path: &Path) -> String {
     let name = if path.is_dir() { path.file_name() } else { path.file_stem() };

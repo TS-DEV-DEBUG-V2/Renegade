@@ -17,7 +17,7 @@ body:
     attributes: { label: "How to make it happen", placeholder: "1. Start ...\n2. Press ..." }
     validations: { required: true }
   - type: input
-    attributes: { label: "Version of Renegade", placeholder: 0.4.0 }
+    attributes: { label: "Version of Renegade", placeholder: 0.5.0 }
     validations: { required: true }
   - type: input
     attributes: { label: "Computer", placeholder: "Windows 11, Ryzen 5 5600, GeForce GTX 1660" }

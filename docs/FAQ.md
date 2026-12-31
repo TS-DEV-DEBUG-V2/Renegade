@@ -21,7 +21,13 @@ The JIT makes x86-64 code. On ARM64 the plan is to run guest code natively, but 
 
 **Why WebGPU?**
 One API for Direct3D 12, Vulkan, Metal and browsers. On Windows, Renegade uses it on top of Vulkan, or Direct3D 12 where
-there is no Vulkan. `WGPU_BACKEND=dx12` chooses the other one.
+there is no Vulkan. *WebGPU renderer* in the settings chooses the other one.
+
+**Is there DLSS?**
+No. WebGPU has no way to use it. AMD FSR 1.0 works on every card, including those of NVIDIA.
+
+**Can saved moments be kept after closing the game?**
+Not yet. Use the saves of the game for that.
 
 **Why does Renegade use so little of my CPU?**
 The threads of a program run on up to four threads of your computer, and the graphics on more. Many programs still do nearly
@@ -38,15 +44,16 @@ There is no import. Saves are plain files in `%APPDATA%\Renegade\saves\<program 
 Homebrew can use sockets if you turn the network on. Nintendo's online services are not supported.
 
 **Updates and DLC?**
-Yes, next to the game, see the [README](../README.md#updates-and-add-ons). There are no mods or cheats yet.
+Yes, next to the game, see the [README](../README.md#updates-and-add-ons). Mods and cheats work, too, see
+[there](../README.md#mods-and-cheats).
 
 **Is the frame generation an AI?**
-No neural network is in it. It is optical flow: Renegade looks where everything moves between two pictures, and draws what is in
-between.
+RIFE is a neural network, and is built in. *Motion* and *Fine motion* are optical flow: Renegade looks where everything moves
+between two pictures, and draws what is in between.
 
 **Can Renegade use Lossless.dll?**
-No. That file belongs to another program that costs money, so it is not here. You can run Lossless Scaling itself on
-Renegade's window. Switch off one of the two frame generations then.
+Yes, if you own Lossless Scaling. Choose *Lossless* as frame generation, and show Renegade your own file. It is not part of
+Renegade, as it belongs to a program that costs money, so please do not ask for it.
 
 **Can Pokémon Violet run at 60 FPS?**
 The game itself limits itself to 30 on the console, and where Renegade is fast enough it already shows more. Frame generation

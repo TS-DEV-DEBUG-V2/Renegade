@@ -15,3 +15,6 @@
 *.wav
 *.log
 __pycache__/
+
+# belongs to Lossless Scaling, everyone brings their own
+[Ll]ossless*.dll

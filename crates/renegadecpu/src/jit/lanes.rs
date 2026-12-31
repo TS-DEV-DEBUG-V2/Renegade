@@ -94,11 +94,11 @@ impl Block {
         }
     }
 
-    fn op(&mut self, code: &[u8], dst: u8, src: u8) {
+    pub(super) fn op(&mut self, code: &[u8], dst: u8, src: u8) {
         self.a.sse(P66, false, code, dst, src);
     }
 
-    fn copy_xmm(&mut self, dst: u8, src: u8) {
+    pub(super) fn copy_xmm(&mut self, dst: u8, src: u8) {
         self.a.sse(NONE, false, &[0x0f, 0x28], dst, src);
     }
 
@@ -165,7 +165,7 @@ impl Block {
     }
 
     /// Sets the guest's flag for saturation if any bit in XMM2 is clear. Uses RAX and RCX.
-    fn note_saturation(&mut self) {
+    pub(super) fn note_saturation(&mut self) {
         const SATURATED: i32 = 1 << 27;
         self.op(&[0x0f, 0xd7], RAX, 2);
         // Carry if all of them are set, which leaves zero.

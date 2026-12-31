@@ -39,13 +39,22 @@ use renegademaxwell::render::{Clear, Draw, Image, Job as Compute, Kind, Part, Re
 use crate::render::{is_screen, Announcer};
 use crate::{Builder, GpuRenderer};
 
-/// How much work can wait. The guest stops when it is more, and also when it is a whole picture ahead.
-const MOST_WAITING: usize = 2048;
+/// How much work is handed over at once. Waking the other thread takes longer than most draws do.
+const TOGETHER: usize = 24;
+/// How many times that can wait. The guest stops when it is more, and also when it is a whole picture ahead.
+const MOST_WAITING: usize = 96;
 
 /// How many pictures can wait while a program loads.
 const MOST_PICTURES: usize = 3;
 /// A program that takes longer than this for a picture is not being played.
 const SLOW: Duration = Duration::from_millis(100);
+
+impl Job {
+    /// Whether nobody needs it before something else comes.
+    fn can_wait(&self) -> bool {
+        matches!(self, Job::Clear(_) | Job::Draw(_) | Job::Compute(_) | Job::EndCount(_) | Job::Compose(..) | Job::Written(..))
+    }
+}
 
 enum Job {
     Clear(Clear),
@@ -89,7 +98,10 @@ pub fn texture_of(image: &Image) -> Option<wgpu::Texture> {
 
 /// Hands everything to a `GpuRenderer` elsewhere, and only knows itself what the guest has to be told at once.
 pub struct AheadRenderer {
-    jobs: SyncSender<Job>,
+    jobs: SyncSender<Vec<Job>>,
+    /// What was not handed over yet.
+    collected: Vec<Job>,
+    device: wgpu::Device,
     targets: BTreeMap<u64, Target>,
     /// Addresses of depth buffers.
     depths: BTreeSet<u64>,
@@ -113,12 +125,14 @@ impl AheadRenderer {
     /// With what builds the pipelines, which can be the same for several renderers.
     pub fn with(device: wgpu::Device, queue: wgpu::Queue, builder: Arc<Builder>) -> Option<AheadRenderer> {
         let (jobs, waiting) = sync_channel(MOST_WAITING);
-        let renderer = GpuRenderer::with(device, queue, builder.clone());
+        let renderer = GpuRenderer::with(device.clone(), queue, builder.clone());
         let (tell, counts) = channel();
         let work = move || run(renderer, waiting, tell);
         std::thread::Builder::new().name("renderer".into()).spawn(work).ok()?;
         Some(AheadRenderer {
             jobs,
+            collected: Vec::with_capacity(TOGETHER),
+            device,
             targets: BTreeMap::new(),
             depths: BTreeSet::new(),
             last: Vec::new(),
@@ -129,9 +143,14 @@ impl AheadRenderer {
         })
     }
 
-    fn send(&self, job: Job) {
-        // This only fails if the thread is gone, and then there is nothing to draw with.
-        let _ = self.jobs.send(job);
+    fn send(&mut self, job: Job) {
+        let can_wait = job.can_wait();
+        self.collected.push(job);
+        if !can_wait || self.collected.len() >= TOGETHER {
+            let jobs = std::mem::replace(&mut self.collected, Vec::with_capacity(TOGETHER));
+            // This only fails if the thread is gone, and then there is nothing to draw with.
+            let _ = self.jobs.send(jobs);
+        }
     }
 
     fn screen(&self, at: u64) -> Option<Target> {
@@ -140,9 +159,9 @@ impl AheadRenderer {
 }
 
 /// Ends when the guest drops its side.
-fn run(mut renderer: GpuRenderer, jobs: Receiver<Job>, counts: Sender<Vec<(u64, bool)>>) {
+fn run(mut renderer: GpuRenderer, jobs: Receiver<Vec<Job>>, counts: Sender<Vec<(u64, bool)>>) {
     renegadelog::threads::set(renegadelog::threads::Role::Renderer);
-    for job in jobs {
+    for job in jobs.into_iter().flatten() {
         match job {
             Job::Clear(clear) => renderer.clear(clear),
             Job::Draw(draw) => renderer.draw(draw),
@@ -228,6 +247,11 @@ impl Renderer for AheadRenderer {
 
     fn hurry(&mut self) {
         self.send(Job::Hurry);
+    }
+
+    fn look(&mut self) -> bool {
+        self.device.poll(wgpu::Maintain::Poll);
+        true
     }
 
     fn can_count(&self) -> bool {

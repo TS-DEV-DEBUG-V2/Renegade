@@ -29,17 +29,25 @@
 
 //! Pieces of files on the host, and the data of a game (its RomFS) made of them.
 
+mod habit;
+mod listing;
 mod made;
+mod merged;
+mod open;
 
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
+
+use habit::Habit;
+pub use merged::New;
+use open::{read_exact_at, Open};
 
 /// A part of a file, which is read only when it is needed.
 #[derive(Clone)]
 pub struct Piece {
-    file: Arc<Mutex<File>>,
+    file: Arc<File>,
     start: u64,
     size: u64,
 }
@@ -48,7 +56,7 @@ impl Piece {
     pub fn open(path: &Path) -> io::Result<Piece> {
         let file = File::open(path)?;
         let size = file.metadata()?.len();
-        Ok(Piece { file: Arc::new(Mutex::new(file)), start: 0, size })
+        Ok(Piece { file: Arc::new(file), start: 0, size })
     }
 
     pub fn size(&self) -> u64 {
@@ -66,9 +74,7 @@ impl Piece {
         if at.checked_add(out.len() as u64).is_none_or(|end| end > self.size) {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        file.seek(SeekFrom::Start(self.start + at))?;
-        file.read_exact(out)
+        read_exact_at(&self.file, self.start + at, out)
     }
 
     pub fn bytes(&self, at: u64, size: u64) -> io::Result<Vec<u8>> {
@@ -84,7 +90,9 @@ impl Piece {
 enum Content {
     Bytes(Vec<u8>),
     Piece(Piece),
-    /// Opened for each read, as games can have more files than the host lets anyone keep open.
+    /// Other data, from some place on.
+    Data(Arc<Data>, u64),
+    /// Opened when it is needed, as games can have more files than the host lets anyone keep open.
     File(PathBuf),
 }
 
@@ -93,6 +101,9 @@ pub struct Data {
     /// Where each part starts, its size, and what it is. In order, with zeros between them.
     parts: Vec<(u64, u64, Content)>,
     size: u64,
+    open: Open,
+    /// What the game reads, if that is remembered.
+    habit: OnceLock<Habit>,
 }
 
 const HEADER_SIZE: u64 = 0x50;
@@ -164,10 +175,21 @@ fn list(root: &Path) -> io::Result<Vec<Folder>> {
 }
 
 impl Data {
+    fn of(parts: Vec<(u64, u64, Content)>, size: u64) -> Data {
+        Data { parts, size, open: Open::default(), habit: OnceLock::new() }
+    }
+
+    /// Remembers in this file what the game reads, and fetches at once what it read the last time.
+    pub fn remember(self: &Arc<Data>, file: &Path) {
+        if self.habit.set(Habit::open(file, self.size)).is_ok() {
+            habit::fetch(self);
+        }
+    }
+
     /// Data that is already one file.
     pub fn image(piece: Piece) -> Data {
         let size = piece.size();
-        Data { parts: vec![(0, size, Content::Piece(piece))], size }
+        Data::of(vec![(0, size, Content::Piece(piece))], size)
     }
 
     /// Data that lies in several places, one after the other.
@@ -179,7 +201,7 @@ impl Data {
             (at, piece.size(), Content::Piece(piece))
         };
         let parts = pieces.into_iter().map(place).collect();
-        Data { parts, size }
+        Data::of(parts, size)
     }
 
     /// Puts the files of a folder together the way that games expect.
@@ -242,7 +264,7 @@ impl Data {
         let size = tables_start + tables.len() as u64;
         parts.insert(0, (0, HEADER_SIZE, Content::Bytes(header)));
         parts.push((tables_start, tables.len() as u64, Content::Bytes(tables)));
-        Data { parts, size }
+        Data::of(parts, size)
     }
 
     pub fn size(&self) -> u64 {
@@ -251,6 +273,15 @@ impl Data {
 
     /// Fills `out`, or fails if there is less.
     pub fn read(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        let Some(habit) = self.habit.get() else { return self.read_parts(at, out) };
+        habit.note(at, out.len());
+        habit.begin();
+        let done = self.read_parts(at, out);
+        habit.end();
+        done
+    }
+
+    fn read_parts(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
         let end = at.checked_add(out.len() as u64).filter(|&e| e <= self.size).ok_or(io::ErrorKind::UnexpectedEof)?;
         out.fill(0);
         let first = self.parts.partition_point(|(start, size, _)| start + size <= at);
@@ -261,11 +292,8 @@ impl Data {
             match content {
                 Content::Bytes(bytes) => out.copy_from_slice(&bytes[from as usize..][..out.len()]),
                 Content::Piece(piece) => piece.read(from, out)?,
-                Content::File(path) => {
-                    let mut file = File::open(path)?;
-                    file.seek(SeekFrom::Start(from))?;
-                    file.read_exact(out)?;
-                }
+                Content::Data(data, start) => data.read(start + from, out)?,
+                Content::File(path) => read_exact_at(&*self.open.get(path)?, from, out)?,
             }
         }
         Ok(())

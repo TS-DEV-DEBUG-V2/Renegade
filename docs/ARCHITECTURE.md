@@ -26,7 +26,9 @@ flowchart TB
 | Thread | Work |
 | --- | --- |
 | Window | Events, launcher, menu, showing pictures. Sleeps when nothing changes |
-| `console` | Everything of the guest: CPU, kernel, services, GPU commands, sound mixing |
+| `console` and `core 1` to `core 3` | Everything of the guest: CPU, kernel, services, sound mixing |
+| `commands` | Reads the lists of commands that the guest gives the GPU |
+| `gpu` | Does what they say, and describes the draws |
 | `renderer` | Turns draws into WebGPU work |
 | `gamepads` | Waits for gamepads |
 
@@ -51,6 +53,19 @@ four host threads, each of which stands for a core of the console and runs which
 kernel is behind one lock, which is released while guest code runs. The GPU works on a thread of its own, in
 `services/gpu.rs`, and wakes the kernel through `alarm.rs`. With `--cores 1` only one guest thread runs at a time, which helps
 to tell whether a problem comes from several of them.
+
+`turn.rs` says who is next among threads that are equally important. As on the console, they do not interrupt each other: one
+goes on until it waits or yields. Games count on it.
+
+### Saved moments
+
+`states.rs` keeps everything that a program could notice: memory, threads, services and the GPU. Memory is copied once, and
+going back only writes the pages that differ, which is why it is quick. The GPU first finishes all that it has, and its
+results come back to memory. What services have in them cannot be written to a file, so a moment ends with the program.
+
+### Time
+
+Programs see the clock in `speed.rs`. It can go faster than the one on the wall, for fast forward, and back, for saved moments.
 
 Services are in `services/`. A message arrives in thread-local memory, `ipc.rs` takes it apart, and a Rust function answers.
 To add one:
@@ -80,13 +95,21 @@ Knows the hardware, but draws nothing itself.
 hands everything to another thread, and only answers itself what the guest must know at once. `Presenter` shows a finished
 picture in the window.
 
+`hosts.rs` chooses what WebGPU runs on, and falls back to something else if that does not work. `passes.rs` and `submit.rs`
+collect work for the GPU, and pipelines are compiled on several threads at once.
+
+`filter.rs` and `fsr.rs` make a picture larger, in shaders of their own. FSR has two steps: `enlarge` follows edges, and
+`sharpen` brings back what looks soft. `frames.rs`, `rife/` and `lossless/` make pictures between two others. `lossless/` only
+has a translator: the shaders themselves are read from the user's own file while the program runs.
+
 A finished picture is copied to a texture of its own, so that the game can already draw on the original again. It never goes
 through the memory of the CPU, except for screenshots.
 
 ## Loading: `renegadeloader`
 
 NRO, NSO and NPDM, and the packages NSP, XCI and NCA. Game data stays on disk and is read when it is asked for. All input is
-untrusted. Encrypted content is recognised and refused.
+untrusted. Encrypted content is recognised and refused. `mods.rs` puts files of mods over those of the game, and patches
+programs.
 
 ## The program: `renegade`
 

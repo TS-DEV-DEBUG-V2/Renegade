@@ -49,7 +49,19 @@ fn draw(gpu: &Gpu, name: &str, show: impl FnMut(&egui::Context)) {
     draw_with(gpu, name, theme::context(), pos2(700.0, 500.0), show);
 }
 
-fn draw_with(gpu: &Gpu, name: &str, context: egui::Context, pointer: egui::Pos2, mut show: impl FnMut(&egui::Context)) {
+fn draw_with(gpu: &Gpu, name: &str, context: egui::Context, pointer: egui::Pos2, show: impl FnMut(&egui::Context)) {
+    draw_down(gpu, name, context, pointer, 0.0, show);
+}
+
+/// The same after scrolling down.
+fn draw_down(
+    gpu: &Gpu,
+    name: &str,
+    context: egui::Context,
+    pointer: egui::Pos2,
+    scrolls: f32,
+    mut show: impl FnMut(&egui::Context),
+) {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut renderer = egui_wgpu::Renderer::new(&gpu.device, format, None, 1, true);
     let extent = wgpu::Extent3d { width: SIZE[0], height: SIZE[1], depth_or_array_layers: 1 };
@@ -72,7 +84,11 @@ fn draw_with(gpu: &Gpu, name: &str, context: egui::Context, pointer: egui::Pos2,
     for i in 0..16 {
         let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0] as f32, SIZE[1] as f32)));
         // The pointer is over something, but does not press it.
-        let events = vec![Event::PointerMoved(pointer)];
+        let mut events = vec![Event::PointerMoved(pointer)];
+        if i < 4 && scrolls != 0.0 {
+            let (unit, modifiers) = (egui::MouseWheelUnit::Point, Default::default());
+            events.push(Event::MouseWheel { unit, delta: vec2(0.0, -scrolls / 4.0), modifiers });
+        }
         let input = RawInput { screen_rect, time: Some(i as f64 * 0.1), events, focused: true, ..Default::default() };
         let output = context.run(input, &mut show);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -118,6 +134,21 @@ fn pictures() {
     draw(&gpu, "ui-loading", |c| {
         egui::CentralPanel::default().show(c, |ui| super::progress::show(ui, ui.max_rect().center(), (128, 512), 1.0));
     });
+    let last = Some((std::time::Instant::now(), 9.0));
+    draw(&gpu, "ui-shaders", |c| super::shaders::show(c, renegaderender::Building { ready: 40, waiting: 17, last }));
+    let context = theme::context();
+    let (logo, mut saved) = (Logo::new(&context), Saved::default());
+    let mut menu = super::menu::Menu::default();
+    menu.is_new = true;
+    let mut passes = 0;
+    draw_with(&gpu, "ui-menu", context, pos2(1270.0, 700.0), |c| {
+        passes += 1;
+        if passes == 3 {
+            super::rows::focus_first(c);
+        }
+        let held = Held { keys: &[], pad: &pad, motion: Default::default(), leaving: 0.0 };
+        menu.show(c, &logo, "Pokémon Violet", true, &mut saved.settings, &held);
+    });
     let program = |name: &str| Program {
         path: name.into(),
         name: name.into(),
@@ -130,17 +161,26 @@ fn pictures() {
     };
     for (page, name, pointer) in [
         (Page::Library, "ui-library", pos2(150.0, 350.0)),
+        (Page::Library, "ui-options", pos2(900.0, 350.0)),
         (Page::Controls, "ui-controls", pos2(420.0, 46.0)),
         (Page::Settings, "ui-settings", pos2(140.0, 260.0)),
+        (Page::Settings, "ui-graphics", pos2(500.0, 360.0)),
+        (Page::Settings, "ui-console", pos2(500.0, 360.0)),
     ] {
         let context = theme::context();
         let (logo, mut saved, mut shell) = (Logo::new(&context), Saved::default(), Shell::new(false));
-        let programs = ["Super Haxagon", "FlappyBirdNX", "SuperTuxKart", "Balatro"].map(program).to_vec();
+        let names = ["Super Haxagon", "FlappyBirdNX", "SuperTuxKart", "Balatro", "Another game", "The last one"];
+        let programs = names.map(program).to_vec();
         shell.set_programs(&context, programs, &saved);
         saved.settings.folders = vec!["games".into(), "homebrew".into()];
         saved.settings.accounts.add();
         shell.go_to(page);
-        draw_with(&gpu, name, context, pointer, |c| {
+        if name == "ui-options" {
+            shell.open_options();
+        }
+        saved.settings.filter = renegaderender::Filter::Fsr;
+        let scrolls = [("ui-graphics", 640.0), ("ui-console", 1900.0)].iter().find(|s| s.0 == name).map_or(0.0, |s| s.1);
+        draw_down(&gpu, name, context, pointer, scrolls, |c| {
             shell.show(c, &logo, &mut saved, &Held { keys: &[], pad: &pad, motion: Default::default(), leaving: 0.0 });
         });
     }

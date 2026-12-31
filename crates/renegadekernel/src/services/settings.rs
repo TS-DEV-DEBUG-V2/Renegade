@@ -29,34 +29,30 @@
 
 //! `set`, `set:sys` and `apm`.
 
+use super::region::{self, LANGUAGES};
 use super::{Simple, FIRMWARE};
 use crate::ipc::{Reply, Request, UNKNOWN_COMMAND};
 use crate::svc::result;
 use crate::Process;
 
-const LANGUAGES: [&str; 5] = ["ja", "en-US", "fr", "de", "it"];
-const ENGLISH: usize = 1;
-const REGION_USA: u32 = 1;
-
-fn language(i: usize) -> [u8; 8] {
-    let mut code = [0; 8];
-    code[..LANGUAGES[i].len()].copy_from_slice(LANGUAGES[i].as_bytes());
-    code
-}
+/// Older programs only have room for the first ones.
+const OLD: usize = 15;
 
 pub fn settings(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
-        0 => reply.bytes(&language(ENGLISH)),
+        0 => reply.bytes(&region::language()),
         1 | 5 => {
             let (at, size) = request.output(0);
-            let count = LANGUAGES.len().min(size as usize / 8);
-            let codes: Vec<u8> = (0..count).flat_map(language).collect();
+            let all = if request.command == 1 { OLD } else { LANGUAGES.len() };
+            let count = all.min(size as usize / 8);
+            let codes: Vec<u8> = (0..count).flat_map(region::code).collect();
             p.mem.write_bytes(at, &codes).map_err(|_| result::INVALID_ADDRESS)?;
             reply.u32(count as u32);
         }
-        2 => reply.bytes(&language((request.u32(0) as usize).min(LANGUAGES.len() - 1))),
-        3 | 6 => reply.u32(LANGUAGES.len() as u32),
-        4 => reply.u32(REGION_USA),
+        2 => reply.bytes(&region::code(request.u32(0) as usize)),
+        3 => reply.u32(OLD as u32),
+        6 => reply.u32(LANGUAGES.len() as u32),
+        4 => reply.u32(region::region()),
         // The letters on a real keyboard, which has none here.
         7 | 9 => {
             let (at, size) = request.output(0);

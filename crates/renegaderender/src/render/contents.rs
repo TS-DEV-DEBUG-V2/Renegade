@@ -41,6 +41,7 @@ impl GpuRenderer {
         let format = self.targets.get(&at)?.target.format;
         let texture = self.native(at)?;
         self.send();
+        self.catch_up();
         let unit = texture.format().block_copy_size(None)?;
         if texture.format().remove_srgb_suffix() != host_format(format).remove_srgb_suffix() {
             return None;

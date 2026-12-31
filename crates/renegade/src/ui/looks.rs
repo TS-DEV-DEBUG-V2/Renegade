@@ -27,75 +27,56 @@
 //
 // ==================================================================================================
 
-//! Settings for how sharp and how smooth programs look. They count at once, also while something runs.
+//! Settings for how smooth programs look. They count at once, also while something runs.
 
-use egui::{vec2, Align, Layout, RichText, Ui};
+use egui::Ui;
 
-use crate::settings::{Settings, Smoothing};
-use crate::ui::theme;
+use crate::lossless;
+use crate::settings::{Behind, Settings, Smoothing};
+use crate::ui::rows;
 
-/// In percent of the pixels that programs ask for in each direction.
-const RESOLUTIONS: [(u32, &str); 8] = [
-    (50, "0.5x"),
-    (75, "0.75x"),
-    (100, "1x"),
-    (150, "1.5x"),
-    (200, "2x"),
-    (300, "3x"),
-    (400, "4x"),
-    (600, "6x"),
-];
-
-const METHODS: [(Smoothing, &str); 4] = [
+const METHODS: [(Smoothing, &str); 6] = [
     (Smoothing::Off, "Off"),
     (Smoothing::Mix, "Mix"),
     (Smoothing::Motion, "Motion"),
     (Smoothing::Fine, "Fine motion"),
+    (Smoothing::Rife, "AI (RIFE)"),
+    (Smoothing::Lossless, "Lossless"),
 ];
+
+const BEHIND: [(Behind, &str); 3] = [(Behind::Slow, "Slow down"), (Behind::Auto, "Automatic"), (Behind::Lag, "Lag")];
 
 const TIMES: [(u32, &str); 6] = [(2, "x2"), (3, "x3"), (4, "x4"), (5, "x5"), (6, "x6"), (8, "x8")];
 
-/// The value between two buttons that go to the one before and after it. Its place is the one in the middle if it is unknown.
-fn steps<T: PartialEq + Copy>(ui: &mut Ui, name: &str, now: &mut T, all: &[(T, &str)]) -> bool {
-    const WIDTH: f32 = 112.0;
-    let place = all.iter().position(|v| v.0 == *now);
-    let at = place.unwrap_or(all.len() / 2);
-    let mut to = at;
-    ui.spacing_mut().item_spacing.x = 6.0;
-    // The layout goes from right to left.
-    ui.push_id(name, |ui| {
-        if ui.add_enabled_ui(at + 1 < all.len(), |ui| theme::button(ui, "+", theme::PLAIN).clicked()).inner {
-            to = at + 1;
-        }
-        ui.allocate_ui_with_layout(vec2(WIDTH, 40.0), Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-            ui.label(RichText::new(if place.is_some() { all[at].1 } else { "Your own" }).font(theme::title(18.0)));
-        });
-        if ui.add_enabled_ui(at > 0, |ui| theme::button(ui, "-", theme::PLAIN).clicked()).inner {
-            to = at - 1;
-        }
-    });
-    if to != at {
-        *now = all[to].0;
-    }
-    to != at
-}
-
 pub fn show(ui: &mut Ui, settings: &mut Settings) -> bool {
-    let mut changed = theme::setting(ui, "Resolution", "How many times more pixels than on the console. Needs a faster GPU.", |ui| {
-        steps(ui, "resolution", &mut settings.resolution, &RESOLUTIONS)
-    });
+    let note = match settings.behind {
+        Behind::Slow => "Every picture is shown, and the game itself gets slower.",
+        Behind::Auto => "Pictures are left out where that keeps the game at its speed.",
+        Behind::Lag => "Pictures are left out in all games, so that they keep their speed.",
+    };
+    let mut changed = rows::choice(ui, "When a game is too slow", note, &mut settings.behind, &BEHIND);
     let note = match settings.smoothing {
         Smoothing::Off => "Makes pictures between those of the game, for smoother motion.",
         Smoothing::Mix => "Mixes two pictures. Needs almost nothing, but motion looks soft.",
         Smoothing::Motion => "Follows what moves. A good choice for most games.",
         Smoothing::Fine => "Follows smaller things too, and needs a faster GPU.",
+        Smoothing::Rife => "A neural network makes the pictures. Made for hard motion, and needs a fast GPU.",
+        Smoothing::Lossless => "The shaders of your own Lossless.dll make them. Fast, and good with motion.",
     };
-    changed |= theme::setting(ui, "Frame generation", note, |ui| steps(ui, "smoothing", &mut settings.smoothing, &METHODS));
+    changed |= rows::choice(ui, "Frame generation", note, &mut settings.smoothing, &METHODS);
+    if settings.smoothing == Smoothing::Lossless {
+        if let Some(file) = lossless::chosen() {
+            settings.lossless = Some(file);
+            changed = true;
+        }
+        let note = lossless::note(settings.lossless.as_deref());
+        if rows::action(ui, "Lossless.dll", &note, "Choose") {
+            lossless::choose(ui.ctx());
+        }
+    }
     if settings.smoothing != Smoothing::Off {
         let note = "As many pictures for each one of the game, up to what your screen can show. Buttons react a little later.";
-        changed |= theme::setting(ui, "Pictures", note, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| steps(ui, "times", &mut settings.times, &TIMES)).inner
-        });
+        changed |= rows::choice(ui, "Pictures", note, &mut settings.times, &TIMES);
     }
     changed
 }

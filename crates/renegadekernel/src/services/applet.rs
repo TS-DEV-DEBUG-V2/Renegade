@@ -234,7 +234,7 @@ fn application_functions(p: &mut Process, request: &Request, reply: &mut Reply) 
             reply.u64(SAVE_SIZE);
             reply.u64(SAVE_SIZE);
         }
-        21 => reply.bytes(b"en-US\0\0\0"),
+        21 => reply.bytes(&super::region::language()),
         // Rules for the home button, recording, crashes, copyright notices and what to tell the next program.
         22 | 30..=33 | 60 | 66..=68 | 90 | 100..=102 | 121 | 122 | 124 | 131 | 170 | 181 | 190 => {}
         23 => reply.bytes(b"1.0.0\0\0\0\0\0\0\0\0\0\0\0"),

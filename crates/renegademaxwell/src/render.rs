@@ -39,7 +39,7 @@ use crate::shader::Program;
 mod jobs;
 mod kept;
 pub use jobs::{Contents, Job, Storage};
-pub use kept::{numbers, Kept};
+pub use kept::{numbers, Kept, Shared};
 
 /// A picture that stays with the host's GPU, and only means something to who made it and to who shows it.
 pub type Image = Arc<dyn Any + Send + Sync>;
@@ -57,6 +57,10 @@ pub trait Renderer {
     }
     /// Somebody waits for answers now.
     fn hurry(&mut self) {}
+    /// Looks whether results are there, without waiting for them. `false` if they only come with `hurry`.
+    fn look(&mut self) -> bool {
+        false
+    }
     /// Whether it can tell which draws were seen.
     fn can_count(&self) -> bool {
         false

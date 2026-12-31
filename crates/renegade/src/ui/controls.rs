@@ -36,7 +36,7 @@ use winit::keyboard::KeyCode;
 
 use crate::input::{key_name, pad_name, Bindings, Control, Pad};
 use crate::ui::theme::{self, Look, DARK_RED, DIM, LINE, RAISED, RED, TEXT};
-use crate::ui::tryout;
+use crate::ui::{rows, tryout};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -46,6 +46,8 @@ enum Kind {
 
 #[derive(Default)]
 pub struct Controls {
+    /// Whatever is pressed is only shown, and does nothing else.
+    pub is_trying: bool,
     /// What gets the next key or button.
     waiting: Option<(Control, Kind)>,
     /// What was clicked in the picture, which the list then shows.
@@ -110,7 +112,10 @@ impl Controls {
             space
         };
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.list(ui, bindings, held));
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                self.list(ui, bindings, held);
+                theme::keep_focus_visible(ui);
+            });
         });
         ui.allocate_rect(space, Sense::hover());
         changed
@@ -129,7 +134,8 @@ impl Controls {
         };
         ui.vertical_centered(|ui| ui.label(RichText::new(name).color(color)));
         let (hint, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
-        let text = "Nothing you press here does anything else. Hold B or press Esc to leave.";
+        let trying = "Nothing you press now does anything else. Hold B or press Esc to stop.";
+        let text = if self.is_trying { trying } else { "What you press lights up." };
         let text = ui.painter().layout(text.into(), theme::text(13.5), DIM, width);
         let at = hint.center_top() - vec2(text.size().x / 2.0, 0.0);
         let line = Rect::from_center_size(hint.center_bottom() + vec2(0.0, 2.0), vec2(220.0, 3.0));
@@ -140,11 +146,7 @@ impl Controls {
             ui.painter().rect_filled(part, 1.5, RED);
         }
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.label("Dead zone");
-            ui.spacing_mut().slider_width = (ui.available_width() - 70.0).clamp(80.0, 260.0);
-            changed |= ui.add(egui::Slider::new(&mut bindings.dead_zone, 0..=50).suffix(" %")).changed();
-        });
+        changed |= rows::slider(ui, "Dead zone", "", &mut bindings.dead_zone, 50);
         ui.add_space(4.0);
         if theme::button(ui, "Use the original buttons", theme::PLAIN).clicked() {
             *bindings = Bindings::default();
@@ -156,6 +158,11 @@ impl Controls {
     fn list(&mut self, ui: &mut Ui, bindings: &Bindings, held: &Held) {
         const ROW: f32 = 48.0;
         const CHIP: f32 = 128.0;
+        let name = if self.is_trying { "Hold B to stop" } else { "Try all buttons" };
+        let button = theme::button(ui, name, if self.is_trying { theme::STRONG } else { theme::PLAIN });
+        rows::take_focus(ui, &button);
+        self.is_trying |= button.clicked();
+        ui.add_space(6.0);
         self.shake = tryout::show(ui, &mut self.posture, held.motion).or(self.shake);
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -232,7 +239,7 @@ fn draw_pad(ui: &mut Ui, space: Rect, shown: Option<Control>, held: impl Fn(Cont
 
     let dark = Color32::from_rgb(20, 18, 24);
     let mut button = |rect: Rect, control: Control, label: &str, round: bool, rest: Color32| {
-        let response = ui.interact(rect, ui.id().with(("pad", control)), Sense::click());
+        let response = ui.interact(rect, ui.id().with(("pad", control)), Sense::CLICK);
         if response.clicked() {
             clicked = Some(control);
         }

@@ -47,7 +47,9 @@ mod images;
 mod memory;
 mod pair;
 mod points;
+mod quiet;
 mod rare;
+mod roots;
 mod switches;
 mod tessellation;
 mod video;
@@ -154,6 +156,8 @@ pub struct Shader {
     pub images: Vec<Image>,
     global: memory::Accesses,
     shared: memory::Accesses,
+    /// What it does with storage buffers that it is clear about, by where their addresses are.
+    rooted: BTreeMap<(u32, u32), memory::Accesses>,
     /// Words of constant buffers at known places that it reads.
     loaded: BTreeSet<(u32, u32)>,
     /// Which components of each color it writes, 4 bits each.
@@ -296,7 +300,7 @@ fn translate_once(
     }
     let common = |all: &mut dyn Iterator<Item = &Known>| {
         let mut known = all.next().cloned().unwrap_or_default();
-        all.for_each(|other| known.retain(|r, constant| other.get(r) == Some(constant)));
+        all.for_each(|other| roots::keep_common(&mut known, other));
         known
     };
     let mut starts: BTreeMap<usize, Known> = BTreeMap::new();
@@ -363,7 +367,8 @@ fn translate_once(
     for (start, believed) in starts {
         let real = common(&mut sources.get(&start).into_iter().flatten().filter_map(|s| ends.get(s)));
         if believed.iter().any(|(r, constant)| real.get(r) != Some(constant)) {
-            let left = believed.into_iter().filter(|(r, constant)| real.get(r) == Some(constant)).collect();
+            let mut left = believed;
+            roots::keep_common(&mut left, &real);
             wrong.insert(start, left);
         }
     }
@@ -752,15 +757,26 @@ impl Translator<'_> {
             return Some(());
         }
         if always {
-            return self.operation(w);
+            return self.follow(w);
         }
         let condition = self.predicate(guard, not);
         self.emit(format_args!("if ({condition}) {{"));
         let before = self.known.clone();
-        self.operation(w)?;
+        self.follow(w)?;
         self.emit(format_args!("}}"));
         // It may not have run.
-        self.known.retain(|r, constant| before.get(r) == Some(constant));
+        roots::keep_common(&mut self.known, &before);
+        Some(())
+    }
+
+    /// An instruction, after which the start of an address is still known.
+    fn follow(&mut self, w: u64) -> Option<()> {
+        let after = roots::after(w, &self.known);
+        self.operation(w)?;
+        let dst = bits(w, 0, 8) as u8;
+        if let Some(constant) = after.filter(|_| dst != ZERO) {
+            self.known.entry(dst).or_insert(constant);
+        }
         Some(())
     }
 
@@ -1152,7 +1168,7 @@ impl Translator<'_> {
             }
             0x5ba0..=0x5baf | 0x4ba0..=0x4baf | 0x53a0..=0x53af | 0x36a0..=0x36af | 0x37a0..=0x37af => {
                 let (x, (y, z)) = (self.reg(a), self.three(w));
-                let z = modified(format!("bitcast<f32>({z})"), false, bit(w, 43));
+                let z = format!("bitcast<f32>({z})");
                 let compared = compare(bits(w, 48, 4), &z, "0.0");
                 self.set(dst, &format!("select({y}, {x}, {compared})"));
             }
@@ -1189,6 +1205,8 @@ impl Translator<'_> {
             0xdf48..=0xdf57 => self.texture_size(w, bit(w, 52))?,
             // Which level would be used.
             0xdf58..=0xdf67 => self.level_of(w, top >= 0xdf60)?,
+            // Hosts do not allow anything after one that always happens.
+            0xe330..=0xe33f if bits(w, 0, 4) == 15 => self.emit(format_args!("if (true) {{ discard; }}")),
             0xe330..=0xe33f => self.when(w, "discard;"),
             0xe300..=0xe30f => self.when(w, EXIT),
             // Nothing to do, or done by the flow between blocks.
@@ -1198,6 +1216,7 @@ impl Translator<'_> {
             _ if matches!(self.stage, Stage::Geometry | Stage::Control) && self.geometry_operation(w, top).is_some() => {}
             _ if self.double_operation(w, top).is_some() => {}
             _ if self.rare_operation(w, top).is_some() => {}
+            _ if self.quiet_operation(w, top).is_some() => {}
             _ if self.half_operation(w, top).is_some() => {}
             _ if self.video_operation(w, top).is_some() => {}
             _ => self.memory_operation(w, top)?,
@@ -1467,7 +1486,7 @@ impl Translator<'_> {
         let Some(register) = register else {
             return Some(Handle { buffer: None, word: bits(w, 36, 13), sampler: None });
         };
-        let &((buffer, word), sampler) = self.known.get(&(register as u8))?;
+        let &((buffer, word), sampler) = self.known.get(&(register as u8)).filter(|c| !roots::is_moved(**c))?;
         for (buffer, word) in [Some((buffer, word)), sampler].into_iter().flatten() {
             self.constant(buffer, word * 4);
         }
@@ -2204,7 +2223,15 @@ fn declare(stages: &[(Stage, &Shader, char)], purpose: &Purpose) -> Declared {
             at += 1;
         }
         if shader.global.is_used() {
+            let starts = shader.regions();
             functions += &memory::functions(&format!("{p}global"), &regions, &shader.global);
+            for (start, accesses) in &shader.rooted {
+                let with_atomics = !shader.global.atomics.is_empty();
+                let accesses = memory::Accesses { with_atomics, ..accesses.clone() };
+                // Those that turn out not to be the start of a buffer look everywhere.
+                let own = starts.iter().position(|s| s == start).map_or(&regions[..], |i| &regions[i..i + 1]);
+                functions += &memory::functions(&memory::rooted(&format!("{p}global"), *start), own, &accesses);
+            }
         }
         for (i, image) in shader.images.iter().enumerate() {
             let format = formats.next().copied().unwrap_or(Format::Rgba8);
@@ -2261,7 +2288,8 @@ pub fn link_all(vertex: &Shader, between: Between, fragment: &Shader, purpose: &
     let (mut w, mut bindings) = (declared.wgsl, declared.bindings);
 
     let passed = vectors(&fragment.reads);
-    writeln!(w, "struct Passed {{\n@builtin(position) position: vec4f,").unwrap();
+    // The same corner in another program has to be at exactly the same place, or surfaces would shine through each other.
+    writeln!(w, "struct Passed {{\n@builtin(position) @invariant position: vec4f,").unwrap();
     for (location, i) in passed.iter().enumerate() {
         let how = match i {
             i if fragment.flat.contains(i) => "@interpolate(flat) ",

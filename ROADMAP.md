@@ -40,10 +40,13 @@ only then Wonder.
 - Updates and add-ons of games, sound effects and splitters
 - **Pokémon Violet** starts, plays its story and its films, and lets you walk around, at up to 40 frames per second
 - Internal resolution and frame generation, both changed while a game runs
+- **The open world of Pokémon Violet** at 25 to 30 frames per second
+- Saved moments, AMD FSR, a choice of the graphics interface, cheats and mods, and two more kinds of frame generation
 
 ## Next
 
-1. **Pokémon Violet further**: the world outside, and more speed where many people stand together.
+1. **Pokémon Violet further**: playing on from the first town, and more speed where many people stand together.
+   Saved moments that outlast the program are not possible yet, as services would have to be written to disk.
 2. **Speed of drawing with the CPU**: vector registers kept in host registers. hbmenu draws this way, and gets about 27
    frames per second.
 3. **Films**: decoding what the console's video chip does. Such films stay dark now. Films that

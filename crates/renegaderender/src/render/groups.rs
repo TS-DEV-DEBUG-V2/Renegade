@@ -38,14 +38,14 @@ const MOST_USES: u32 = 1 << 15;
 const PICTURES: u32 = 4;
 
 /// What makes a group different from others. Constants only count by their size, as their place is given for each draw.
-#[derive(PartialEq, Eq, Hash)]
-struct Key {
+struct Known {
     layout: wgpu::BindGroupLayout,
     parts: Vec<Part>,
+    group: wgpu::BindGroup,
+    used: bool,
 }
 
-#[derive(PartialEq, Eq, Hash)]
-enum Part {
+pub(super) enum Part {
     Uniform(wgpu::Buffer, usize),
     Texture(wgpu::TextureView),
     Sampler(wgpu::Sampler),
@@ -57,7 +57,8 @@ pub(super) type Look = (wgpu::Texture, Option<wgpu::TextureFormat>, Shape, bool)
 
 #[derive(Default)]
 pub(super) struct Groups {
-    known: HashMap<Key, (wgpu::BindGroup, bool)>,
+    /// By their numbers, which can be the same for several.
+    known: HashMap<u64, Vec<Known>>,
     views: HashMap<Look, (wgpu::TextureView, bool)>,
     uses: u32,
     pictures: u32,
@@ -81,7 +82,10 @@ impl Groups {
 
     fn sweep(&mut self) {
         (self.pictures, self.uses) = (0, 0);
-        self.known.retain(|_, (_, used)| std::mem::take(used));
+        self.known.retain(|_, same| {
+            same.retain_mut(|g| std::mem::take(&mut g.used));
+            !same.is_empty()
+        });
         self.views.retain(|_, (_, used)| std::mem::take(used));
     }
 
@@ -103,32 +107,27 @@ impl Groups {
         resources: &[Resource],
         uniforms: &sending::Place,
     ) -> Bound {
-        let mut offsets = Vec::new();
-        let parts = resources.iter().map(|resource| match resource {
-            Resource::Uniform(at, size) => {
-                offsets.push((uniforms.at + *at as u64) as u32);
-                Part::Uniform(uniforms.buffer.clone(), *size)
-            }
-            Resource::Constants(buffer, size) => {
-                offsets.push(0);
-                Part::Uniform(buffer.clone(), *size)
-            }
-            Resource::Texture(view) => Part::Texture(view.clone()),
-            Resource::Sampler(sampler) => Part::Sampler(sampler.clone()),
-            Resource::Storage(buffer) => Part::Storage(buffer.clone()),
-        });
-        let parts = parts.collect();
-        let key = Key { layout: layout.clone(), parts };
+        let offsets = quick::offsets(resources, uniforms);
         self.uses += 1;
         if self.uses >= MOST_USES {
             self.sweep();
         }
-        if let Some((group, used)) = self.known.get_mut(&key) {
-            *used = true;
-            return Bound { group: group.clone(), offsets };
+        let number = quick::number(layout, resources, uniforms);
+        let same = self.known.entry(number).or_default();
+        if let Some(known) = same.iter_mut().find(|g| g.layout == *layout && quick::is_same(&g.parts, resources, uniforms)) {
+            known.used = true;
+            return Bound { group: known.group.clone(), offsets };
         }
+        let part = |resource: &Resource| match resource {
+            Resource::Uniform(_, size) => Part::Uniform(uniforms.buffer.clone(), *size),
+            Resource::Constants(buffer, size) => Part::Uniform(buffer.clone(), *size),
+            Resource::Texture(view) => Part::Texture(view.clone()),
+            Resource::Sampler(sampler) => Part::Sampler(sampler.clone()),
+            Resource::Storage(buffer) => Part::Storage(buffer.clone()),
+        };
+        let parts: Vec<_> = resources.iter().map(part).collect();
         let entries: Vec<_> = (0..)
-            .zip(&key.parts)
+            .zip(&parts)
             .map(|(binding, part)| wgpu::BindGroupEntry {
                 binding,
                 resource: match part {
@@ -144,7 +143,7 @@ impl Groups {
             })
             .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("guest"), layout, entries: &entries });
-        self.known.insert(key, (group.clone(), true));
+        same.push(Known { layout: layout.clone(), parts, group: group.clone(), used: true });
         Bound { group, offsets }
     }
 }

@@ -34,6 +34,10 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
+use crate::motion::{Motion, Ways};
+use crate::lossless::{self, Lossless};
+use crate::rife::{Rife, Seen};
+
 /// How pictures are made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Method {
@@ -45,6 +49,10 @@ pub enum Method {
     Motion,
     /// The same, with four times as many places to look at.
     Fine,
+    /// A neural network that was trained for it.
+    Rife,
+    /// The shaders of the user's own `Lossless.dll`.
+    Lossless,
 }
 
 /// The most pictures for one of the program.
@@ -89,11 +97,6 @@ struct Rate {
 
 struct Pipelines {
     take: wgpu::RenderPipeline,
-    brightness: wgpu::RenderPipeline,
-    half: wgpu::RenderPipeline,
-    search: wgpu::RenderPipeline,
-    calm: wgpu::RenderPipeline,
-    compare: wgpu::RenderPipeline,
     between: wgpu::RenderPipeline,
 }
 
@@ -102,13 +105,11 @@ struct Textures {
     size: [u32; 2],
     /// The picture before and the new one, in turns.
     pictures: [wgpu::TextureView; 2],
-    /// How bright they are, in several sizes.
-    lights: [wgpu::Texture; 2],
-    /// What was found in each of these sizes.
-    ways: Vec<wgpu::TextureView>,
-    /// The last of them without mistakes.
-    calm: Vec<wgpu::TextureView>,
-    cut: wgpu::TextureView,
+    /// How things move from one to the other.
+    ways: Option<Ways>,
+    /// What the network needs.
+    seen: Option<Seen>,
+    levels: Option<lossless::Levels>,
     result: wgpu::Texture,
 }
 
@@ -118,6 +119,10 @@ pub struct Frames {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     pipelines: Pipelines,
+    motion: Motion,
+    /// Made when it is first needed, as it is large.
+    rife: Option<Rife>,
+    lossless: Option<Lossless>,
     empty: wgpu::TextureView,
     textures: Option<Textures>,
     /// Which picture is the new one, and how many there are.
@@ -129,25 +134,18 @@ pub struct Frames {
     rate: Rate,
 }
 
-const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
-const WAY: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const PICTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 #[derive(Clone, Copy, Default)]
 struct Numbers {
     part: [f32; 4],
-    texel: [f32; 2],
-    level: f32,
     time: f32,
-    reach: i32,
-    follows: u32,
 }
 
 impl Numbers {
     fn bytes(&self) -> Vec<u8> {
-        let ([x, y, w, h], [across, down]) = (self.part, self.texel);
-        let floats = [x, y, w, h, across, down, self.level, self.time].into_iter().map(f32::to_bits);
-        floats.chain([self.reach as u32, self.follows, 0, 0]).flat_map(|v| v.to_le_bytes()).collect()
+        let [x, y, w, h] = self.part;
+        [x, y, w, h, self.time, 0.0, 0.0, 0.0].into_iter().flat_map(f32::to_le_bytes).collect()
     }
 }
 
@@ -186,24 +184,32 @@ fn texture(device: &wgpu::Device, format: wgpu::TextureFormat, [width, height]: 
 }
 
 impl Textures {
-    fn new(device: &wgpu::Device, size: [u32; 2]) -> Textures {
-        let sizes = sizes(size);
-        let view = |format, size| texture(device, format, size, 1).create_view(&Default::default());
+    fn new(device: &wgpu::Device, size: [u32; 2], method: Method) -> Textures {
+        let mut sizes = sizes(size);
+        if method == Method::Motion && sizes.len() > 1 {
+            sizes.remove(0);
+        }
         Textures {
             size,
-            pictures: [(); 2].map(|_| view(PICTURE, size)),
-            lights: [(); 2].map(|_| texture(device, LIGHT, sizes[0], sizes.len() as u32)),
-            ways: sizes.iter().map(|&s| view(WAY, s)).collect(),
-            calm: sizes.iter().take(2).map(|&s| view(WAY, s)).collect(),
-            cut: view(LIGHT, [1, 1]),
-            result: texture(device, PICTURE, size, 1),
+            pictures: [(); 2].map(|_| texture(device, PICTURE, size, 1).create_view(&Default::default())),
+            ways: matches!(method, Method::Motion | Method::Fine).then(|| Ways::new(device, sizes)),
+            seen: None,
+            levels: None,
+            result: device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("made"),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: PICTURE,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            }),
         }
     }
-}
-
-/// One size of a texture.
-fn level(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: level, mip_level_count: Some(1), ..Default::default() })
 }
 
 impl Frames {
@@ -224,7 +230,7 @@ impl Frames {
                 count: None,
             },
         ];
-        entries.extend((2..6).map(|binding| wgpu::BindGroupLayoutEntry {
+        entries.extend((2..4).map(|binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: stage,
             ty: wgpu::BindingType::Texture {
@@ -269,11 +275,6 @@ impl Frames {
             times: 2,
             pipelines: Pipelines {
                 take: pipeline("take", PICTURE),
-                brightness: pipeline("brightness", LIGHT),
-                half: pipeline("half", LIGHT),
-                search: pipeline("search", WAY),
-                calm: pipeline("calm", WAY),
-                compare: pipeline("compare", LIGHT),
                 between: pipeline("between", PICTURE),
             },
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -282,7 +283,10 @@ impl Frames {
                 mipmap_filter: wgpu::FilterMode::Nearest,
                 ..Default::default()
             }),
-            empty: texture(device, WAY, [1, 1], 1).create_view(&Default::default()),
+            motion: Motion::new(device),
+            rife: None,
+            lossless: None,
+            empty: texture(device, PICTURE, [1, 1], 1).create_view(&Default::default()),
             layout,
             textures: None,
             new: 0,
@@ -298,11 +302,21 @@ impl Frames {
         let times = times.clamp(2, MOST_TIMES);
         if (self.method, self.times) != (method, times) {
             renegadelog::info!(Gpu, "Frame generation: {method:?}, {times} times");
-            if method == Method::Off || self.method == Method::Off {
+            if method != self.method {
                 self.forget();
             }
             (self.method, self.times, self.made) = (method, times, None);
         }
+    }
+
+    /// What [`Method::Lossless`] works with.
+    pub fn set_lossless(&mut self, lossless: Lossless) {
+        self.lossless = Some(lossless);
+        self.forget();
+    }
+
+    pub fn has_lossless(&self) -> bool {
+        self.lossless.is_some()
     }
 
     pub fn is_on(&self) -> bool {
@@ -324,7 +338,7 @@ impl Frames {
         (device, encoder): (&wgpu::Device, &mut wgpu::CommandEncoder),
         pipeline: &wgpu::RenderPipeline,
         numbers: Numbers,
-        from: [&wgpu::TextureView; 4],
+        from: [&wgpu::TextureView; 2],
         to: &wgpu::TextureView,
     ) {
         let usage = wgpu::BufferUsages::UNIFORM;
@@ -362,14 +376,20 @@ impl Frames {
     ) {
         let size = [area[2].max(1), area[3].max(1)];
         if self.textures.as_ref().is_none_or(|t| t.size != size) {
-            (self.textures, self.count) = (Some(Textures::new(device, size)), 0);
+            let mut textures = Textures::new(device, size, self.method);
+            if self.method == Method::Rife {
+                textures.seen = Some(self.rife.get_or_insert_with(|| Rife::new(device)).prepare(device, size));
+            }
+            if let (Method::Lossless, Some(lossless)) = (self.method, &self.lossless) {
+                textures.levels = Some(lossless.prepare(device, size));
+            }
+            (self.textures, self.count) = (Some(textures), 0);
         }
         self.new = 1 - self.new;
         self.count = (self.count + 1).min(2);
         self.made = None;
         self.pace.arrive(now);
-        let Some(textures) = self.textures.take() else { return };
-        let empty = &self.empty;
+        let Some(mut textures) = self.textures.take() else { return };
         let side = |i: usize, whole: u32| {
             let (start, size, whole) = (area[i] as f32, area[i + 2] as f32, whole as f32);
             if mirrored[i] { ((start + size) / whole, -size / whole) } else { (start / whole, size / whole) }
@@ -378,48 +398,20 @@ impl Frames {
         let numbers = Numbers { part: [x.0, y.0, x.1, y.1], ..Default::default() };
         let source = from.create_view(&Default::default());
         let picture = &textures.pictures[self.new];
-        self.pass((device, encoder), &self.pipelines.take, numbers, [&source, empty, empty, empty], picture);
-        if matches!(self.method, Method::Motion | Method::Fine) {
-            let light = &textures.lights[self.new];
-            let nothing = Numbers::default();
-            self.pass((device, encoder), &self.pipelines.brightness, nothing, [picture, empty, empty, empty], &level(light, 0));
-            for i in 1..light.mip_level_count() {
-                let larger = level(light, i - 1);
-                self.pass((device, encoder), &self.pipelines.half, nothing, [&larger, empty, empty, empty], &level(light, i));
-            }
+        self.pass((device, encoder), &self.pipelines.take, numbers, [&source, &self.empty], picture);
+        if let Some(ways) = &textures.ways {
+            self.motion.take(device, encoder, ways, picture, self.new);
             if self.count == 2 {
-                self.follow(device, encoder, &textures);
+                self.motion.follow(device, encoder, ways, self.new);
             }
+        }
+        if let (Some(rife), Some(seen)) = (&self.rife, &textures.seen) {
+            rife.take(device, encoder, seen, picture, self.new);
+        }
+        if let (Some(lossless), Some(levels)) = (&self.lossless, &mut textures.levels) {
+            lossless.take(device, encoder, levels, picture);
         }
         self.textures = Some(textures);
-    }
-
-    /// The size in which the search ends.
-    fn finest(&self, textures: &Textures) -> usize {
-        let is_fine = self.method == Method::Fine || textures.ways.len() < 2;
-        !is_fine as usize
-    }
-
-    /// Finds out how things moved.
-    fn follow(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, textures: &Textures) {
-        const REACH: i32 = 4;
-        let empty = &self.empty;
-        let [before, after] = [1 - self.new, self.new].map(|i| textures.lights[i].create_view(&Default::default()));
-        let light = &textures.lights[0];
-        let numbers = |i: usize| {
-            let size = light.size().mip_level_size(i as u32, wgpu::TextureDimension::D2);
-            Numbers { texel: [1.0 / size.width as f32, 1.0 / size.height as f32], level: i as f32, ..Default::default() }
-        };
-        let (last, finest) = (textures.ways.len() - 1, self.finest(textures));
-        for i in (finest..=last).rev() {
-            let (coarser, reach) = if i == last { (empty, REACH) } else { (&textures.ways[i + 1], 0) };
-            let numbers = Numbers { reach, ..numbers(i) };
-            self.pass((device, encoder), &self.pipelines.search, numbers, [&before, &after, coarser, empty], &textures.ways[i]);
-        }
-        let (ways, calm) = (&textures.ways[finest], &textures.calm[finest]);
-        self.pass((device, encoder), &self.pipelines.calm, numbers(finest), [empty, empty, ways, empty], calm);
-        let numbers = numbers(last.min(2));
-        self.pass((device, encoder), &self.pipelines.compare, numbers, [&before, &after, calm, empty], &textures.cut);
     }
 
     /// The picture for this moment, and when the next one is due. `None` if there is nothing to make pictures from.
@@ -436,16 +428,21 @@ impl Frames {
         let textures = self.textures.take()?;
         if self.made != Some(step) {
             self.made = Some(step);
-            let follows = (self.method != Method::Mix) as u32;
-            let numbers = Numbers { time: step as f32 / self.times as f32, follows, ..Default::default() };
+            let time = step as f32 / self.times as f32;
             let [before, after] = [1 - self.new, self.new].map(|i| &textures.pictures[i]);
             let to = textures.result.create_view(&Default::default());
             if step == self.times {
-                let numbers = Numbers { part: [0.0, 0.0, 1.0, 1.0], ..numbers };
-                self.pass((device, encoder), &self.pipelines.take, numbers, [after, before, &self.empty, &self.empty], &to);
+                let numbers = Numbers { part: [0.0, 0.0, 1.0, 1.0], time };
+                self.pass((device, encoder), &self.pipelines.take, numbers, [after, before], &to);
+            } else if let Some(ways) = &textures.ways {
+                self.motion.show(device, encoder, ways, [before, after], time, &to);
+            } else if let (Some(rife), Some(seen)) = (&self.rife, &textures.seen) {
+                rife.show(device, encoder, seen, ([before, after], self.new), time, &to);
+            } else if let (Some(lossless), Some(levels)) = (&self.lossless, &textures.levels) {
+                lossless.show(device, encoder, levels, [before, after], time, &to);
             } else {
-                let calm = if follows == 1 { &textures.calm[self.finest(&textures)] } else { &self.empty };
-                self.pass((device, encoder), &self.pipelines.between, numbers, [before, after, calm, &textures.cut], &to);
+                let numbers = Numbers { time, ..Default::default() };
+                self.pass((device, encoder), &self.pipelines.between, numbers, [before, after], &to);
             }
             self.rate.count += 1;
         }

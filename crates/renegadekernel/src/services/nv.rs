@@ -31,6 +31,9 @@
 //!
 //! What is submitted here is done in `gpu`, on another thread.
 
+pub(crate) mod kept;
+mod places;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -70,7 +73,7 @@ enum Device {
     Video(u32),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MapObject {
     size: u32,
     address: u64,
@@ -92,25 +95,10 @@ pub struct Space {
     /// Reserved ranges, with their sizes.
     reserved: BTreeMap<u64, u64>,
     mappings: BTreeMap<u64, Mapping>,
+    places: places::Places,
 }
 
 impl Space {
-    fn find(&self, size: u64, page: u64, align: u64) -> Option<u64> {
-        let (start, end) = if page > SMALL_PAGE { BIG_AREA } else { SMALL_AREA };
-        let align = align.max(page).checked_next_power_of_two()?;
-        let mut at = start.checked_next_multiple_of(align)?;
-        loop {
-            let last = at.checked_add(size).filter(|&e| e <= end)?;
-            let taken = |(&s, &size): (&u64, &u64)| (s + size > at).then_some(s + size);
-            let reserved = self.reserved.range(..last).next_back().and_then(taken);
-            let mapped = self.mappings.range(..last).next_back().and_then(|(s, m)| taken((s, &m.size)));
-            match reserved.max(mapped) {
-                Some(next) => at = next.checked_next_multiple_of(align)?,
-                None => return Some(at),
-            }
-        }
-    }
-
     /// Removes the memory behind a range, keeping what is outside of it.
     fn unmap(&mut self, start: u64, size: u64) {
         let end = start + size;
@@ -124,12 +112,19 @@ impl Space {
             if s + m.size > end {
                 self.mappings.insert(end, Mapping { size: s + m.size - end, address: m.address + (end - s) });
             }
+            self.is_free(s.max(start));
         }
     }
 
     fn map(&mut self, at: u64, mapping: Mapping) {
         self.unmap(at, mapping.size);
         self.mappings.insert(at, mapping);
+    }
+
+    /// The mapping that has an address in it: from where to where, and the guest address of its start.
+    pub fn mapping(&self, at: u64) -> Option<(u64, u64, u64)> {
+        let (&start, m) = self.mappings.range(..=at).next_back()?;
+        (at < start + m.size).then_some((start, start + m.size, m.address))
     }
 
     /// Calls `each` with the guest address, position and length of every part of a range.
@@ -151,6 +146,7 @@ impl Space {
 }
 
 /// The kernel's side of the syncpoints.
+#[derive(Clone)]
 struct Syncpoints {
     /// What the values will be once all submitted work is done.
     targets: [u32; SYNCPOINTS],
@@ -180,6 +176,7 @@ struct Wait {
     fence: Option<(u32, u32)>,
 }
 
+#[derive(Clone)]
 struct Submitter {
     space: Option<usize>,
     syncpoint: u32,
@@ -359,10 +356,13 @@ impl Nv {
                 if space.reserved.remove(&at).is_none() {
                     return BAD_PARAMETER;
                 }
+                space.is_free(at);
                 space.unmap(at, size);
             }
             5 => {
-                Arc::make_mut(&mut self.spaces[index]).mappings.remove(&a.get_u64(0));
+                let (space, at) = (Arc::make_mut(&mut self.spaces[index]), a.get_u64(0));
+                space.mappings.remove(&at);
+                space.is_free(at);
             }
             // Only changes how memory is compressed, which nothing here does.
             6 if a.get(0) & MODIFY != 0 => {}

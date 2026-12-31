@@ -158,3 +158,21 @@ fn uploads_semaphores_and_syncpoints() {
     assert_eq!(m[0x220..0x228], [9, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(machine.syncpoints, [5, 6]);
 }
+
+#[test]
+fn constants_together_are_the_same_as_word_by_word() {
+    let once = |method: u32, data: &[u32]| [&[5 << 29 | (data.len() as u32) << 16 | method / 4][..], data].concat();
+    let same = |method: u32, data: &[u32]| [&[3 << 29 | (data.len() as u32) << 16 | method / 4][..], data].concat();
+    let numbers: Vec<u32> = (1..40).collect();
+    let mut all = increasing(0, 0, &[0xb197]);
+    all.extend(increasing(0, 0x2380, &[0x1000, 0, 0x2000, 0x40]));
+    all.extend(increasing(0, 0x2390, &numbers[..16]));
+    all.extend(same(0x2394, &numbers[3..30]));
+    all.extend(once(0x238c, &[0x204, 7, 8, 9]));
+    all.extend(increasing(0, 0x238c, &[0x300, 1, 2]));
+    let together = run(memory(), &[all.clone()]).memory;
+    let apart: Vec<_> = all.iter().map(|&word| vec![word]).collect();
+    assert!(together == run(memory(), &apart).memory);
+    let word = |at: usize| u32::from_le_bytes(together[0x2000 + at..0x2004 + at].try_into().unwrap());
+    assert_eq!([word(0x40), word(0x7c), word(0x80), word(0x204), word(0x20c), word(0x304)], [1, 16, 4, 7, 9, 2]);
+}

@@ -30,6 +30,8 @@
 //! Sound: the simple outputs that programs fill themselves, and the audio renderer, which plays and mixes voices.
 //! Effects and splitters have files of their own.
 
+pub(crate) mod kept;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -197,6 +199,7 @@ fn read_samples(mem: &Memory, at: u64, count: usize) -> Vec<i16> {
     bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
 }
 
+#[derive(Clone)]
 struct Queued {
     /// How the program calls it.
     tag: u64,
@@ -205,6 +208,7 @@ struct Queued {
     played: usize,
 }
 
+#[derive(Clone)]
 struct Output {
     rate: u32,
     channels: usize,
@@ -518,11 +522,12 @@ fn add_channel(out: &mut [f32], sound: &[Frame<CHANNELS>], channel: usize, from:
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Sink {
     inputs: Vec<u8>,
 }
 
+#[derive(Clone)]
 struct Renderer {
     rate: u32,
     samples: usize,

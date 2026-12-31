@@ -54,7 +54,7 @@ pub(super) const AWAY: u8 = 4;
 pub struct Features {
     /// Everything up to SSE4.2.
     pub(super) sse4: bool,
-    fma: bool,
+    pub(super) fma: bool,
 }
 
 impl Features {
@@ -135,7 +135,7 @@ impl Block {
             return true;
         }
         self.flags = before;
-        self.lanes(w) || self.convert(w, pc) || self.structures(w, pc) || self.interleaved(w, pc)
+        self.lanes(w) || self.more_vectors(w, pc) || self.convert(w, pc) || self.structures(w, pc) || self.interleaved(w, pc)
     }
 
     // Moving values. None of these change the host flags.
@@ -198,7 +198,7 @@ impl Block {
     }
 
     /// Jumps if a sign bit in XMM2 is set.
-    fn check_lanes(&mut self) -> Jump {
+    pub(super) fn check_lanes(&mut self) -> Jump {
         self.a.sse(NONE, false, &[0x0f, 0x50], RAX, 2);
         self.a.test(false, RAX, RAX);
         self.a.jump_if(cc::NE)

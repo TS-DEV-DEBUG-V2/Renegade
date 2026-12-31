@@ -14,6 +14,14 @@
   and effects are. No code was taken from either.
 - **Khronos Data Format Specification** - <https://registry.khronos.org/DataFormat/>. ASTC and other texture formats.
 
+- **AMD FidelityFX Super Resolution 1.0** - <https://github.com/GPUOpen-Effects/FidelityFX-FSR>, MIT. `fsr.wgsl` follows its two
+  shaders.
+- **RIFE** by Zhewei Huang and others - <https://github.com/hzwer/ECCV2022-RIFE>, and **rife-ncnn-vulkan** by nihui -
+  <https://github.com/nihui/rife-ncnn-vulkan>, both MIT. The network for frame generation, whose weights are in
+  `crates/renegaderender/models`.
+- **Lossless Scaling** by THS is a commercial program. Nothing of it is in Renegade, which can only use the `Lossless.dll` of
+  those who own it.
+
 ## Built with
 
 wgpu, egui, winit, gilrs, hidapi, ropus, image, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their

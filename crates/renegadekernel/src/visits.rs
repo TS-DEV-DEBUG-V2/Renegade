@@ -65,6 +65,7 @@ impl Process {
     /// Only for the first worker, which is the thread that called `run_visited`.
     pub(crate) fn visit(&mut self, now: Instant) {
         let Some(mut visits) = self.visits.take_if(|v| v.next <= now) else { return };
+        self.cheat(now);
         // SAFETY: `run_visited` waits for this, and nobody else can take it now.
         self.recess |= !unsafe { (*visits.visitor)(self) };
         visits.next = now + visits.every;

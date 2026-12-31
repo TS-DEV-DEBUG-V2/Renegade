@@ -88,18 +88,27 @@ impl Counting {
 }
 
 impl GpuRenderer {
-    /// Makes the results of a pass ready to be read, as the last part of its commands.
-    pub(super) fn resolve(&self, encoder: &mut wgpu::CommandEncoder, counting: &Counting) -> wgpu::Buffer {
-        let size = counting.groups.len() as u64 * SIZE;
-        let buffer = |usage| self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("counts"), size, usage, mapped_at_creation: false });
-        let inside = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
-        let outside = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        encoder.resolve_query_set(&counting.set, 0..counting.groups.len() as u32, &inside, 0);
-        encoder.copy_buffer_to_buffer(&inside, 0, &outside, 0, size);
-        outside
+    /// A buffer that results can be read from.
+    pub(super) fn count_buffer(&self, counting: &Counting) -> wgpu::Buffer {
+        self.count_buffer_for(counting, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST)
     }
 
-    /// Remembers a pass that was sent. Draws that the host did not take have to count as seen.
+    fn count_buffer_for(&self, counting: &Counting, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let size = counting.groups.len() as u64 * SIZE;
+        self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("counts"), size, usage, mapped_at_creation: false })
+    }
+
+    /// What makes the results of a pass ready to be read there, as the last part of its commands.
+    pub(super) fn resolve(&self, counting: &Counting, outside: wgpu::Buffer) -> impl FnOnce(&mut wgpu::CommandEncoder) + Send + use<> {
+        let inside = self.count_buffer_for(counting, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+        let (set, count) = (counting.set.clone(), counting.groups.len() as u32);
+        move |encoder| {
+            encoder.resolve_query_set(&set, 0..count, &inside, 0);
+            encoder.copy_buffer_to_buffer(&inside, 0, &outside, 0, outside.size());
+        }
+    }
+
+    /// Remembers a pass that is about to be sent. Draws that the host did not take have to count as seen.
     pub(super) fn sent(&mut self, counting: Option<(Counting, wgpu::Buffer)>, ended: Vec<u64>, left_out: Vec<u64>) {
         self.counts.seen.extend(left_out);
         if counting.is_none() && ended.is_empty() {
@@ -110,7 +119,8 @@ impl GpuRenderer {
             Some((counting, buffer)) => {
                 let is_there = Arc::new(AtomicBool::new(false));
                 let done = is_there.clone();
-                buffer.slice(..).map_async(wgpu::MapMode::Read, move |_| done.store(true, Ordering::Release));
+                let mapped = buffer.clone();
+                self.after(move || mapped.slice(..).map_async(wgpu::MapMode::Read, move |_| done.store(true, Ordering::Release)));
                 (counting.groups, Some((buffer, is_there)))
             }
         };

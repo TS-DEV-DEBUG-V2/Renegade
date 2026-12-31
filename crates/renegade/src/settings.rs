@@ -87,6 +87,9 @@ pub enum Smoothing {
     Mix,
     Motion,
     Fine,
+    Rife,
+    /// With the DLL of another program, which the user has to have.
+    Lossless,
 }
 
 impl Smoothing {
@@ -97,7 +100,41 @@ impl Smoothing {
             Smoothing::Mix => Method::Mix,
             Smoothing::Motion => Method::Motion,
             Smoothing::Fine => Method::Fine,
+            Smoothing::Rife => Method::Rife,
+            Smoothing::Lossless => Method::Lossless,
         }
+    }
+}
+
+/// What happens to games that are too slow.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Behind {
+    /// They slow down, and every picture is shown.
+    Slow,
+    #[default]
+    Auto,
+    /// They keep their speed, and pictures are left out.
+    Lag,
+}
+
+impl Behind {
+    pub fn slow(self) -> renegadekernel::Slow {
+        use renegadekernel::Slow;
+        match self {
+            Behind::Slow => Slow::Down,
+            Behind::Auto => Slow::Auto,
+            Behind::Lag => Slow::Skip,
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Behind> {
+        Some(match name {
+            "slow" => Behind::Slow,
+            "auto" => Behind::Auto,
+            "lag" => Behind::Lag,
+            _ => return None,
+        })
     }
 }
 
@@ -108,13 +145,46 @@ pub struct Settings {
     pub volume: u32,
     /// How many pixels there are in each direction, in percent of what programs ask for.
     pub resolution: u32,
+    /// How the picture is made as large as the window.
+    #[serde(with = "crate::filters")]
+    pub filter: renegaderender::Filter,
+    /// How much AMD's way sharpens, in percent.
+    pub sharpness: u32,
+    /// What WebGPU runs on, and the name of the graphics card. Nothing means the best one.
+    #[serde(with = "crate::apis")]
+    pub api: renegaderender::Api,
+    pub card: Option<String>,
+    /// How many samples textures get at an angle, or 0 for what programs want.
+    pub anisotropy: u32,
+    /// Whether things are left out until their shaders are compiled.
+    pub skips_shaders: bool,
+    pub vsync: bool,
+    /// Whether the picture covers the whole window, whatever its shape is.
+    pub fills: bool,
+    /// In percent, with 100 as what the game wants.
+    pub brightness: u32,
+    pub contrast: u32,
+    pub saturation: u32,
+    /// How fast games go while the key for that is held, in percent.
+    pub fast: u32,
+    /// What the console says about itself.
+    pub language: String,
+    pub region: u32,
+    /// What happens while another window is in use.
+    pub pauses_away: bool,
+    pub mutes_away: bool,
     /// Whether pictures are made between those of the program, and how many are shown for each one.
     pub smoothing: Smoothing,
+    /// The user's own `Lossless.dll`.
+    pub lossless: Option<PathBuf>,
     pub times: u32,
+    pub behind: Behind,
     pub fullscreen: bool,
     pub network: Network,
     pub log: Detail,
     pub shows_speed: bool,
+    /// Whether it is shown that shaders are being compiled.
+    pub shows_shaders: bool,
     /// Whether the left mouse button is a finger on the touchscreen.
     pub mouse_touches: bool,
     /// How strongly gamepads vibrate, in percent.
@@ -124,18 +194,54 @@ pub struct Settings {
     pub accounts: Accounts,
 }
 
+impl Settings {
+    pub fn colors(&self) -> renegaderender::Colors {
+        let &Settings { brightness, contrast, saturation, .. } = self;
+        renegaderender::Colors { brightness, contrast, saturation }
+    }
+
+    /// What counts for everything that is drawn, and at once.
+    pub fn apply(&self) {
+        renegaderender::set_resolution(self.resolution);
+        renegaderender::set_anisotropy(self.anisotropy);
+        renegaderender::set_skips(self.skips_shaders);
+        renegadekernel::set_slow(self.behind.slow());
+        renegadekernel::set_language(&self.language);
+        renegadekernel::set_region(self.region);
+    }
+}
+
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
             folders: Vec::new(),
             volume: 100,
             resolution: 100,
+            filter: Default::default(),
+            sharpness: 80,
+            api: Default::default(),
+            card: None,
+            anisotropy: 0,
+            skips_shaders: false,
+            vsync: true,
+            fills: false,
+            brightness: 100,
+            contrast: 100,
+            saturation: 100,
+            fast: 300,
+            language: "en-US".into(),
+            region: 1,
+            pauses_away: false,
+            mutes_away: false,
             smoothing: Smoothing::Off,
+            lossless: None,
             times: 2,
+            behind: Behind::Auto,
             fullscreen: false,
             network: Network::Off,
             log: Detail::Normal,
             shows_speed: false,
+            shows_shaders: false,
             mouse_touches: true,
             rumble: 100,
             animations: true,
@@ -199,6 +305,7 @@ impl Saved {
             now.volume = if now.volume == given.volume { before.volume } else { now.volume };
             now.network = if now.network == given.network { before.network } else { now.network };
             now.log = if now.log == given.log { before.log } else { now.log };
+            now.api = if now.api == given.api { before.api } else { now.api };
             now.fullscreen = if now.fullscreen == given.fullscreen { before.fullscreen } else { now.fullscreen };
         }
         now

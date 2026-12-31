@@ -40,7 +40,10 @@ use renegadelog::counts;
 use renegadeloader::{addon, package, update};
 
 use crate::accounts::Accounts;
+use crate::backups;
 use crate::data;
+use crate::cheats;
+use crate::mods::Mods;
 use crate::sound::Sound;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -150,6 +153,7 @@ impl Launcher {
 
     fn connect(&self, mut process: Process, path: &Path) -> Process {
         process.set_code_cache(data::cache("code", path));
+        process.remember_reads(&data::cache("reads", path));
         if let Some(gpu) = self.gpu.clone() {
             let builder = self.builder.clone().unwrap_or_else(|| Builder::new(gpu.device.clone()));
             process.set_renderer(match AheadRenderer::with(gpu.device.clone(), gpu.queue.clone(), builder.clone()) {
@@ -190,6 +194,8 @@ pub struct Speed {
     pub longest: Duration,
     /// Draws for each frame.
     pub draws: u64,
+    /// How fast the program itself is, in percent of what it should be.
+    pub percent: u32,
 }
 
 /// Tells how a program runs, and what it writes.
@@ -203,6 +209,8 @@ pub struct Monitor {
     /// All frames, also those of earlier programs.
     total: u64,
     pub speed: Speed,
+    /// Frames of the program until then, also those that were left out.
+    passed: u64,
     /// What was told last about the speed, and when.
     told: Option<(f64, Instant)>,
     /// The start of a line that is not complete.
@@ -220,6 +228,7 @@ impl Default for Monitor {
             longest: Duration::ZERO,
             total: 0,
             speed: Speed::default(),
+            passed: 0,
             told: None,
             text: Vec::new(),
         }
@@ -257,10 +266,15 @@ impl Monitor {
         let time = now - self.since;
         if time >= PERIOD {
             let (new, draws) = (frames - self.before.0, counts::DRAWS.get());
+            let (passed, interval) = p.progress();
+            // It cannot be faster than the screen.
+            let part = passed.saturating_sub(self.passed) as f64 * interval as f64 / (60.0 * time.as_secs_f64());
+            self.passed = passed;
             self.speed = Speed {
                 rate: new as f64 / time.as_secs_f64(),
                 longest: self.longest,
                 draws: (draws - self.before.1).checked_div(new).unwrap_or(0),
+                percent: (part * 100.0).round().min(100.0) as u32,
             };
             // The first second also has the start in it.
             if self.before.0 != 0 {
@@ -276,7 +290,7 @@ impl Monitor {
         const RARELY: Duration = Duration::from_secs(60);
         const STUTTER: u32 = 3;
         const SHORT: Duration = Duration::from_millis(50);
-        let Speed { rate, longest, draws } = self.speed;
+        let Speed { rate, longest, draws, percent } = self.speed;
         let usual = Duration::from_secs_f64(1.0 / rate.max(1.0));
         let is_new = match self.told {
             Some((told, at)) => (rate - told).abs() > told.max(5.0) * DIFFERENT || now - at > RARELY,
@@ -284,11 +298,11 @@ impl Monitor {
         };
         if is_new {
             self.told = Some((rate, now));
-            renegadelog::info!(Speed, "{rate:.1} FPS, {draws} draws a frame, longest frame {} ms", longest.as_millis());
+            renegadelog::info!(Speed, "{rate:.1} FPS, {draws} draws a frame, longest frame {} ms, {percent} % speed", longest.as_millis());
         } else if longest > SHORT.max(usual * STUTTER) {
             renegadelog::info!(Speed, "A frame took {} ms", longest.as_millis());
         } else {
-            renegadelog::debug!(Speed, "Still {rate:.1} FPS, {draws} draws a frame, longest frame {} ms", longest.as_millis());
+            renegadelog::debug!(Speed, "Still {rate:.1} FPS, {draws} draws a frame, longest frame {} ms, {percent} % speed", longest.as_millis());
         }
     }
 
@@ -356,30 +370,44 @@ fn load_game(path: &Path, engine: EngineKind) -> Result<Process> {
     if package.is_update() {
         return Err(format!("{name} is an update. Put it next to its game, as in game.nsp and game.update.nsp").into());
     }
-    let package = match update::find(path) {
+    let mut package = match update::find(path) {
         Some(file) => {
             renegadelog::info!(Loader, "With the update \"{}\"", file.display());
             update::apply(package, &file).map_err(|e| format!("{}: {e}", file.display()))?
         }
         None => package,
     };
+    let mods = Mods::of(&mut package)?;
     let find = |name: &str| package.programs.iter().find(|p| p.0 == name).map(|p| p.1.bytes(0, p.1.size()));
     let npdm = find("main.npdm").ok_or("the game has no main.npdm")??;
     let npdm = renegadeloader::npdm(&npdm).map_err(|e| format!("main.npdm: {e}"))?;
     let subsdks = (0..10).map(|i| format!("subsdk{i}"));
     let names = ["rtld".to_string(), "main".to_string()].into_iter().chain(subsdks).chain(["sdk".to_string()]);
-    let mut modules = Vec::new();
+    let (mut modules, mut chosen) = (Vec::new(), Vec::new());
     for name in names {
         match find(&name) {
-            Some(file) => modules.push(renegadeloader::load(&file?).map_err(|e| format!("{name}: {e}"))?),
+            Some(file) => {
+                let mut module = renegadeloader::load(&file?).map_err(|e| format!("{name}: {e}"))?;
+                if name == "main" {
+                    chosen = cheats::of(&data::mods(npdm.program_id), &module.build_id);
+                }
+                mods.patch(&mut module, &name);
+                modules.push(module);
+            }
             None if name == "main" => return Err("the game has no main program".into()),
             None => {}
         }
     }
     let mut process = Process::application(&modules, &npdm, engine)?;
+    process.set_cheats(chosen);
     // Each game has a folder of its own.
     let saves = data::saves().join(format!("{:016x}", npdm.program_id));
     renegadelog::info!(Files, "Saves are in \"{}\"", saves.display());
+    match backups::keep(&saves, &data::backups().join(format!("{:016x}", npdm.program_id))) {
+        Ok(true) => renegadelog::info!(Files, "Made a copy of the saves in \"{}\"", data::backups().display()),
+        Ok(false) => {}
+        Err(error) => renegadelog::warn!(Files, "The saves could not be copied: {error}"),
+    }
     process.set_saves(saves);
     match package.data {
         Some(data) => {

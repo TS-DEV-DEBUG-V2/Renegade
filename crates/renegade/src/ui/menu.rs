@@ -35,12 +35,15 @@ use egui::{Align2, Color32, Frame, Margin, RichText, Stroke};
 
 use crate::launch::Speed;
 use crate::settings::Settings;
+use crate::states::Step;
 use crate::ui::controls::{Controls, Held};
 use crate::ui::logo::Logo;
-use crate::ui::looks;
+use crate::ui::{looks, rows};
 use crate::ui::theme::{self, DIM, LINE, PANEL, RED};
 
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
+/// Long ones take longer to read.
+const LETTER_TIME: Duration = Duration::from_millis(45);
 
 /// Something chosen in the menu, or with a key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,6 +51,8 @@ pub enum Wish {
     Menu(bool),
     Fullscreen,
     Picture,
+    /// Saves the moment, or goes back to it.
+    State(Step),
     Restart,
     Quit,
     /// The settings were changed.
@@ -69,6 +74,8 @@ pub struct Menu {
     pub is_new: bool,
     /// Nothing is chosen yet for gamepads and arrow keys to start from.
     needs_focus: bool,
+    /// The focus is on the page, and not on the buttons at the left.
+    is_inside: bool,
     /// Where the window was the last time.
     screen: Option<egui::Rect>,
     since: Option<Instant>,
@@ -79,7 +86,10 @@ pub struct Message(Option<(String, Instant)>);
 
 impl Message {
     pub fn tell(&mut self, message: String) {
-        self.0 = Some((message, Instant::now() + MESSAGE_TIME));
+        self.0 = {
+            let time = MESSAGE_TIME.max(LETTER_TIME * message.len() as u32);
+            Some((message, Instant::now() + time))
+        };
     }
 
     pub fn is_there(&self) -> bool {
@@ -113,6 +123,7 @@ pub fn show_speed(context: &egui::Context, speed: Speed, made: Option<f32>) {
                 if let Some(made) = made {
                     ui.label(RichText::new(format!("shown as {made:.0}")).color(DIM).font(theme::title(16.0)));
                 }
+                ui.label(RichText::new(format!("{} % speed", speed.percent)).color(DIM));
                 let rest = format!("{} ms   {} draws", speed.longest.as_millis(), speed.draws);
                 ui.label(RichText::new(rest).color(DIM));
             });
@@ -123,11 +134,23 @@ pub fn show_speed(context: &egui::Context, speed: Speed, made: Option<f32>) {
 impl Menu {
     /// Whether keys and buttons are only tried out now.
     pub fn is_testing(&self) -> bool {
+        self.page == Page::Controls && self.controls.is_trying
+    }
+
+    /// Whether the page for controls is open, which shows how the gamepad is held.
+    pub fn shows_controls(&self) -> bool {
         self.page == Page::Controls
     }
 
-    pub fn stop_testing(&mut self) {
-        (self.page, self.controls, self.is_new) = (Page::Settings, Controls::default(), true);
+    pub fn stop_testing(&mut self, context: &egui::Context) {
+        self.controls = Controls::default();
+        rows::focus_first(context);
+    }
+
+    /// One step back, from the page to the buttons at the left. `false` if it is already there.
+    pub fn back(&mut self) -> bool {
+        self.needs_focus = self.is_inside;
+        std::mem::take(&mut self.is_inside)
     }
 
     /// `has_library` if there is a launcher to go back to.
@@ -170,7 +193,8 @@ impl Menu {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(SIDE.min(inner.x * 0.4));
-                        side(ui, logo, title, has_library, &mut self.needs_focus, &mut wishes);
+                        let is_here = side(ui, logo, title, has_library, &mut self.needs_focus, &mut wishes);
+                        self.is_inside = !is_here && ui.memory(|m| m.focused().is_some());
                     });
                     ui.add_space(20.0);
                     ui.vertical(|ui| self.page(ui, settings, held, &mut wishes));
@@ -183,8 +207,9 @@ impl Menu {
     fn page(&mut self, ui: &mut egui::Ui, settings: &mut Settings, held: &Held, wishes: &mut Vec<Wish>) {
         // With the shoulder buttons of a gamepad.
         for (key, page) in [(egui::Key::PageUp, Page::Settings), (egui::Key::PageDown, Page::Controls)] {
-            if ui.input(|i| i.key_pressed(key)) {
+            if ui.input(|i| i.key_pressed(key)) && self.page != page {
                 self.page = page;
+                rows::focus_first(ui.ctx());
             }
         }
         ui.horizontal(|ui| {
@@ -196,10 +221,23 @@ impl Menu {
             }
         });
         ui.add_space(8.0);
+        let mut below = ui.available_rect_before_wrap();
+        let hints = below.split_top_bottom_at_y(below.bottom() - 30.0);
+        below = hints.0;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(hints.1), |ui| {
+            let all = [("A", "Choose"), ("◀ ▶", "Change"), ("B", "Back"), ("L  R", "Other page")];
+            rows::hints(ui, if held.pad.name.is_some() { &all } else { &[] });
+        });
+        // Rows that do not fit end above the hints. There is room for the frame of a chosen one at the sides.
+        below.max.y -= 6.0;
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(below));
+        ui.set_clip_rect(ui.clip_rect().intersect(below.expand2(egui::vec2(12.0, 0.0))));
+        let ui = &mut ui;
         let changed = match self.page {
             Page::Settings => {
                 let area = egui::ScrollArea::vertical().auto_shrink(false);
                 area.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
                     let changed = while_playing(ui, settings);
                     theme::keep_focus_visible(ui);
                     changed
@@ -214,6 +252,7 @@ impl Menu {
     }
 }
 
+/// `true` if one of these buttons has the focus.
 fn side(
     ui: &mut egui::Ui,
     logo: &Logo,
@@ -221,7 +260,8 @@ fn side(
     has_library: bool,
     needs_focus: &mut bool,
     wishes: &mut Vec<Wish>,
-) {
+) -> bool {
+    let mut is_here = *needs_focus;
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(46.0), egui::Sense::hover());
     logo.paint(ui, rect, Color32::WHITE);
     ui.add_space(4.0);
@@ -231,6 +271,8 @@ fn side(
     let last = if has_library { "Back to the library" } else { "Quit" };
     for (name, key, wish) in [
         ("Resume", "Esc", Wish::Menu(false)),
+        ("Save this moment", "F5", Wish::State(Step::Save)),
+        ("Load it again", "F9", Wish::State(Step::Load)),
         ("Save a picture", "F12", Wish::Picture),
         ("Full screen", "F11", Wish::Fullscreen),
         ("Restart", "", Wish::Restart),
@@ -238,7 +280,7 @@ fn side(
     ] {
         let is_main = wish == Wish::Menu(false);
         let look = if is_main { theme::STRONG } else { theme::PLAIN };
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 48.0), egui::Sense::hover());
         let response = ui.interact(rect, ui.id().with(name), egui::Sense::click());
         // The first pass only measures, and would lose it again.
         if is_main && *needs_focus && !ui.is_sizing_pass() {
@@ -251,28 +293,25 @@ fn side(
         let faint = look.text.gamma_multiply(0.55);
         ui.painter().text(at(rect.right() - 16.0), Align2::RIGHT_CENTER, key, theme::text(15.0), faint);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+        is_here |= response.has_focus();
         if response.clicked() {
             wishes.push(wish);
         }
     }
+    is_here
 }
 
 /// The settings that work at once, also while something runs.
 pub fn while_playing(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
-    let mut changed = false;
-    changed |= theme::setting(ui, "Volume", "", |ui| {
-        ui.add(egui::Slider::new(&mut settings.volume, 0..=100).suffix(" %")).changed()
-    });
+    let mut changed = rows::slider(ui, "Volume", "", &mut settings.volume, 100);
     changed |= looks::show(ui, settings);
-    changed |= theme::setting(ui, "Show the speed", "F3 does the same while you play.", |ui| {
-        theme::switch(ui, &mut settings.shows_speed, "Show the speed").changed()
-    });
-    changed |= theme::setting(ui, "Vibration", "How strongly gamepads shake. You can feel it when you change this.", |ui| {
-        ui.add(egui::Slider::new(&mut settings.rumble, 0..=100).suffix(" %")).changed()
-    });
-    changed |= theme::setting(ui, "Mouse as a finger", "Clicks touch the console's screen. A real touchscreen always does.", |ui| {
-        theme::switch(ui, &mut settings.mouse_touches, "Mouse as a finger").changed()
-    });
+    changed |= rows::switch(ui, "Show the speed", "F3 does the same while you play.", &mut settings.shows_speed);
+    let note = "Tells when a game stands still because its shaders are being compiled.";
+    changed |= rows::switch(ui, "Show shader compilation", note, &mut settings.shows_shaders);
+    let note = "How strongly gamepads shake. You can feel it when you change this.";
+    changed |= rows::slider(ui, "Vibration", note, &mut settings.rumble, 100);
+    let note = "Clicks touch the console's screen. A real touchscreen always does.";
+    changed |= rows::switch(ui, "Mouse as a finger", note, &mut settings.mouse_touches);
     changed
 }
 
@@ -309,10 +348,22 @@ mod tests {
         press(None);
         press(None);
         assert_eq!(press(Some(egui::Key::Enter)), [Wish::Menu(false)]);
-        for _ in 0..4 {
+        for _ in 0..6 {
             assert_eq!(press(Some(egui::Key::ArrowDown)), []);
             press(None);
         }
         assert_eq!(press(Some(egui::Key::Enter)), [Wish::Quit]);
+        // The page at the right: every row can be reached and changed, and there is a way back.
+        press(Some(egui::Key::PageDown));
+        press(Some(egui::Key::PageUp));
+        press(None);
+        assert_eq!(press(Some(egui::Key::ArrowLeft)), [Wish::Save], "the first row is the volume");
+        let mut changes = 0;
+        for _ in 0..12 {
+            press(Some(egui::Key::ArrowDown));
+            press(None);
+            changes += press(Some(egui::Key::ArrowRight)).len() + press(Some(egui::Key::ArrowLeft)).len();
+        }
+        assert!(changes >= 10, "{changes}");
     }
 }

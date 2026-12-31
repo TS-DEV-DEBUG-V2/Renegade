@@ -50,6 +50,7 @@ mod interleaved;
 mod lanes;
 mod loops;
 mod modes;
+mod more;
 mod ordered;
 mod shared;
 mod structures;

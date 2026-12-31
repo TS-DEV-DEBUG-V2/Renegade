@@ -33,6 +33,7 @@
 pub mod addon;
 pub mod data;
 mod lz4;
+pub mod mods;
 pub mod package;
 pub mod update;
 

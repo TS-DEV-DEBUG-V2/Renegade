@@ -110,7 +110,8 @@ impl ThreeD {
             if let Binding::Constants { stage, buffer, size } = *binding {
                 let place = self.constants[stage_index(stage)].get(buffer as usize);
                 let (at, length) = place.copied().unwrap_or_default();
-                all.push(self.kept_constants.get(host, at, length.min(size), size));
+                let base = self.kept_constants.get(host, at, length.min(size), size);
+                all.push(self.with_shared(host, at, length.min(size), base));
             }
         }
         all

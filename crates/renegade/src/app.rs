@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gilrs::Button;
 use renegadekernel::{Controller, End, EngineKind, Frame, Motion, Question, Touch, Vibration, SCREEN};
-use renegaderender::{texture_of, wgpu, Frames, Gpu, Presenter};
+use renegaderender::{building, texture_of, wgpu, Frames, Gpu, Method, Presenter};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, TouchPhase, WindowEvent};
@@ -44,11 +44,14 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Icon, Window, WindowId};
 
+use crate::awake;
 use crate::input::{Control, Pads};
 use crate::rumble::{Quiet, STRENGTH};
 use crate::launch::{describe, fetch, report, Launcher, Monitor, Speed};
 use crate::library::{self, Program};
-use crate::settings::Saved;
+use crate::lossless;
+use crate::states::{Slot, Step};
+use crate::settings::{Saved, Smoothing};
 use crate::sound::{Sound, VOLUME};
 use crate::ui::controls::Held;
 use crate::ui::keyboard::Keyboard;
@@ -56,6 +59,7 @@ use crate::ui::github;
 use crate::ui::logo::{self, Logo};
 use crate::ui::menu::{show_speed, Menu, Message, Wish};
 use crate::ui::scene::Scene;
+use crate::ui::shaders;
 use crate::ui::shell::{Action, Page, Shell};
 use crate::ui::steer::Steer;
 use crate::ui::Gui;
@@ -81,11 +85,16 @@ enum Event {
     Frame(u32),
     /// It wants a text, or does not any more.
     Question(u32),
+    /// Something for the user to read.
+    Told(u32),
     Ended(u32, Result<(End, String), String>),
     /// A gamepad changed, and maybe this button was pressed.
     Pad(Option<Button>),
     Found(Vec<Program>),
+    Quit,
     Folder(PathBuf),
+    /// The user's own frame generation is ready, or does not work.
+    Lossless,
     /// A picture for the account with this number.
     Picture(String, PathBuf),
 }
@@ -101,6 +110,9 @@ struct Link {
     /// The text that the program wants, and what was typed.
     question: Mutex<Option<Question>>,
     answer: Mutex<Option<Option<String>>>,
+    /// What to do with the saved moment, and what came of it.
+    step: Mutex<Option<Step>>,
+    told: Mutex<Option<String>>,
     paused: AtomicBool,
     restart: AtomicBool,
     quit: AtomicBool,
@@ -123,6 +135,7 @@ struct Game {
 /// Shows the window until it closes. Fails if a program that was asked for did not end well.
 pub fn run(saved: Saved, options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let events = EventLoop::<Event>::with_user_event().build()?;
+    renegaderender::choose(saved.settings.api, saved.settings.card.clone());
     let gpu = pollster::block_on(Gpu::open()).ok_or("There is no usable GPU")?;
     let mut app = App {
         proxy: events.create_proxy(),
@@ -167,6 +180,7 @@ fn run_console(
     let mut asked = None;
     let mut monitor = Monitor::default();
     let rumble = Quiet(pads.rumble);
+    let mut slot = Slot::default();
     loop {
         if link.quit.load(Ordering::Relaxed) {
             monitor.finish();
@@ -175,6 +189,7 @@ fn run_console(
         if link.restart.swap(false, Ordering::Relaxed) {
             renegadelog::info!(App, "Restarting");
             launcher.go_home();
+            slot.forget();
             (p, shown) = (launcher.first()?, 0);
         }
         if link.paused.load(Ordering::Relaxed) {
@@ -182,6 +197,12 @@ fn run_console(
             std::thread::sleep(SLICE);
             monitor.pause();
             continue;
+        }
+        let step = link.step.lock().unwrap().take();
+        if let Some(step) = step {
+            *link.told.lock().unwrap() = Some(slot.take(step, &mut p));
+            tell(Event::Told);
+            monitor.pause();
         }
         // Everybody only stops for what cannot be done while it runs.
         let end = p.run_visited(SLICE, &mut |p| {
@@ -210,11 +231,15 @@ fn run_console(
                 *link.frame.lock().unwrap() = Some(frame.clone());
                 tell(Event::Frame);
             }
-            !(link.quit.load(Ordering::Relaxed) || link.restart.load(Ordering::Relaxed) || link.paused.load(Ordering::Relaxed))
+            let has_step = link.step.lock().unwrap().is_some();
+            !(has_step || link.quit.load(Ordering::Relaxed) || link.restart.load(Ordering::Relaxed) || link.paused.load(Ordering::Relaxed))
         });
         if end != End::TimedOut {
             match launcher.after(&p, &end)? {
-                Some(next) => (p, shown) = (next, 0),
+                Some(next) => {
+                    slot.forget();
+                    (p, shown) = (next, 0);
+                }
                 None => {
                     report(&p, &end);
                     monitor.finish();
@@ -283,6 +308,16 @@ impl Screen {
             gui,
             logo,
         })
+    }
+
+    /// Whether each picture waits for the screen. Not all systems can do without that.
+    fn set_vsync(&mut self, waits: bool) {
+        let mode = if waits { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        if self.config.present_mode != mode {
+            self.config.present_mode = mode;
+            self.resized = true;
+            self.window.request_redraw();
+        }
     }
 
     fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
@@ -357,6 +392,7 @@ struct App {
     game: Option<Game>,
     /// How many were started.
     games: u32,
+    /// Lossless Scaling was asked for in this game.
     pads: Pads,
     /// Keys that are held.
     keys: Vec<KeyCode>,
@@ -419,7 +455,7 @@ impl App {
         let settings = &self.saved.settings;
         VOLUME.store(settings.volume, Ordering::Relaxed);
         STRENGTH.store(settings.rumble, Ordering::Relaxed);
-        renegaderender::set_resolution(settings.resolution);
+        settings.apply();
         let sound = self.options.sound.clone().or_else(Sound::host);
         let (engine, network, gpu) = (self.options.engine, settings.network.access(), self.gpu.clone());
         let link = Arc::new(Link::default());
@@ -454,6 +490,7 @@ impl App {
 
     fn ended(&mut self, events: &ActiveEventLoop, end: Result<(End, String), String>) {
         let Some(game) = self.game.take() else { return };
+        renegadekernel::set_speed(100);
         self.saved.add_time(game.path, game.start.elapsed());
         self.saved.save();
         let problem = match end {
@@ -508,9 +545,13 @@ impl App {
                     }
                 });
             }
-            Action::ShowData => {
+            Action::Quit => {
+                let _ = self.proxy.send_event(Event::Quit);
+            }
+            Action::ShowFolder(folder) => {
+                let _ = std::fs::create_dir_all(&folder);
                 let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
-                if let Err(error) = std::process::Command::new(program).arg(data::folder()).spawn() {
+                if let Err(error) = std::process::Command::new(program).arg(folder).spawn() {
                     screen.message.tell(format!("The folder cannot be opened: {error}"));
                 }
             }
@@ -536,9 +577,32 @@ impl App {
         if STRENGTH.swap(strength, Ordering::Relaxed) != strength {
             self.pads.rumble.try_out();
         }
-        renegaderender::set_resolution(self.saved.settings.resolution);
+        self.saved.settings.apply();
+        if let Some(screen) = &mut self.screen {
+            screen.set_vsync(self.saved.settings.vsync);
+        }
         renegadelog::set_level(self.saved.settings.log.level());
         self.saved.save();
+        self.load_lossless();
+    }
+
+    /// Another window is in use, or this one is again.
+    fn away(&mut self, is_away: bool) {
+        renegadekernel::set_speed(100);
+        let settings = &self.saved.settings;
+        VOLUME.store(if is_away && settings.mutes_away { 0 } else { settings.volume }, Ordering::Relaxed);
+        if let Some(game) = self.game.as_ref().filter(|g| !g.has_menu) {
+            game.link.paused.store(is_away && settings.pauses_away, Ordering::Relaxed);
+        }
+    }
+
+    /// Loads the user's own frame generation if they want it.
+    fn load_lossless(&mut self) {
+        let settings = &self.saved.settings;
+        if let (Smoothing::Lossless, Some(dll)) = (settings.smoothing, &settings.lossless) {
+            let events = self.proxy.clone();
+            lossless::load(dll, &self.gpu.device, move || drop(events.send_event(Event::Lossless)));
+        }
     }
 
     fn wish(&mut self, wish: Wish) {
@@ -555,6 +619,7 @@ impl App {
                 game.has_menu = open;
                 screen.menu.is_new = open;
                 game.link.paused.store(open, Ordering::Relaxed);
+                renegadekernel::set_speed(100);
                 // Nothing is held any more once the menu closes.
                 self.keys.clear();
                 self.touches.clear();
@@ -574,6 +639,10 @@ impl App {
             }
             (Wish::Restart, Some(game)) => {
                 game.link.restart.store(true, Ordering::Relaxed);
+                self.wish(Wish::Menu(false));
+            }
+            (Wish::State(step), Some(game)) => {
+                *game.link.step.lock().unwrap() = Some(step);
                 self.wish(Wish::Menu(false));
             }
             (Wish::Quit, Some(game)) => {
@@ -658,6 +727,15 @@ impl App {
         let Some(screen) = &self.screen else { return false };
         match &self.game {
             Some(game) => game.has_menu && screen.menu.is_testing(),
+            None => screen.shell.page == Page::Controls && screen.shell.controls.is_trying,
+        }
+    }
+
+    /// Whether it can be seen how the gamepad is held.
+    fn shows_controls(&self) -> bool {
+        let Some(screen) = &self.screen else { return false };
+        match &self.game {
+            Some(game) => game.has_menu && screen.menu.shows_controls(),
             None => screen.shell.page == Page::Controls,
         }
     }
@@ -667,9 +745,9 @@ impl App {
         self.feel(false);
         let Some(screen) = &mut self.screen else { return };
         if self.game.is_some() {
-            screen.menu.stop_testing();
+            screen.menu.stop_testing(&screen.gui.context);
         } else {
-            screen.shell.go_to(Page::Library);
+            screen.shell.controls = Default::default();
         }
         self.redraw();
     }
@@ -724,13 +802,17 @@ impl App {
             let key = match button {
                 Button::LeftTrigger => Some(egui::Key::PageUp),
                 Button::RightTrigger => Some(egui::Key::PageDown),
+                Button::Start if !is_menu && screen.shell.page == Page::Library && !screen.shell.has_options() => {
+                    Some(egui::Key::F10)
+                }
                 _ if is(Control::A) || button == Button::Start => Some(egui::Key::Enter),
+                _ if is_menu && is(Control::B) && screen.menu.back() => None,
                 _ if is_menu && (is(Control::B) || button == Button::Mode) => return self.wish(Wish::Menu(false)),
                 _ if is(Control::B) => Some(egui::Key::Escape),
                 _ => None,
             };
             if let Some(key) = key {
-                if is_menu || screen.shell.page == Page::Settings {
+                if is_menu || screen.shell.uses_focus() {
                     screen.gui.focus();
                 }
                 screen.gui.press(key);
@@ -750,7 +832,7 @@ impl App {
         let Some(key) = self.steer.step(&self.pads.now(), Instant::now()) else { return };
         let Some(screen) = &mut self.screen else { return };
         screen.shell.skip_boot();
-        if is_menu || screen.shell.page == Page::Settings {
+        if is_menu || screen.shell.uses_focus() {
             screen.gui.focus();
         }
         screen.gui.press(key);
@@ -777,8 +859,7 @@ impl App {
             self.redraw();
         }
         // Nobody else asks the sensors while buttons are tried out.
-        let is_testing = self.is_testing();
-        let motion = is_testing.then(|| {
+        let motion = self.shows_controls().then(|| {
             let keys = || self.saved.settings.bindings.controller(&self.keys, &self.pads.now()).motion;
             self.pads.sensors.take().unwrap_or_else(keys)
         });
@@ -792,6 +873,13 @@ impl App {
         let held = Held { keys: &self.keys, pad: &pad, motion: motion.unwrap_or_default(), leaving };
         let (mut actions, mut wishes) = (Vec::new(), Vec::new());
         let mut made = None;
+        let filter = self.saved.settings.filter;
+        for presenter in [&mut screen.presenter, &mut screen.made] {
+            presenter.set_filter(filter);
+            presenter.set_sharpness(self.saved.settings.sharpness);
+            presenter.set_fills(self.saved.settings.fills);
+            presenter.set_colors(&self.gpu.queue, self.saved.settings.colors());
+        }
         let has_picture = self.game.as_ref().is_some_and(|g| g.frame.is_some());
         let animated = self.saved.settings.animations;
         if has_picture {
@@ -813,7 +901,7 @@ impl App {
         let mut keyboard = self.game.as_mut().and_then(|g| g.keyboard.take());
         let game = self.game.as_ref();
         // While nothing is over the program, there is nothing to work out.
-        let shows_ui = !has_picture || game.is_some_and(|g| g.has_menu) || saved.settings.shows_speed || message.is_there() || keyboard.is_some();
+        let shows_ui = !has_picture || game.is_some_and(|g| g.has_menu) || saved.settings.shows_speed || saved.settings.shows_shaders || message.is_there() || keyboard.is_some();
         if shows_ui {
             let has_library = self.options.direct.is_none();
             gui.draw(device, queue, &mut encoder, &view, window, size, |context| {
@@ -824,6 +912,9 @@ impl App {
                 if let Some(game) = game {
                     if saved.settings.shows_speed && has_picture && !game.has_menu {
                         show_speed(context, *game.link.speed.lock().unwrap(), made);
+                    }
+                    if saved.settings.shows_shaders && has_picture && !game.has_menu {
+                        shaders::show(context, building());
                     }
                     if let Some(keyboard) = keyboard.as_mut().filter(|_| !game.has_menu) {
                         keyboard.show(context, &saved.settings.bindings.for_menus(&pad), &pad);
@@ -871,18 +962,23 @@ impl App {
                 KeyCode::Escape if is_testing => return self.stop_testing(),
                 KeyCode::Escape if is_playing => return self.wish(Wish::Menu(!is_menu)),
                 KeyCode::ArrowUp | KeyCode::ArrowDown | KeyCode::ArrowLeft | KeyCode::ArrowRight
-                    if !is_playing && screen.shell.page == Page::Settings =>
+                    if !is_playing && screen.shell.uses_focus() =>
                 {
                     screen.gui.focus();
                 }
                 KeyCode::F11 => return self.wish(Wish::Fullscreen),
                 KeyCode::F12 => return self.wish(Wish::Picture),
+                KeyCode::F5 if is_playing => return self.wish(Wish::State(Step::Save)),
+                KeyCode::F9 if is_playing => return self.wish(Wish::State(Step::Load)),
                 KeyCode::F3 => {
                     self.saved.settings.shows_speed ^= true;
                     return self.redraw();
                 }
                 _ => {}
             }
+        }
+        if key == KeyCode::Tab && is_playing {
+            renegadekernel::set_speed(if is_down && !is_menu { self.saved.settings.fast } else { 100 });
         }
         self.keys.retain(|&k| k != key);
         if is_down {
@@ -921,7 +1017,10 @@ impl ApplicationHandler<Event> for App {
         let animated = self.saved.settings.animations && direct.is_none();
         let window = events.create_window(attributes).map_err(|e| e.to_string());
         match window.and_then(|w| Screen::new(w, &self.gpu, animated)) {
-            Ok(screen) => self.screen = Some(screen),
+            Ok(mut screen) => {
+                screen.set_vsync(self.saved.settings.vsync);
+                self.screen = Some(screen);
+            }
             Err(error) => {
                 self.error = Some(error);
                 return events.exit();
@@ -943,6 +1042,7 @@ impl ApplicationHandler<Event> for App {
         if let Some(screen) = &self.screen {
             screen.window.set_visible(true);
         }
+        self.load_lossless();
         self.redraw();
     }
 
@@ -961,7 +1061,12 @@ impl ApplicationHandler<Event> for App {
                     None => screen.presenter.set_picture(&self.gpu.device, &self.gpu.queue, f.width, f.height, &f.pixels),
                 }
                 game.frame = Some(f);
-                screen.frames.set(self.saved.settings.smoothing.method(), self.saved.settings.times);
+                let method = match self.saved.settings.smoothing.method() {
+                    // Until the DLL is there, and if it does not work.
+                    Method::Lossless if !screen.frames.has_lossless() => Method::Fine,
+                    method => method,
+                };
+                screen.frames.set(method, self.saved.settings.times);
                 if let Some((from, area, mirrored)) = screen.presenter.source().filter(|_| screen.frames.is_on()) {
                     let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
                     screen.frames.take(&self.gpu.device, &mut encoder, from, area, mirrored, Instant::now());
@@ -980,10 +1085,24 @@ impl ApplicationHandler<Event> for App {
                 self.update_controller();
                 self.redraw();
             }
+            Event::Told(number) => {
+                let game = self.game.as_ref().filter(|g| g.number == number);
+                let told = game.and_then(|g| g.link.told.lock().unwrap().take());
+                if let (Some(told), Some(screen)) = (told, &mut self.screen) {
+                    screen.message.tell(told);
+                }
+                self.redraw();
+            }
             Event::Ended(number, end) => {
                 if self.game.as_ref().is_some_and(|g| g.number == number) {
                     self.ended(events, end);
                 }
+            }
+            Event::Lossless => {
+                if let (Some(screen), Some(lossless)) = (&mut self.screen, lossless::ready()) {
+                    screen.frames.set_lossless(lossless);
+                }
+                self.redraw();
             }
             Event::Pad(pressed) => self.pad(pressed),
             Event::Found(programs) => {
@@ -996,6 +1115,7 @@ impl ApplicationHandler<Event> for App {
                 }
                 self.redraw();
             }
+            Event::Quit => events.exit(),
             Event::Folder(folder) => {
                 if !self.saved.settings.folders.contains(&folder) {
                     self.saved.settings.folders.push(folder);
@@ -1046,8 +1166,13 @@ impl ApplicationHandler<Event> for App {
                     screen.resize(&self.gpu, size.width, size.height);
                 }
             }
-            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::RedrawRequested => {
+                awake::keep(self.game.as_ref().is_some_and(|g| !g.has_menu));
+                self.draw();
+            }
+            WindowEvent::Focused(true) => self.away(false),
             WindowEvent::Focused(false) => {
+                self.away(true);
                 // Releases outside the window are never reported.
                 self.keys.clear();
                 self.touches.clear();
@@ -1056,7 +1181,7 @@ impl ApplicationHandler<Event> for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
-                    let is_ours = matches!(key, KeyCode::F3 | KeyCode::F11 | KeyCode::F12);
+                    let is_ours = matches!(key, KeyCode::F3 | KeyCode::F5 | KeyCode::F9 | KeyCode::F11 | KeyCode::F12);
                     if let Some(keyboard) = self.keyboard().filter(|_| !is_ours) {
                         if event.state == ElementState::Pressed {
                             keyboard.key(key, event.text.as_deref());

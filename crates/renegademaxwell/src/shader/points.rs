@@ -41,6 +41,8 @@ pub struct Point {
     pub kind: u32,
     /// Whether the first and the third component change places.
     pub reversed: bool,
+    /// Whether it is new for each instance instead.
+    pub instanced: bool,
 }
 
 impl Point {
@@ -79,7 +81,7 @@ impl Point {
 
 /// The start of a vertex program that has some of its attributes in buffers.
 pub(super) fn read(points: &[Point]) -> String {
-    points.iter().map(|p| format!("let in{0} = point{0}(index);\n", p.attribute)).collect()
+    points.iter().map(|p| format!("let in{0} = point{0}({1});\n", p.attribute, if p.instanced { "instance" } else { "index" })).collect()
 }
 
 /// The attributes that are not in buffers.

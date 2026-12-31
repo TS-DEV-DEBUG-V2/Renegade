@@ -371,14 +371,14 @@ impl Process {
         }
     }
 
-    /// The most important thread of a core, and the one that waited the longest if there are several.
+    /// The most important thread of a core, and the first in line if there are several.
     fn best_of(&self, core: u32) -> Option<usize> {
         let ready = self.threads.iter().enumerate().filter(|(_, t)| t.core == core && t.is_waiting_for_turn());
-        ready.min_by_key(|(_, t)| (t.effective, t.ran)).map(|(i, _)| i)
+        ready.min_by_key(|(_, t)| (t.effective, t.place)).map(|(i, _)| i)
     }
 
     /// Goes to the next core of a worker with something to do.
-    fn next_thread(&mut self, me: usize) -> Option<usize> {
+    pub(crate) fn next_thread(&mut self, me: usize) -> Option<usize> {
         let count = self.workers.count() as u32;
         let last = self.core[me];
         for i in 1..=CORES {
@@ -398,9 +398,7 @@ impl Process {
             });
             if let Some(next) = next {
                 self.core[me] = core;
-                self.turns += 1;
-                let thread = &mut self.threads[next];
-                (thread.core, thread.ran) = (core, self.turns);
+                self.threads[next].core = core;
                 return Some(next);
             }
         }

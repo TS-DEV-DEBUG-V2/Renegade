@@ -38,6 +38,8 @@ pub(super) struct Accesses {
     pub loads: bool,
     pub stores: bool,
     pub atomics: BTreeSet<&'static str>,
+    /// Whether any access to this memory is atomic, and all have to go with that.
+    pub with_atomics: bool,
 }
 
 impl Accesses {
@@ -62,6 +64,16 @@ pub(super) struct Region {
     pub size: String,
 }
 
+/// Whether the driver can have put the address of a storage buffer there.
+pub(super) fn is_start((buffer, word): (u32, u32)) -> bool {
+    (buffer == 0 || buffer >= 14) && word % 4 == 0
+}
+
+/// How the functions for a buffer start whose address is known.
+pub(super) fn rooted(name: &str, (buffer, word): (u32, u32)) -> String {
+    format!("{name}{buffer}_{word}")
+}
+
 /// The functions for one sort of memory, whose names start with `name`.
 pub(super) fn functions(name: &str, regions: &[Region], accesses: &Accesses) -> String {
     let mut w = String::new();
@@ -74,7 +86,7 @@ pub(super) fn functions(name: &str, regions: &[Region], accesses: &Accesses) -> 
         }
         writeln!(w, "{end}\n}}").unwrap();
     };
-    let is_atomic = !accesses.atomics.is_empty();
+    let is_atomic = accesses.with_atomics || !accesses.atomics.is_empty();
     if accesses.loads || accesses.stores {
         let load = |place: &str| if is_atomic { format!("return atomicLoad(&{place});") } else { format!("return {place};") };
         function("load(at: u32) -> u32".into(), "return 0u;", &load);
@@ -126,7 +138,7 @@ impl Shader {
             return Vec::new();
         }
         let is_place = |&&(buffer, word): &&(u32, u32)| {
-            (buffer == 0 || buffer >= 14) && word % 4 == 0 && self.loaded.contains(&(buffer, word + 1))
+            is_start((buffer, word)) && self.loaded.contains(&(buffer, word + 1))
         };
         self.loaded.iter().filter(is_place).take(MOST).copied().collect()
     }
@@ -211,14 +223,23 @@ impl Translator<'_> {
         Some(())
     }
 
-    fn accesses(&mut self, name: &str) -> &mut Accesses {
-        if name == "shared" { &mut self.out.shared } else { &mut self.out.global }
+    /// Remembers what is done with memory at the address in a register, and returns how the functions for that start.
+    fn accesses(&mut self, name: &str, a: u32, add: impl Fn(&mut Accesses)) -> String {
+        if name == "shared" {
+            add(&mut self.out.shared);
+            return name.into();
+        }
+        add(&mut self.out.global);
+        let Some(start) = roots::root(&self.known, a).filter(|&start| is_start(start)) else { return name.into() };
+        add(self.out.rooted.entry(start).or_default());
+        rooted(name, start)
     }
 
     fn access(&mut self, name: &str, is_store: bool, size: u32, r: u32, a: u32, offset: u32) -> Option<()> {
-        let accesses = self.accesses(name);
-        accesses.loads |= !is_store;
-        accesses.stores |= is_store;
+        let name = self.accesses(name, a, |accesses| {
+            accesses.loads |= !is_store;
+            accesses.stores |= is_store;
+        });
         let at = self.reg(a);
         self.emit(format_args!("{{ let at = {at} + {offset:#x}u;"));
         let small = match size {
@@ -254,7 +275,9 @@ impl Translator<'_> {
     /// Changes a word in one step, and keeps what was there before.
     #[allow(clippy::too_many_arguments)]
     fn exchange(&mut self, name: &str, operation: &'static str, dst: u32, a: u32, offset: u32, v: u32, c: Option<u32>) {
-        self.accesses(name).atomics.insert(operation);
+        let name = self.accesses(name, a, |accesses| {
+            accesses.atomics.insert(operation);
+        });
         let (at, v) = (self.reg(a), self.reg(v));
         let c = c.map_or("0u".into(), |c| self.reg(c));
         self.emit(format_args!("{{ let old = {name}_{operation}({at} + {offset:#x}u, {v}, {c});"));

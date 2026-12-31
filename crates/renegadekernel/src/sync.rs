@@ -62,6 +62,7 @@ impl Process {
         t.state = State::Ready;
         t.deadline = None;
         t.cpu.x[0] = code as u64;
+        self.line_up(thread);
     }
 
     /// Lets the running thread make the call that it is in once more, a little later.
@@ -82,6 +83,7 @@ impl Process {
                 if self.threads[i].state == State::CallingAgain {
                     // The arguments of the call are still in the registers.
                     (self.threads[i].state, self.threads[i].deadline) = (State::Ready, None);
+                    self.line_up(i);
                     continue;
                 }
                 let code = if self.threads[i].state == State::Sleeping { result::OK } else { result::TIMED_OUT };
@@ -101,6 +103,8 @@ impl Process {
         // Zero and below mean different kinds of yield.
         if ns > 0 {
             self.block(State::Sleeping, Some(ns));
+        } else {
+            self.line_up(self.current);
         }
     }
 

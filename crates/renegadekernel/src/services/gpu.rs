@@ -35,39 +35,67 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use renegadecpu::mem::Memory;
 use renegademaxwell::render::{Image, Renderer};
-use renegademaxwell::{Channel, Entry, Host};
+use renegademaxwell::{Channel, Host, Orders, Past, Reader};
 
+use super::commands;
+use super::near::Near;
 use super::nv::{Clock, Space};
+use super::pace::{Pace, Turn};
 use crate::alarm::Alarm;
 
 /// Submissions that can wait. The program stops when there are more.
 const MOST_WAITING: usize = 512;
+/// Parts of them that can be read before they are done.
+const MOST_READ: usize = 64;
 pub const SYNCPOINTS: usize = 192;
 
 /// What the GPU drew at an address, with its size. `None` if there is nothing.
 pub type Drawn = Option<(Image, [u32; 2])>;
 
-enum Job {
+/// A picture that the program finished.
+pub enum Finished {
+    Drawn(Drawn),
+    /// It was left out, and the one before stays.
+    LeftOut,
+}
+
+/// Everything that the GPU knows about its channels.
+#[derive(Default)]
+pub(crate) struct Stand {
+    pub readers: HashMap<usize, Reader>,
+    channels: HashMap<usize, (Past, Arc<Space>)>,
+}
+
+pub(super) enum Job {
     Renderer(Box<dyn Renderer + Send>),
     Run { channel: usize, space: Arc<Space>, entries: Vec<u64>, increment: Option<u32> },
+    /// The same once it was read, maybe only a part of it. `end` is there for the last one.
+    Follow { channel: usize, space: Arc<Space>, orders: Orders, end: Option<Option<u32>> },
     Close(usize),
+    /// Gives a copy of what the GPU knows. The first thread adds its part.
+    Keep(Option<HashMap<usize, Reader>>, SyncSender<Stand>),
+    /// Goes back to it, and tells when that is done.
+    GoBack(Arc<Stand>, SyncSender<()>),
+    /// Somebody is about to touch part of guest memory, and waits for its contents.
+    Look(u64, u64, SyncSender<()>),
     /// Fetches the picture at an address, once all work before is done.
-    Show { ticket: u64, at: u64 },
+    Show { ticket: u64, at: u64, turn: Turn },
 }
 
 /// What the GPU tells the kernel.
-struct Progress {
+pub(super) struct Progress {
     syncpoints: [AtomicU32; SYNCPOINTS],
     /// Something happened since the kernel looked.
     news: AtomicBool,
     /// Rings for whoever looks.
     alarm: Arc<Alarm>,
-    pictures: Mutex<HashMap<u64, Drawn>>,
+    pictures: Mutex<HashMap<u64, Finished>>,
     unfinished: AtomicUsize,
-    quit: AtomicBool,
+    pub quit: AtomicBool,
 }
 
 impl Progress {
@@ -91,7 +119,8 @@ pub struct Gpu {
     memory: Option<Arc<Memory>>,
     /// The first one waits here until there is something to do.
     renderer: Option<Box<dyn Renderer + Send>>,
-    worker: Option<(SyncSender<Job>, JoinHandle<()>)>,
+    /// The thread that reads, and the one that does the work.
+    worker: Option<(SyncSender<Job>, [JoinHandle<()>; 2])>,
     tickets: u64,
 }
 
@@ -117,14 +146,29 @@ impl Gpu {
         }
     }
 
-    fn send(&mut self, job: Job) {
+    pub(super) fn send(&mut self, job: Job) {
         if self.worker.is_none() {
             let (jobs, waiting) = sync_channel(MOST_WAITING);
-            let memory = self.memory.clone().unwrap_or_default();
+            let memory = self.memory.get_or_insert_with(Default::default).clone();
             let (progress, clock, renderer) = (self.progress.clone(), self.clock, self.renderer.take());
-            let work = move || run(waiting, &memory, &progress, clock, renderer);
-            let thread = std::thread::Builder::new().name("gpu".into()).spawn(work).expect("the host has threads left");
-            self.worker = Some((jobs, thread));
+            let (next, orders) = sync_channel(MOST_READ);
+            let own = memory.clone();
+            let (own_memory, own_progress) = (memory.clone(), progress.clone());
+            let read = move || commands::read(waiting, next, &own_memory, &own_progress);
+            let work = move || run(orders, &memory, &progress, clock, renderer);
+            let start = |name: &str, work: Box<dyn FnOnce() + Send>| {
+                std::thread::Builder::new().name(name.into()).spawn(work).expect("the host has threads left")
+            };
+            let (caller, progress) = (jobs.clone(), self.progress.clone());
+            own.set_call(Some(Arc::new(move |at, size| {
+                // It comes after everything that the program had the GPU do before.
+                let (done, waits) = sync_channel(1);
+                progress.unfinished.fetch_add(1, Ordering::AcqRel);
+                if caller.send(Job::Look(at, at + size, done)).is_ok() {
+                    let _ = waits.recv();
+                }
+            })));
+            self.worker = Some((jobs, [start("commands", Box::new(read)), start("gpu", Box::new(work))]));
         }
         self.progress.unfinished.fetch_add(1, Ordering::AcqRel);
         let sent = self.worker.as_ref().is_some_and(|w| w.0.send(job).is_ok());
@@ -142,16 +186,26 @@ impl Gpu {
     }
 
     /// Asks for the picture that will be at an address. `None` if the GPU has never done anything.
-    pub fn show(&mut self, at: u64) -> Option<u64> {
+    pub fn show(&mut self, at: u64, turn: Turn) -> Option<u64> {
         self.worker.as_ref()?;
         self.tickets += 1;
-        self.send(Job::Show { ticket: self.tickets, at });
+        self.send(Job::Show { ticket: self.tickets, at, turn });
         Some(self.tickets)
     }
 
     /// The picture that was asked for, or `None` if it is not finished.
-    pub fn picture(&self, ticket: u64) -> Option<Drawn> {
+    pub fn picture(&self, ticket: u64) -> Option<Finished> {
         self.progress.pictures.lock().unwrap_or_else(PoisonError::into_inner).remove(&ticket)
+    }
+
+    /// Whether the picture that was asked for is finished and was not drawn. It is forgotten then.
+    pub fn is_left_out(&self, ticket: u64) -> bool {
+        let mut pictures = self.progress.pictures.lock().unwrap_or_else(PoisonError::into_inner);
+        let is = matches!(pictures.get(&ticket), Some(Finished::LeftOut));
+        if is {
+            pictures.remove(&ticket);
+        }
+        is
     }
 
     pub fn value(&self, id: u32) -> u32 {
@@ -160,6 +214,18 @@ impl Gpu {
 
     pub fn increment(&self, id: u32) {
         self.progress.increment(id);
+    }
+
+    /// Sets all syncpoints, while nothing waits for them.
+    pub(super) fn set_values(&self, values: &[u32]) {
+        self.progress.syncpoints.iter().zip(values).for_each(|(v, &new)| v.store(new, Ordering::Release));
+    }
+
+    /// The number of a picture that is there already.
+    pub(super) fn finished_ticket(&mut self, picture: Finished) -> u64 {
+        self.tickets += 1;
+        self.progress.pictures.lock().unwrap_or_else(PoisonError::into_inner).insert(self.tickets, picture);
+        self.tickets
     }
 
     /// Whether a syncpoint got to a value, which may have wrapped around.
@@ -178,7 +244,7 @@ impl Gpu {
 
     /// Whether the thread ended when it should not have.
     pub fn is_broken(&self) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.1.is_finished())
+        self.worker.as_ref().is_some_and(|w| w.1.iter().any(|t| t.is_finished()))
     }
 
     pub fn ticks(&self) -> u64 {
@@ -189,9 +255,14 @@ impl Gpu {
 impl Drop for Gpu {
     fn drop(&mut self) {
         self.progress.quit.store(true, Ordering::Release);
-        if let Some((jobs, thread)) = self.worker.take() {
+        if let Some((jobs, threads)) = self.worker.take() {
+            if let Some(memory) = &self.memory {
+                memory.set_call(None);
+            }
             drop(jobs);
-            let _ = thread.join();
+            for thread in threads {
+                let _ = thread.join();
+            }
         }
     }
 }
@@ -200,39 +271,79 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
     renegadelog::threads::set(renegadelog::threads::Role::Commands);
     // With the memory that each one saw last.
     let mut channels: HashMap<usize, (Channel, Arc<Space>)> = HashMap::new();
+    let (mut pace, mut picture) = (Pace::default(), (1, false));
     for job in jobs {
         match job {
             Job::Renderer(new) => {
                 complete(&mut channels, memory, progress, clock, &mut renderer);
                 renderer = Some(new);
             }
-            Job::Run { channel, space, entries, increment } => {
+            Job::Run { .. } => unreachable!("the other thread read it"),
+            Job::Follow { channel, space, orders, end } => {
                 let known = channels.entry(channel).or_insert_with(|| (Channel::default(), space.clone()));
                 known.1 = space.clone();
                 let channel = &mut known.0;
-                let mut bus = Bus { memory, space: &space, progress, clock, renderer: &mut renderer };
-                for entry in entries {
-                    if progress.quit.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    channel.run(&mut bus, Entry::from(entry));
+                let mut bus = Bus { memory, space: &space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                if progress.quit.load(Ordering::Relaxed) {
+                    return;
                 }
+                channel.follow(&mut bus, &orders);
+                // More of it is on its way otherwise.
+                let Some(increment) = end else { continue };
                 if let Some(id) = increment {
                     channel.end(&mut bus, id);
                 }
             }
+            Job::Look(from, to, done) => {
+                for (channel, space) in channels.values_mut() {
+                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                    channel.look(&mut bus, from, to);
+                }
+                memory.wake(from, to - from);
+                let _ = done.send(());
+            }
             Job::Close(channel) => {
+                if let Some((channel, space)) = channels.get_mut(&channel) {
+                    channel.finish(&mut Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() });
+                }
                 complete(&mut channels, memory, progress, clock, &mut renderer);
                 channels.remove(&channel);
             }
-            Job::Show { ticket, at } => {
-                let drawn = renderer.as_mut().and_then(|r| r.image(at));
-                progress.pictures.lock().unwrap_or_else(PoisonError::into_inner).insert(ticket, drawn);
+            Job::Keep(readers, done) => {
+                let mut stand = Stand { readers: readers.unwrap_or_default(), channels: HashMap::new() };
+                for (&number, (channel, space)) in &mut channels {
+                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                    stand.channels.insert(number, (channel.keep(&mut bus), space.clone()));
+                }
+                let _ = done.send(stand);
+            }
+            Job::GoBack(stand, done) => {
+                for (number, (_, space)) in &stand.channels {
+                    channels.entry(*number).or_insert_with(|| (Channel::default(), space.clone()));
+                }
+                for (number, (channel, space)) in &mut channels {
+                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                    let to = stand.channels.get(number);
+                    channel.go_back(&mut bus, to.map(|t| &t.0));
+                    if let Some((_, old)) = to {
+                        *space = old.clone();
+                    }
+                }
+                let _ = done.send(());
+            }
+            Job::Show { ticket, at, turn } => {
+                let finished = match picture.1 {
+                    true => Finished::LeftOut,
+                    false => Finished::Drawn(renderer.as_mut().and_then(|r| r.image(at))),
+                };
+                progress.pictures.lock().unwrap_or_else(PoisonError::into_inner).insert(ticket, finished);
+                picture = (picture.0 + 1, pace.next(Instant::now(), turn));
             }
         }
         // With nothing else to do there is time to wait.
-        if progress.unfinished.load(Ordering::Acquire) == 1 {
-            complete(&mut channels, memory, progress, clock, &mut renderer);
+        let has_work = || progress.unfinished.load(Ordering::Acquire) != 1 || progress.quit.load(Ordering::Relaxed);
+        for (channel, space) in channels.values_mut().filter(|c| c.0.is_waiting()) {
+            channel.complete_until(&mut Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() }, &has_work);
         }
         progress.unfinished.fetch_sub(1, Ordering::AcqRel);
         progress.tell();
@@ -248,7 +359,7 @@ fn complete(
     renderer: &mut Option<Box<dyn Renderer + Send>>,
 ) {
     for (channel, space) in channels.values_mut().filter(|c| c.0.is_waiting()) {
-        channel.complete(&mut Bus { memory, space, progress, clock, renderer });
+        channel.complete(&mut Bus { memory, space, progress, clock, renderer, picture: (0, false), near: Near::default() });
     }
 }
 
@@ -259,29 +370,59 @@ struct Bus<'a> {
     progress: &'a Progress,
     clock: Clock,
     renderer: &'a mut Option<Box<dyn Renderer + Send>>,
+    /// Its number, and whether it is left out.
+    picture: (u64, bool),
+    near: Near,
 }
 
 impl Bus<'_> {
+    fn put(&mut self, to: u64, data: &[u8]) -> bool {
+        if let Some(renderer) = self.renderer {
+            renderer.written(to, data.len() as u64);
+        }
+        self.memory.write_behind(to, data).is_ok()
+    }
+
+    /// Calls `each` for every part of a range, see `Space::walk`.
+    #[inline]
+    fn walk(&self, at: u64, size: usize, mut each: impl FnMut(u64, usize, usize) -> bool) -> bool {
+        if let Some(from) = self.near.find(at, size as u64) {
+            return size == 0 || each(from, 0, size);
+        }
+        let Some((start, end, to)) = self.space.mapping(at) else { return size == 0 };
+        self.near.add(at, start, end, to);
+        if at + size as u64 <= end {
+            return size == 0 || each(to + (at - start), 0, size);
+        }
+        self.space.walk(at, size, each)
+    }
+
     /// Where a range is in guest memory, if it is in one piece.
     fn piece(&self, at: u64, size: usize) -> Option<u64> {
+        if let Some(from) = self.near.find(at, size as u64).filter(|_| size != 0) {
+            return Some(from);
+        }
         let mut start = None;
-        let whole = self.space.walk(at, size, |from, done, _| from == *start.get_or_insert(from) + done as u64);
+        let whole = self.walk(at, size, |from, done, _| from == *start.get_or_insert(from) + done as u64);
         start.filter(|_| whole)
     }
 }
 
 impl Host for Bus<'_> {
     fn read(&self, at: u64, out: &mut [u8]) -> bool {
-        self.space.walk(at, out.len(), |from, to, len| self.memory.read_bytes(from, &mut out[to..to + len]).is_ok())
+        self.walk(at, out.len(), |from, to, len| self.memory.read_behind(from, &mut out[to..to + len]).is_ok())
     }
 
     fn write(&mut self, at: u64, data: &[u8]) -> bool {
-        self.space.walk(at, data.len(), |to, from, len| {
-            if let Some(renderer) = self.renderer {
-                renderer.written(to, len as u64);
-            }
-            self.memory.write_forced(to, &data[from..from + len]).is_ok()
-        })
+        if let Some(to) = self.near.find(at, data.len() as u64) {
+            return self.put(to, data);
+        }
+        let mut parts = Vec::new();
+        let is_mapped = self.walk(at, data.len(), |to, from, len| {
+            parts.push((to, from, len));
+            true
+        });
+        parts.into_iter().all(|(to, from, len)| self.put(to, &data[from..from + len])) && is_mapped
     }
 
     fn increment_syncpoint(&mut self, id: u32) {
@@ -297,7 +438,7 @@ impl Host for Bus<'_> {
 
     fn locate(&self, at: u64) -> Option<u64> {
         let mut found = None;
-        self.space.walk(at, 1, |to, _, _| {
+        self.walk(at, 1, |to, _, _| {
             found = Some(to);
             true
         });
@@ -310,6 +451,20 @@ impl Host for Bus<'_> {
 
     fn unchanged(&self, at: u64, size: usize, watch: Option<u64>) -> bool {
         watch.is_some_and(|watch| self.piece(at, size).is_some_and(|from| self.memory.unchanged(from, size as u64, watch)))
+    }
+
+    fn sleep(&mut self, at: u64, size: usize, is_coming: bool) -> bool {
+        self.piece(at, size).is_some_and(|from| self.memory.sleep(from, size as u64, is_coming))
+    }
+
+    fn is_back(&mut self, at: u64, size: usize) {
+        if let Some(from) = self.piece(at, size) {
+            self.memory.is_back(from, size as u64);
+        }
+    }
+
+    fn picture(&self) -> (u64, bool) {
+        self.picture
     }
 
     fn renderer(&mut self) -> Option<&mut dyn Renderer> {

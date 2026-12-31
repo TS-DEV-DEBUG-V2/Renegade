@@ -33,7 +33,7 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use super::ranges::Ranges;
+use super::ranges::{Ranges, Sieves};
 use super::*;
 
 /// Something to tell the program.
@@ -50,12 +50,16 @@ struct Round {
     signals: Vec<Signal>,
     /// Everything that the signals write is between these addresses.
     written: (u64, u64),
+    /// Whether the program could see that they are missing, so that it must not be told anything yet.
+    is_open: bool,
 }
 
 /// What has to happen in this order.
 #[derive(Default)]
 pub(super) struct Later {
     rounds: VecDeque<Round>,
+    /// Where all of them have something.
+    sieves: Sieves,
 }
 
 impl Later {
@@ -75,7 +79,17 @@ impl Later {
 
     /// Whether a buffer has something in part of guest memory, from start to end.
     pub fn touches(&self, from: u64, to: u64) -> bool {
-        self.rounds.iter().any(|r| r.places.touching(from, to).next().is_some())
+        self.may_touch(from, to) && self.rounds.iter().any(|r| r.places.touching(from, to).next().is_some())
+    }
+
+    /// Whether a buffer may have something between two places.
+    pub fn may_touch(&self, from: u64, to: u64) -> bool {
+        !self.rounds.is_empty() && self.sieves.may_touch(from, to)
+    }
+
+    /// The buffers that have something between two places.
+    pub fn touching(&self, from: u64, to: u64) -> impl Iterator<Item = (u64, (u32, u64))> + '_ {
+        self.rounds.iter().flat_map(move |r| r.places.touching(from, to))
     }
 
     /// Whether something is going to be written to a range, by GPU address and size.
@@ -85,8 +99,20 @@ impl Later {
         self.rounds.iter().any(|r| r.written.0 < end && at < r.written.1 && r.signals.iter().any(is_there))
     }
 
+    fn add(&mut self, round: Round) {
+        self.sieves.add_all(&round.places);
+        self.rounds.push_back(round);
+    }
+
+    fn remove(&mut self) -> Option<Round> {
+        let round = self.rounds.pop_front();
+        self.sieves.clear();
+        self.rounds.iter().for_each(|r| self.sieves.add_all(&r.places));
+        round
+    }
+
     fn signal(&mut self, signal: Signal) {
-        let Some(round) = self.rounds.back_mut() else { return };
+        let Some(round) = self.rounds.iter_mut().rfind(|r| r.is_open) else { return };
         if let Signal::Write(at, data) = &signal {
             round.written = (round.written.0.min(*at), round.written.1.max(at + data.len() as u64));
         }
@@ -128,26 +154,47 @@ impl ThreeD {
         !self.storage.later.is_empty()
     }
 
+    /// Whether signals have to wait.
+    pub fn has_to_hold(&self) -> bool {
+        self.storage.later.rounds.iter().any(|r| r.is_open)
+    }
+
     /// A host whose signals wait for the results that are on their way.
     pub fn hold_signals<'a>(&'a mut self, host: &'a mut dyn Host) -> Held<'a> {
         Held { host, later: &mut self.storage.later }
     }
 
-    /// Asks for everything that shaders wrote, without waiting for it if the renderer can do that.
+    /// Asks for everything that shaders wrote and that the program may want to see, without waiting for it if the renderer can do that.
     pub fn settle_later(&mut self, host: &mut dyn Host) {
-        if !self.storage.has_new() {
+        let (changed, is_open) = self.take_wanted(host);
+        if changed.is_empty() {
             return;
         }
-        let (places, changed) = self.storage.take_changes();
+        let mut places = Ranges::default();
+        changed.iter().for_each(|&(place, buffer)| places.insert(place, buffer));
         let wanted: Vec<_> = changed.iter().map(|&(place, (size, _))| (place, size)).collect();
         match host.renderer().and_then(|r| r.storage_later(&wanted)) {
             Some(answer) => {
-                let round = Round { places, answer, signals: Vec::new(), written: (u64::MAX, 0) };
-                self.storage.later.rounds.push_back(round);
+                let round = Round { places, answer, signals: Vec::new(), written: (u64::MAX, 0), is_open };
+                self.storage.later.add(round);
             }
             None => {
                 self.deliver(host, true);
                 self.bring_back(host, changed);
+            }
+        }
+    }
+
+    /// Waits for all results, unless there is something else to do. What waits stays in order either way.
+    pub fn deliver_until(&mut self, host: &mut dyn Host, has_work: &dyn Fn() -> bool) {
+        const PAUSE: std::time::Duration = std::time::Duration::from_micros(100);
+        while self.is_waiting() && !has_work() {
+            if !host.renderer().is_some_and(|r| r.look()) {
+                return self.deliver(host, true);
+            }
+            self.deliver(host, false);
+            if self.is_waiting() {
+                std::thread::sleep(PAUSE);
             }
         }
     }
@@ -165,7 +212,7 @@ impl ThreeD {
                 Err(TryRecvError::Empty) => round.answer.recv().unwrap_or_default(),
                 data => data.unwrap_or_default(),
             };
-            let Some(mut round) = self.storage.later.rounds.pop_front() else { return };
+            let Some(mut round) = self.storage.later.remove() else { return };
             self.put_back(host, round.places.take(), data);
             for signal in round.signals {
                 match signal {

@@ -39,7 +39,7 @@ pub struct Way {
     pub gains: [f32; MIX_BUFFERS],
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Splitters {
     /// The numbers of the ways of each splitter.
     all: Vec<Vec<u32>>,

@@ -33,7 +33,10 @@ mod account;
 mod addons;
 mod applet;
 mod archives;
+mod attached;
 pub mod audio;
+mod cloud;
+mod commands;
 mod device;
 mod effects;
 mod extra;
@@ -50,9 +53,12 @@ pub mod gpu;
 pub mod hid;
 mod logger;
 pub mod names;
+mod near;
 pub mod net;
-mod nv;
+pub(crate) mod nv;
 mod opus;
+pub mod pace;
+pub mod region;
 mod retail;
 mod saves;
 mod settings;
@@ -60,9 +66,11 @@ mod splitter;
 mod symbols;
 mod system;
 mod time;
+mod turns;
 pub mod users;
 pub mod vibration;
 mod video;
+mod words;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -210,6 +218,9 @@ fn open(name: &str, reply: &mut Reply) -> bool {
         "mm:u" => reply.service(Simple { name: "mm", run: retail::speeds }),
         "prepo:u" | "prepo:a" | "prepo:s" => reply.service(Simple { name: "prepo", run: retail::play_reports }),
         "friend:u" | "friend:a" => reply.service(Simple { name: "friend", run: retail::friends }),
+        "ngct:u" | "ngct:s" => reply.service(Simple { name: "ngct", run: words::filter }),
+        "hidbus" => reply.service(Simple { name: "hidbus", run: attached::root }),
+        "olsc:u" => reply.service(Simple { name: "olsc", run: cloud::root }),
         "csrng" => reply.service(Simple { name: "csrng", run: device::random }),
         "lm" => reply.service(Simple { name: "lm", run: logger::root }),
         "hid" => reply.service(hid::Hid),

@@ -33,10 +33,17 @@ use super::*;
 use shader::Point;
 
 /// Attributes that the renderer has, with the buffer of each and the word where the first vertex starts.
-#[derive(Default)]
 pub(super) struct Points {
     pub all: Vec<Point>,
     pub places: Vec<(Storage, u32)>,
+    /// How many instances can be read from there.
+    pub most: u32,
+}
+
+impl Default for Points {
+    fn default() -> Points {
+        Points { all: Vec::new(), places: Vec::new(), most: u32::MAX }
+    }
 }
 
 impl Points {
@@ -54,6 +61,9 @@ impl Points {
     }
 }
 
+/// An attribute that the renderer has: its buffer, the word where it starts, and how many instances are in there.
+type There = (Point, Storage, u32, u32);
+
 /// Where an attribute comes from: its buffer, and whether it is new for each instance. `None` if it is constant.
 fn stream(r: &Registers, attribute: u32) -> Option<(usize, bool)> {
     let a = r[0x458 + attribute as usize];
@@ -63,16 +73,20 @@ fn stream(r: &Registers, attribute: u32) -> Option<(usize, bool)> {
 }
 
 impl ThreeD {
-    /// Finds the attributes of some vertices that shaders wrote. The others are in memory after this.
-    pub(super) fn points(&mut self, r: &Registers, host: &mut dyn Host, attributes: &[u32], numbers: &Range<u32>) -> Points {
+    /// Finds the attributes of some vertices that shaders wrote, and those of instances if there can be any. The others are
+    /// in memory after this.
+    pub(super) fn points(
+        &mut self, r: &Registers, host: &mut dyn Host, attributes: &[u32], numbers: &Range<u32>, has_instances: bool,
+    ) -> Points {
         let mut points = Points::default();
         if !self.storage.has_changes() {
             return points;
         }
         let mut rest = Vec::new();
         for &attribute in attributes {
-            match self.point(r, host, attribute, numbers) {
-                Some((point, buffer, first)) => {
+            match self.point(r, host, attribute, numbers).filter(|p| has_instances || !p.0.instanced) {
+                Some((point, buffer, first, most)) => {
+                    points.most = points.most.min(most);
                     points.all.push(point);
                     points.places.push((buffer, first));
                 }
@@ -84,16 +98,21 @@ impl ThreeD {
         if self.storage.has_changes() { points } else { Points::default() }
     }
 
-    fn point(&self, r: &Registers, host: &dyn Host, attribute: u32, numbers: &Range<u32>) -> Option<(Point, Storage, u32)> {
-        let (buffer, false) = stream(r, attribute)? else { return None };
-        let steps = (numbers.len() as u64).checked_sub(1)?;
+    fn point(&self, r: &Registers, host: &dyn Host, attribute: u32, numbers: &Range<u32>) -> Option<There> {
+        let (buffer, instanced) = stream(r, attribute)?;
+        // Only if each instance has its own.
+        if instanced && r[0x703 + buffer * 4] != 1 {
+            return None;
+        }
+        let steps = if instanced { 0 } else { (numbers.len() as u64).checked_sub(1)? };
         let a = r[0x458 + attribute as usize];
         let layout = VertexFormat::new(a >> 21 & 0x3f, a >> 27 & 7)?;
         let (offset, stride) = ((a >> 7 & 0x3fff) as u64, (r[0x700 + buffer * 4] & 0xfff) as u64);
-        let start = address(r, 0x701 + buffer * 4) + numbers.start as u64 * stride;
+        let start = address(r, 0x701 + buffer * 4) + if instanced { r[0x50e].wrapping_add(self.instance) } else { numbers.start } as u64 * stride;
         let size = steps * stride + offset + layout.size() as u64;
         // What is past the end would be zero.
-        if start + size > address(r, 0x7c0 + buffer * 2) + 1 {
+        let end = address(r, 0x7c0 + buffer * 2) + 1;
+        if start + size > end {
             return None;
         }
         let place = host.locate(start)?;
@@ -102,8 +121,10 @@ impl ThreeD {
         if first % 4 != 0 || stride % 4 != 0 {
             return None;
         }
-        let point = Point { attribute, stride: stride as u32 / 4, bits: layout.bits, kind: layout.kind, reversed: a >> 31 != 0 };
-        Some((point, Storage { at, size: whole, data: None, kept: None }, first as u32 / 4))
+        let point = Point { attribute, stride: stride as u32 / 4, bits: layout.bits, kind: layout.kind, reversed: a >> 31 != 0, instanced };
+        let more = (end - start - size).min(at + whole as u64 - place - size).checked_div(stride);
+        let most = if instanced { more.map_or(u32::MAX, |more| more.min(1 << 30) as u32 + 1) } else { u32::MAX };
+        Some((point, Storage { at, size: whole, data: None, kept: None, parts: Vec::new() }, first as u32 / 4, most))
     }
 
     /// Settles the buffers that some attributes are read from.

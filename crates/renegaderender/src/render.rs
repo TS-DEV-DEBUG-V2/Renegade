@@ -44,18 +44,28 @@ mod announcer;
 mod builder;
 mod cache;
 mod compute;
+#[cfg(test)]
+mod costs;
 mod counts;
 mod contents;
 mod depths;
+mod finished;
 mod groups;
 mod layouts;
+mod mixed;
 mod narrow;
+mod passes;
+mod progress;
+mod quick;
 mod scaled;
 mod sending;
+mod shared;
 mod stencils;
+mod submit;
 
 pub(crate) use announcer::Announcer;
 pub use builder::Builder;
+pub use progress::{building, Building};
 pub use scaled::set_resolution;
 use builder::{Built, DrawRecipe, Recipe, Slot};
 use wgpu::util::DeviceExt;
@@ -179,12 +189,17 @@ struct Batch {
     draws: Vec<Waiting>,
     /// Groups of draws that end with this.
     ended: Vec<u64>,
+    /// The storage buffers that they use, and whether they write to any.
+    storage: HashSet<u64>,
+    writes_storage: bool,
     /// Whether anything in it changes the depth buffer.
     /// Or the stencil.
     writes_depth: bool,
     uniforms: Vec<u8>,
     /// Where in there some constants are, by their place in memory, which they keep as long as they are here.
     placed: HashMap<usize, (Arc<Kept>, usize)>,
+    /// What has to be copied into the uniform data.
+    shared: Vec<shared::Copy>,
     vertices: Vec<u8>,
     indices: Vec<u8>,
 }
@@ -232,12 +247,7 @@ pub struct Gpu {
 impl Gpu {
     /// The fastest GPU, with everything that guest graphics can use. `None` if there is none.
     pub async fn open() -> Option<Gpu> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: crate::backends(), ..Default::default() });
-        let options = wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        };
-        let adapter = instance.request_adapter(&options).await?;
+        let (instance, adapter) = crate::hosts::open().await?;
         let description = wgpu::DeviceDescriptor {
             label: Some("guest"),
             required_features: adapter.features()
@@ -249,6 +259,7 @@ impl Gpu {
                     | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
                     | wgpu::Features::VERTEX_WRITABLE_STORAGE
                     | wgpu::Features::TEXTURE_ATOMIC
+                    | wgpu::Features::PIPELINE_CACHE
                     | wgpu::Features::BGRA8UNORM_STORAGE
                     | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER),
             required_limits: adapter.limits(),
@@ -347,6 +358,7 @@ impl GpuRenderer {
     pub fn with(device: wgpu::Device, queue: wgpu::Queue, builder: Arc<Builder>) -> GpuRenderer {
         let fill = Program { wgsl: FILL.into(), bindings: Vec::new(), attributes: Vec::new(), colors: 1 };
         GpuRenderer {
+            sending: sending::Sending::new(queue.clone()),
             builder,
             device,
             queue,
@@ -364,7 +376,6 @@ impl GpuRenderer {
             counts: Default::default(),
             copier: Default::default(),
             stencils: Default::default(),
-            sending: Default::default(),
             fill: Arc::new(fill),
             readback: None,
             images: Vec::new(),
@@ -413,6 +424,15 @@ impl GpuRenderer {
 
     /// Makes sure that draws go to these targets from now on.
     fn begin(&mut self, targets: &[Option<Target>], depth: Option<(u64, [u32; 2])>) {
+        // Nothing but clears so far, so it can still get more targets.
+        let is_start = self.batch.draws.is_empty() && self.batch.targets.len() < targets.len();
+        if is_start && !self.batch.targets.is_empty() && targets.starts_with(&self.batch.targets) && self.fits(targets, depth) {
+            let has_same = depth.is_none() || self.batch.depth == depth || self.batch.depth.is_none();
+            if has_same {
+                self.batch.targets = targets.to_vec();
+                self.batch.depth = self.batch.depth.or(depth);
+            }
+        }
         // A pass without depth can go on in one that has it, but not the other way around.
         let same = self.batch.targets == targets && (depth.is_none() || self.batch.depth == depth);
         if !same || !self.fits(targets, depth) {
@@ -458,8 +478,9 @@ impl GpuRenderer {
         let mut batch = std::mem::take(&mut self.batch);
         // Those that the host does not take are left out.
         let mut left_out: Vec<u64> = Vec::new();
+        let skips = crate::tweaks::skips();
         batch.draws.retain(|d| {
-            let is_there = self.builder.get(&d.pipeline).is_some();
+            let is_there = !(skips && self.builder.is_missing(&d.pipeline)) && self.builder.get(&d.pipeline).is_some();
             if !is_there && d.group != 0 {
                 left_out.push(d.group);
             }
@@ -488,6 +509,7 @@ impl GpuRenderer {
         let real = real.or(batch.depth.and_then(|key| self.depths.get(&key)).map(|s| &s.texture));
         let real = real.map_or([0; 2], |t| [t.width(), t.height()]);
         let uniforms = self.put(&batch.uniforms);
+        self.copy_parts(std::mem::take(&mut batch.shared), &uniforms);
         let vertices = self.put(&batch.vertices);
         let indices = self.put(&batch.indices);
         let groups: Vec<_> = batch.draws.iter().map(|d| self.bind(d, &uniforms)).collect();
@@ -499,108 +521,36 @@ impl GpuRenderer {
                 left_out.push(draw.group);
             }
         }
-        let counting = self.record(|this, encoder| {
-            let surfaces: Vec<_> = batch.targets.iter().map(|t| t.and_then(|t| this.targets.get(&t.at))).collect();
-            let color = |[r, g, b, a]: [f32; 4]| wgpu::Color { r: r as f64, g: g as f64, b: b as f64, a: a as f64 };
-            let depth_view = batch.depth.and_then(|key| this.depths.get(&key)).map(|d| &d.view);
-            let attachments: Vec<_> = (surfaces.iter().enumerate())
-                .map(|(i, surface)| {
-                    let clear = batch.clear_color.filter(|_| i == 0);
-                    surface.map(|surface| wgpu::RenderPassColorAttachment {
-                        view: &surface.view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: clear.map_or(wgpu::LoadOp::Load, |c| wgpu::LoadOp::Clear(color(c))),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })
-                })
-                .collect();
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("guest"),
-                color_attachments: &attachments,
-                depth_stencil_attachment: depth_view.map(|view| wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: batch.clear_depth.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: Some(wgpu::Operations {
-                        load: batch.clear_stencil.map_or(wgpu::LoadOp::Load, |v| wgpu::LoadOp::Clear(v as u32)),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                }),
-                occlusion_query_set: counting.as_ref().map(|c| &c.0.set),
-                ..Default::default()
-            });
-            let mut counted = None;
-            let mut last = None;
-            for (i, (draw, group)) in batch.draws.iter().zip(&groups).enumerate() {
-                let number = numbers.as_ref().and_then(|n| n[i]);
-                if number != counted {
-                    if counted.is_some() {
-                        pass.end_occlusion_query();
-                    }
-                    if let Some(number) = number {
-                        pass.begin_occlusion_query(number);
-                    }
-                    counted = number;
-                }
-                // Only what is different from the draw before.
-                let before = i.checked_sub(1).map(|i| (&batch.draws[i], &groups[i]));
-                let is_new = |same: fn(&Waiting, &Waiting) -> bool| !before.is_some_and(|(b, _)| same(b, draw));
-                if is_new(|a, b| Arc::ptr_eq(&a.pipeline, &b.pipeline)) {
-                    pass.set_pipeline(this.render_pipeline(draw));
-                }
-                if !before.is_some_and(|(_, before)| before == group) {
-                    pass.set_bind_group(0, &group.group, &group.offsets);
-                }
-                if is_new(|a, b| a.area == b.area) {
-                    let [x, y, w, h] = scaled::real_area(draw.area, ratio, real);
-                    pass.set_scissor_rect(x, y, w, h);
-                }
-                if is_new(|a, b| a.blend_constant == b.blend_constant) {
-                    pass.set_blend_constant(color(draw.blend_constant));
-                }
-                if is_new(|a, b| a.stencil_reference == b.stencil_reference) {
-                    pass.set_stencil_reference(draw.stencil_reference as u32);
-                }
-                match &draw.vertices {
-                    Some(Mesh::Here(at)) => pass.set_vertex_buffer(0, vertices.from(*at)),
-                    Some(Mesh::Kept(buffer)) => pass.set_vertex_buffer(0, buffer.slice(..)),
-                    None => {}
-                }
-                if draw.has_rows {
-                    pass.set_vertex_buffer(draw.vertices.is_some() as u32, vertices.from(draw.rows));
-                }
-                // Indices of the batch are all in one buffer.
-                let (source, first) = match &draw.indices {
-                    Mesh::Here(at) => (Mesh::Here(0), (at / 4) as u32),
-                    kept => (kept.clone(), 0),
-                };
-                if last.as_ref() != Some(&source) {
-                    let data = if let Mesh::Kept(buffer) = &source { buffer.slice(..) } else { indices.from(0) };
-                    pass.set_index_buffer(data, wgpu::IndexFormat::Uint32);
-                    last = Some(source);
-                }
-                pass.draw_indexed(first..first + draw.count, 0, 0..draw.instances);
-            }
-            if counted.is_some() {
-                pass.end_occlusion_query();
-            }
-            drop(pass);
-            counting.map(|(c, _)| {
-                let buffer = this.resolve(encoder, &c);
-                (c, buffer)
-            })
+        let view = |i: usize, t: &Option<Target>| {
+            let surface = t.and_then(|t| self.targets.get(&t.at))?;
+            Some((surface.view.clone(), batch.clear_color.filter(|_| i == 0)))
+        };
+        let depth = batch.depth.and_then(|key| self.depths.get(&key));
+        let pass = passes::Pass {
+            builder: self.builder.clone(),
+            colors: batch.targets.iter().enumerate().map(|(i, t)| view(i, t)).collect(),
+            depth: depth.map(|d| (d.view.clone(), batch.clear_depth, batch.clear_stencil)),
+            draws: batch.draws,
+            groups,
+            vertices,
+            indices,
+            counts: counting.as_ref().map(|c| c.0.set.clone()).zip(numbers),
+            ratio,
+            real,
+        };
+        let counting = counting.map(|c| {
+            let buffer = self.count_buffer(&c.0);
+            (c.0, buffer)
         });
-        if counting.is_some() {
+        let counting = self.pass(pass, counting);
+        let is_counted = counting.is_some();
+        self.sent(counting, batch.ended, left_out);
+        if is_counted {
             // Results can only be waited for once they are on their way.
             self.send();
         } else {
             self.passed();
         }
-        self.sent(counting, batch.ended, left_out);
     }
 
     fn render_pipeline<'a>(&self, draw: &'a Waiting) -> &'a wgpu::RenderPipeline {
@@ -654,7 +604,8 @@ impl GpuRenderer {
 
     /// Those that come again and again get a buffer of their own, and the others are not put away twice.
     fn add_constants(&mut self, data: &Arc<Kept>) -> Resource {
-        if let Some(own) = own_constants(&self.device, data) {
+        let is_shared = !data.parts().is_empty();
+        if let Some(own) = own_constants(&self.device, data).filter(|_| !is_shared) {
             return own;
         }
         if let Some(&(_, at)) = self.batch.placed.get(&(Arc::as_ptr(data) as usize)) {
@@ -662,6 +613,12 @@ impl GpuRenderer {
         }
         let added = self.add_uniform(data);
         if let Resource::Uniform(at, _) = added {
+            if is_shared {
+                let parts: Vec<_> = self.parts_to_copy(data, at).collect();
+                self.batch.shared.extend(parts);
+                // Jobs that write there have to wait for this.
+                self.batch.storage.extend(data.parts().iter().map(|p| p.place));
+            }
             self.batch.placed.insert(Arc::as_ptr(data) as usize, (data.clone(), at));
         }
         added
@@ -738,19 +695,18 @@ impl GpuRenderer {
                     | if is_depth { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::COPY_DST },
                 view_formats: &[],
             });
-            self.record(|this, encoder| {
-                if is_depth {
-                    this.copier.copy(&this.device, encoder, &texture, &copy, (0, 0));
-                } else {
-                    encoder.copy_texture_to_texture(texture.as_image_copy(), copy.as_image_copy(), size);
-                }
-            });
+            if is_depth {
+                self.record(|this, encoder| this.copier.copy(&this.device, encoder, &texture, &copy, (0, 0)));
+            } else {
+                let to = copy.clone();
+                self.step(1, move |encoder| encoder.copy_texture_to_texture(texture.as_image_copy(), to.as_image_copy(), size));
+            }
             self.copies.insert(key.at, (version, Loaded::new(copy)));
         }
         self.copies.get_mut(&key.at)?.1.view(shape)
     }
 
-    fn sampler(&mut self, s: Sampler, compares: bool) -> wgpu::Sampler {
+    fn sampler(&mut self, mut s: Sampler, compares: bool) -> wgpu::Sampler {
         let has_border = self.device.features().contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
         let wrap = |w| match w {
             Wrap::Border if has_border => wgpu::AddressMode::ClampToBorder,
@@ -762,6 +718,7 @@ impl GpuRenderer {
         let device = &self.device;
         let [least, most] = s.levels.map(|l| l as f32 / 256.0);
         let all_linear = s.linear_magnify && s.linear_minify && s.linear_levels == Some(true);
+        s.anisotropy = crate::tweaks::anisotropy(s.anisotropy as u32, all_linear && !compares) as _;
         let make = || {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u: wrap(s.wrap[0]),
@@ -773,7 +730,7 @@ impl GpuRenderer {
                 lod_min_clamp: if s.linear_levels.is_some() { least } else { 0.0 },
                 lod_max_clamp: if s.linear_levels.is_some() { most } else { 0.0 },
                 compare: compares.then(|| host_compare(s.compare)),
-                anisotropy_clamp: if all_linear { s.anisotropy as u16 } else { 1 },
+                anisotropy_clamp: s.anisotropy as u16,
                 border_color: (has_border && s.wrap.contains(&Wrap::Border)).then_some(match s.border {
                     Border::Transparent => wgpu::SamplerBorderColor::TransparentBlack,
                     Border::Black => wgpu::SamplerBorderColor::OpaqueBlack,
@@ -857,6 +814,16 @@ fn recipe(state: State, targets: &[Option<Target>], depth: Option<Depth>, has_de
     DrawRecipe { state, formats: targets.iter().map(|t| t.map(|t| t.format)).collect(), depth, instanced }
 }
 
+/// The components that a format has, as bits of a mask.
+fn channels(format: Format) -> u32 {
+    match format {
+        Format::R8 | Format::R16Float | Format::R32Float => 1,
+        Format::Rg8 | Format::Rg16Float | Format::Rg32Float => 3,
+        Format::Rg11B10Float => 7,
+        _ => 15,
+    }
+}
+
 /// A buffer only for some constants, if they come often enough.
 fn own_constants(device: &wgpu::Device, data: &Kept) -> Option<Resource> {
     const OFTEN: u32 = 6;
@@ -888,7 +855,7 @@ impl Renderer for GpuRenderer {
         let targets = [clear.target];
         let targets = if clear.target.is_some() { &targets[..] } else { &[] };
         self.begin(targets, at.map(|(at, _)| (at, size)));
-        let whole = clear.area == [0, 0, size[0], size[1]] && matches!(clear.mask, 0 | 15);
+        let whole = clear.area == [0, 0, size[0], size[1]] && (clear.mask == 0 || clear.target.is_none_or(|t| clear.mask & channels(t.format) == channels(t.format)));
         if whole && self.batch.draws.is_empty() {
             if clear.mask != 0 && clear.target.is_some() {
                 self.batch.clear_color = Some(clear.color);
@@ -990,8 +957,12 @@ impl Renderer for GpuRenderer {
                         resources.push(Resource::Sampler(self.sampler(*sampler, *compares)));
                     }
                 }
-                Binding::Storage { .. } => {
+                Binding::Storage { writes } => {
                     let Some(storage) = storage.next() else { return };
+                    self.batch.writes_storage |= writes;
+                    if storage.size != 0 && storage.kept.is_none() {
+                        self.batch.storage.insert(storage.at);
+                    }
                     resources.push(self.storage_buffer(storage));
                 }
                 Binding::Image { shape } => {
@@ -1155,8 +1126,11 @@ impl Renderer for GpuRenderer {
             })),
         };
         let texture = texture.clone();
-        self.record(|_, encoder| encoder.copy_texture_to_texture(texture.as_image_copy(), image.as_image_copy(), texture.size()));
-        let done = self.send();
+        let to = image.clone();
+        self.step(1, move |encoder| encoder.copy_texture_to_texture(texture.as_image_copy(), to.as_image_copy(), texture.size()));
+        self.send();
+        // Whoever shows it must not be earlier.
+        let done = self.catch_up();
         // Stays no more than a frame ahead of the GPU.
         if let Some(before) = std::mem::replace(&mut self.last_image, done) {
             self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(before));
@@ -1175,6 +1149,7 @@ impl Renderer for GpuRenderer {
         self.screen(at)?;
         self.flush();
         self.send();
+        self.catch_up();
         let texture = &self.targets[&at].texture;
         read_texture(&self.device, &self.queue, texture, &mut self.readback, pixels)?;
         Some((texture.width(), texture.height()))
@@ -1361,6 +1336,7 @@ fn create_pipeline(
     key: &DrawRecipe,
     depth_format: wgpu::TextureFormat,
     layout: Option<&wgpu::BindGroupLayout>,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let layout = layout.map(|layout| layouts::pipeline(device, layout));
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1446,6 +1422,6 @@ fn create_pipeline(
             targets: &targets,
         }),
         multiview: None,
-        cache: None,
+        cache,
     })
 }

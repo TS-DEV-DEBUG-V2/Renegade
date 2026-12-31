@@ -33,14 +33,19 @@
 
 mod alarm;
 mod calls;
+mod cheats;
 mod cores;
 mod idle;
 mod ipc;
 mod services;
+mod speed;
+mod states;
 mod svc;
 mod sync;
+mod turn;
 mod visits;
 
+pub use cheats::{read as read_cheats, Cheat};
 pub use cores::MOST_WORKERS;
 pub use services::audio::{Speaker, RATE as SOUND_RATE};
 pub use services::display::{Frame, Shown};
@@ -48,7 +53,11 @@ pub use services::hid::{button, Controller, Touch, MAX_TOUCHES, SCREEN};
 pub use services::keyboard::{Kind as KeyboardKind, Question};
 pub use services::motion::Motion;
 pub use services::net::Access as NetworkAccess;
+pub use services::pace::{set_slow, Slow};
+pub use services::region::{set_language, set_region, LANGUAGES, REGIONS};
 pub use services::vibration::Vibration;
+pub use speed::set_speed;
+pub use states::{NoState, State as SavedState};
 pub use services::users::{User, FIRST as FIRST_USER, MOST as MOST_USERS};
 
 use std::collections::{HashMap, HashSet};
@@ -115,7 +124,7 @@ fn start() -> Instant {
 
 /// The 19.2 MHz system counter.
 fn ticks() -> u64 {
-    (start().elapsed().as_nanos() * 192 / 10_000) as u64
+    (speed::time() as u128 * 192 / 10_000) as u64
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -185,6 +194,7 @@ enum State {
     Dead,
 }
 
+#[derive(Clone)]
 struct Thread {
     /// Stays in one place, as a worker uses it while the kernel does other things.
     cpu: Box<Cpu>,
@@ -206,8 +216,8 @@ struct Thread {
     running: bool,
     /// The thread that stopped it and waits until it really does.
     stopper: Option<usize>,
-    /// When it last ran, counted in turns.
-    ran: u64,
+    /// Its place among threads that are as important. Low numbers go first.
+    place: u64,
 }
 
 /// Why the process is no longer running.
@@ -239,6 +249,7 @@ pub struct Process {
     /// They stop earlier than that.
     recess: bool,
     visits: Option<visits::Visits>,
+    cheats: Option<cheats::Running>,
     /// Something new happens at a certain time.
     clock_changed: bool,
     errand: Option<cores::Errand>,
@@ -371,6 +382,7 @@ impl Process {
             give_up: Instant::now(),
             recess: false,
             visits: None,
+            cheats: None,
             clock_changed: false,
             errand: None,
             core: [0; CORES as usize],
@@ -444,7 +456,7 @@ impl Process {
             paused: false,
             running: false,
             stopper: None,
-            ran: 0,
+            place: 0,
         });
         self.add_handle(Object::Thread(index))
     }
@@ -480,9 +492,22 @@ impl Process {
         (&self.system.display.frame, self.system.display.shown)
     }
 
+    /// How many frames the program has made, also those that nobody saw, and for how many refreshes of the screen each of them
+    /// should stay.
+    pub fn progress(&self) -> (u64, u32) {
+        (self.system.display.passed, self.system.display.interval)
+    }
+
     /// The data that came with a retail title.
     pub fn set_data(&mut self, data: Data) {
         self.system.data = Some(Arc::new(data));
+    }
+
+    /// Remembers in this file what the program reads, so that it is there sooner the next time. Comes after `set_data`.
+    pub fn remember_reads(&mut self, file: &std::path::Path) {
+        if let Some(data) = &self.system.data {
+            data.remember(file);
+        }
     }
 
     /// What was bought for the title later, by its whole number.
@@ -522,7 +547,7 @@ impl Process {
     fn handle(&mut self, stop: Option<Stop>) {
         let cpu = &self.threads[self.current].cpu;
         match stop {
-            None => {}
+            None => self.slice_is_over(),
             Some(Stop::Svc(number)) => self.supervisor_call(number),
             Some(Stop::Fault(_)) if cpu.pc == RETURN_ADDRESS => self.end = Some(End::Exited),
             Some(stop) => self.end = Some(End::Crashed { stop, pc: cpu.pc, lr: cpu.x[30] }),

@@ -36,11 +36,11 @@
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{Error, Fault, Perm, RegionInfo, Shared, Space, Tables, PAGE_SIZE};
+use super::{Error, Fault, Perm, RegionInfo, Shared, Space, Tables, PAGE_BITS, PAGE_SIZE};
 use crate::host::Window;
 
 pub struct Memory {
-    tables: Arc<Tables>,
+    pub(super) tables: Arc<Tables>,
     space: Mutex<Space>,
     /// Where the window starts, which never changes.
     window: Option<usize>,
@@ -67,7 +67,7 @@ impl Memory {
         Memory { tables: space.tables.clone(), space: Mutex::new(space), window }
     }
 
-    fn space(&self) -> MutexGuard<'_, Space> {
+    pub(super) fn space(&self) -> MutexGuard<'_, Space> {
         self.space.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -78,6 +78,7 @@ impl Memory {
 
     /// Maps `dst` to the same host memory as `src`.
     pub fn alias(&self, dst: u64, src: u64, size: u64, perm: Perm, state: u32) -> Result<(), Error> {
+        self.needs_all(src, size)?;
         self.space().alias(dst, src, size, perm, state)
     }
 
@@ -87,14 +88,17 @@ impl Memory {
 
     /// The memory behind a range, if it is one mapping.
     pub fn share(&self, addr: u64, size: u64) -> Result<Shared, Error> {
+        self.needs_all(addr, size)?;
         self.space().share(addr, size)
     }
 
     pub fn unmap(&self, addr: u64, size: u64) -> Result<(), Error> {
+        self.needs_all(addr, size)?;
         self.space().unmap(addr, size)
     }
 
     pub fn protect(&self, addr: u64, size: u64, perm: Perm) -> Result<(), Error> {
+        self.needs_all(addr, size)?;
         self.space().protect(addr, size, perm)
     }
 
@@ -109,6 +113,7 @@ impl Memory {
 
     #[inline(always)]
     pub fn read<const N: usize>(&self, addr: u64) -> Result<[u8; N], Fault> {
+        self.needs(addr, N);
         let offset = (addr & (PAGE_SIZE - 1)) as usize;
         let page = self.tables.read.get(addr);
         if !page.is_null() && offset + N <= PAGE_SIZE as usize {
@@ -133,23 +138,27 @@ impl Memory {
     }
 
     pub fn read_bytes(&self, addr: u64, out: &mut [u8]) -> Result<(), Fault> {
+        self.needs(addr, out.len());
         self.tables.read_bytes(addr, out)
     }
 
     /// Writes as the guest would, honouring permissions. Nothing is written if any page faults.
     #[cold]
     pub fn write_bytes(&self, addr: u64, data: &[u8]) -> Result<(), Fault> {
+        self.needs(addr, data.len());
         self.space().store(addr, data, true)
     }
 
     /// Writes on behalf of the loader or kernel, ignoring permissions.
     pub fn write_forced(&self, addr: u64, data: &[u8]) -> Result<(), Fault> {
-        self.space().store(addr, data, false)
+        self.needs(addr, data.len());
+        self.write_behind(addr, data)
     }
 
     /// Writes `new` if `old` is there, with nobody else in between. `bytes` is a power of two up to 16.
     pub fn compare_exchange(&self, addr: u64, bytes: u64, old: u128, new: u128) -> Result<bool, Fault> {
         const ORDER: Ordering = Ordering::SeqCst;
+        self.needs(addr, bytes as usize);
         let page = self.tables.write.get(addr);
         let offset = addr & (PAGE_SIZE - 1);
         if addr % bytes != 0 {
@@ -208,7 +217,7 @@ impl Memory {
 
     /// Whether nothing wrote to the range since `watch` gave this number for it.
     pub fn unchanged(&self, addr: u64, size: u64, watch: u64) -> bool {
-        self.space().unchanged(addr, size, watch)
+        self.tables.stamps.are_same(addr >> PAGE_BITS..(addr + size).div_ceil(PAGE_SIZE), watch)
     }
 
     /// First-level read and write tables, for code that walks them itself.

@@ -119,6 +119,7 @@ impl Process {
             0x09 => match self.thread(w[0]) {
                 Some(i) if self.threads[i].state == State::Created => {
                     self.threads[i].state = State::Ready;
+                    self.line_up(i);
                     OK
                 }
                 Some(_) => INVALID_STATE,
@@ -140,6 +141,7 @@ impl Process {
             }),
             0x0d => self.thread(w[0]).map_or(INVALID_HANDLE, |i| {
                 self.threads[i].priority = w[1];
+                self.line_up(i);
                 self.inherit_priorities();
                 OK
             }),
@@ -497,6 +499,9 @@ impl Process {
             core if (0..CORES as i32).contains(&core) && cores >> core & 1 != 0 => (core as u32, cores),
             _ => return INVALID_COMBINATION,
         };
+        if self.threads[thread].core != core {
+            self.line_up(thread);
+        }
         (self.threads[thread].core, self.threads[thread].cores) = (core, cores);
         OK
     }

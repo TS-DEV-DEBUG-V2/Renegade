@@ -29,6 +29,9 @@
 
 //! The launcher: the start animation, the library, and the pages for controls and settings.
 
+mod home;
+mod options;
+
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -55,6 +58,8 @@ pub enum Page {
     Settings,
 }
 
+const COPYRIGHT: &str = "Copyright 2026 TS-DEV-DEBUG-V2 All rights reserved.";
+
 const PAGES: [(Page, &str); 3] = [(Page::Library, "Library"), (Page::Controls, "Controls"), (Page::Settings, "Settings")];
 
 /// Something that the rest of the program has to do.
@@ -68,7 +73,8 @@ pub enum Action {
     ChooseFolder,
     /// For the account with this number.
     ChoosePicture(String),
-    ShowData,
+    ShowFolder(PathBuf),
+    Quit,
     /// The project on GitHub, in the browser.
     ShowPage,
     Fullscreen,
@@ -106,6 +112,11 @@ pub struct Shell {
     columns: usize,
     /// The chosen tile has to be brought into view.
     follow: bool,
+    home: home::Home,
+    /// What is shown about one game.
+    options: Option<options::Options>,
+    /// The options just opened.
+    is_new: bool,
 }
 
 /// How long the parts of the start animation take, in seconds.
@@ -131,7 +142,15 @@ impl Shell {
             shaders: (0, 0),
             columns: 1,
             follow: false,
+            home: home::Home::default(),
+            options: None,
+            is_new: false,
         }
+    }
+
+    /// Whether arrows go from one thing to the next. The library moves through its games itself.
+    pub fn uses_focus(&self) -> bool {
+        self.page != Page::Library || self.options.is_some()
     }
 
     pub fn is_booting(&self) -> bool {
@@ -233,7 +252,7 @@ impl Shell {
                     ui.multiply_opacity(fade);
                     let page = page.translate(vec2(0.0, 14.0 * (1.0 - fade)));
                     ui.scope_builder(UiBuilder::new().max_rect(page), |ui| match self.page {
-                        Page::Library => self.library(ui, saved, &mut actions),
+                        Page::Library => self.library(ui, saved, held, &mut actions),
                         Page::Controls => {
                             if self.controls.show(ui, &mut saved.settings.bindings, held) {
                                 actions.push(Action::Save);
@@ -241,6 +260,14 @@ impl Shell {
                         }
                         Page::Settings => show_settings(ui, logo, &mut self.pictures, &mut saved.settings, &mut actions),
                     });
+                });
+            }
+            if self.options.is_some() {
+                let area = egui::Area::new("options".into()).fixed_pos(screen.min).constrain(false).order(egui::Order::Middle);
+                area.show(context, |ui| {
+                    // Nothing below it can be reached with arrows or a gamepad.
+                    context.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+                    self.options(ui, saved, &mut actions);
                 });
             }
             if let Some(time) = self.boot {
@@ -258,7 +285,7 @@ impl Shell {
 
     /// Keys, and what gamepads send as keys.
     fn keys(&mut self, context: &Context, actions: &mut Vec<Action>) {
-        if self.controls.is_waiting() {
+        if self.controls.is_waiting() || self.options.is_some() {
             return;
         }
         let is_typing = context.wants_keyboard_input();
@@ -271,10 +298,20 @@ impl Shell {
             self.go_to(PAGES[(at + PAGES.len() - 1) % PAGES.len()].0);
         }
         if pressed(Key::Escape) && !is_typing {
+            if self.page == Page::Library {
+                self.home.shows_all = false;
+            }
             self.go_to(Page::Library);
         }
         if self.page != Page::Library {
             return;
+        }
+        // The gamepad's plus, and a letter for keyboards.
+        if (pressed(Key::F10) || pressed(Key::O) && !is_typing) && !self.entries.is_empty() {
+            return self.open_options();
+        }
+        if !self.home.shows_all {
+            return self.home_keys(context, actions);
         }
         let list = self.found();
         if list.is_empty() {
@@ -328,8 +365,14 @@ impl Shell {
         logo.paint(ui, mark, Color32::WHITE);
         let mut x = mark.right() + 14.0;
         if area.width() > 720.0 {
-            let name = ui.painter().text(pos2(x, area.center().y), Align2::LEFT_CENTER, "RENEGADE", theme::title(22.0), TEXT);
+            let has_room = area.width() > 1060.0;
+            let up = if has_room { 8.0 } else { 0.0 };
+            let name = ui.painter().text(pos2(x, area.center().y - up), Align2::LEFT_CENTER, "RENEGADE", theme::title(22.0), TEXT);
             x = name.right() + 44.0;
+            if has_room {
+                let small = ui.painter().text(pos2(name.left(), area.center().y + 14.0), Align2::LEFT_CENTER, COPYRIGHT, theme::text(10.5), DIM);
+                x = small.right() + 28.0;
+            }
         } else {
             x += 10.0;
         }
@@ -388,23 +431,21 @@ impl Shell {
         if button.clicked() {
             actions.push(Action::ShowPage);
         }
-        if let Some(name) = held.pad.name.as_ref().filter(|_| area.width() > 900.0) {
+        if let Some(name) = held.pad.name.as_ref().filter(|_| area.width() > 900.0 && self.page != Page::Library) {
             let at = pos2(page.left() - 16.0, area.center().y);
             let text = ui.painter().text(at, Align2::RIGHT_CENTER, name, theme::text(14.0), DIM);
             ui.painter().circle_filled(pos2(text.left() - 12.0, area.center().y), 3.5, Color32::from_rgb(110, 230, 140));
         }
     }
 
-    fn library(&mut self, ui: &mut Ui, saved: &Saved, actions: &mut Vec<Action>) {
+    fn library(&mut self, ui: &mut Ui, saved: &mut Saved, held: &Held, actions: &mut Vec<Action>) {
         if self.entries.is_empty() {
             return self.nothing(ui, actions);
         }
-        let area = ui.max_rect();
-        let high = (area.height() * 0.46).clamp(190.0, 400.0);
-        let hero = Rect::from_min_size(area.min, vec2(area.width(), high));
-        ui.scope_builder(UiBuilder::new().max_rect(hero), |ui| self.hero(ui, saved, actions));
-        let shelf = Rect::from_min_max(pos2(area.left(), hero.bottom() + 14.0), area.max);
-        ui.scope_builder(UiBuilder::new().max_rect(shelf), |ui| self.shelf(ui, actions));
+        if self.home.shows_all {
+            return self.shelf(ui, actions);
+        }
+        self.home(ui, saved, held, actions);
     }
 
     fn nothing(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -424,44 +465,6 @@ impl Shell {
         }
     }
 
-    /// Large, the chosen program.
-    fn hero(&mut self, ui: &mut Ui, saved: &Saved, actions: &mut Vec<Action>) {
-        const PLAY: egui::Vec2 = vec2(250.0, 76.0);
-        let area = ui.max_rect();
-        let Some(entry) = self.current() else { return };
-        let program = &entry.program;
-        // It fades in where it is.
-        let new = ui.ctx().animate_bool_with_time(ui.id().with(&program.path), true, 0.22);
-        ui.multiply_opacity(new);
-        let side = (area.height() - 24.0).min(area.width() * 0.34);
-        let picture = Rect::from_min_size(pos2(area.right() - side, area.top() + 12.0), vec2(side, side));
-        let shadow = egui::Shadow { offset: [0, 18], blur: 48, spread: 0, color: Color32::from_black_alpha(150) };
-        ui.painter().add(shadow.as_shape(picture, 22));
-        show_cover(ui, picture, entry, 22);
-
-        let room = picture.left() - area.left() - 40.0;
-        let size = (room / 11.0).clamp(28.0, 62.0);
-        let mut job = egui::text::LayoutJob::simple(program.name.clone(), theme::title(size), TEXT, room);
-        job.wrap.max_rows = 2;
-        let name = ui.painter().layout_job(job);
-        let button_top = picture.bottom() - PLAY.y;
-        let details = details(program, saved.played.get(&program.path));
-        let note = program.problem.clone().unwrap_or(details);
-        let color = if program.problem.is_some() { Color32::from_rgb(255, 150, 130) } else { DIM };
-        let note = ui.painter().layout(note, theme::text(16.0), color, room);
-        // Everything stands on the button, so that nothing jumps between long and short names.
-        let note_at = pos2(area.left(), button_top - 22.0 - note.size().y);
-        let name_at = pos2(area.left() - 2.0, note_at.y - 8.0 - name.size().y);
-        ui.painter().galley(name_at, name, TEXT);
-        ui.painter().galley(note_at, note, DIM);
-        let can_run = program.problem.is_none();
-        let button = Rect::from_min_size(pos2(area.left(), button_top), PLAY);
-        if theme::main_button(ui, button, "Play", can_run).clicked() {
-            actions.push(Action::Wave(button.center(), 0.9));
-            self.play(actions);
-        }
-    }
-
     fn shelf(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         const WIDTH: f32 = 150.0;
         const GAP: f32 = 18.0;
@@ -471,6 +474,9 @@ impl Shell {
             ui.label(RichText::new("All games").font(theme::title(20.0)));
             ui.label(RichText::new(list.len().to_string()).color(DIM).size(15.0));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if theme::button(ui, "Back", theme::PLAIN).clicked() {
+                    self.home.shows_all = false;
+                }
                 let field = egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(190.0);
                 ui.add(field.margin(vec2(14.0, 13.0)));
                 if theme::button(ui, "Add a folder", theme::PLAIN).clicked() {
@@ -738,6 +744,11 @@ fn show_settings(
                 actions.push(Action::Scan);
             }
         });
+        theme::heading(ui, "Graphics");
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            changed |= crate::ui::graphics::show(ui, settings);
+        });
         theme::heading(ui, "Playing");
         changed |= while_playing(ui, settings);
         changed |= theme::setting(ui, "Full screen", "Games start without a window frame.", |ui| {
@@ -745,6 +756,11 @@ fn show_settings(
         });
         changed |= theme::setting(ui, "Network", "Local lets games reach others, but only this computer can reach them.", |ui| {
             choice(ui, &mut settings.network, &[(Network::Off, "Off"), (Network::Local, "Local"), (Network::Open, "Open")])
+        });
+        theme::heading(ui, "Console");
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            changed |= crate::ui::console::show(ui, settings);
         });
         theme::heading(ui, "Renegade");
         changed |= theme::setting(ui, "Animations", "The start animation and the moving light.", |ui| {
@@ -756,7 +772,7 @@ fn show_settings(
         });
         theme::setting(ui, "Your data", &format!("Saves, settings and pictures are in {}", data::folder().display()), |ui| {
             if theme::button(ui, "Open the folder", theme::PLAIN).clicked() {
-                actions.push(Action::ShowData);
+                actions.push(Action::ShowFolder(data::folder()));
             }
         });
         theme::heading(ui, "About");

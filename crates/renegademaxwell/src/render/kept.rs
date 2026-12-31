@@ -35,9 +35,22 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
+/// Bytes that are in a storage buffer of the renderer instead.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shared {
+    /// The place that names the buffer, and where in it they start.
+    pub place: u64,
+    pub from: u32,
+    /// Where they go, and how many.
+    pub to: u32,
+    pub size: u32,
+}
+
 #[derive(Default)]
 pub struct Kept {
     data: Vec<u8>,
+    /// What the renderer puts over the data.
+    parts: Vec<Shared>,
     /// How often it came again.
     uses: AtomicU32,
     /// What the renderer made of it. Goes away together with this.
@@ -45,6 +58,14 @@ pub struct Kept {
 }
 
 impl Kept {
+    pub fn with_parts(data: Vec<u8>, parts: Vec<Shared>) -> Kept {
+        Kept { data, parts, ..Default::default() }
+    }
+
+    pub fn parts(&self) -> &[Shared] {
+        &self.parts
+    }
+
     /// Says that this is used once more.
     pub fn again(&self) {
         self.uses.fetch_add(1, Ordering::Relaxed);

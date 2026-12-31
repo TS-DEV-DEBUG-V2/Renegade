@@ -45,6 +45,8 @@ pub struct Storage {
     pub data: Option<Vec<u8>>,
     /// What it holds if it is in no guest memory, and nobody writes to it. The place does not matter then.
     pub kept: Option<Arc<Kept>>,
+    /// What the renderer has to copy into it first, from other buffers.
+    pub parts: Vec<super::Shared>,
 }
 
 /// The pixels of a surface as programs would find them in memory, but one line after the other.

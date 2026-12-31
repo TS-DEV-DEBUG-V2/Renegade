@@ -37,6 +37,8 @@ mod counters;
 mod fingerprint;
 mod inline;
 mod macros;
+mod past;
+mod reader;
 pub mod render;
 pub mod shader;
 mod three_d;
@@ -44,6 +46,11 @@ pub mod tiling;
 mod two_d;
 
 use std::collections::HashSet;
+
+use reader::Order;
+pub use fingerprint::of as fingerprint;
+pub use past::Past;
+pub use reader::{Orders, Reader};
 
 /// What the GPU needs from the rest of the system.
 pub trait Host {
@@ -65,6 +72,17 @@ pub trait Host {
     /// Whether nothing wrote to the range since `watch` gave this number for it.
     fn unchanged(&self, _at: u64, _size: usize, _watch: Option<u64>) -> bool {
         false
+    }
+    /// Lets no program touch a range, by GPU address, until its contents were asked for. Then whoever answers calls `look`.
+    /// If they are on their way already, it only has to wait for `is_back`. `false` if that is not possible there.
+    fn sleep(&mut self, _at: u64, _size: usize, _is_coming: bool) -> bool {
+        false
+    }
+    /// The contents of such a range are in memory again.
+    fn is_back(&mut self, _at: u64, _size: usize) {}
+    /// The number of the picture that the program makes now, and whether nobody will see it.
+    fn picture(&self) -> (u64, bool) {
+        (0, false)
     }
     /// What draws for the 3D engine, if anything does.
     fn renderer(&mut self) -> Option<&mut dyn render::Renderer> {
@@ -121,20 +139,7 @@ struct Engine {
     class: Class,
     registers: Box<Registers>,
     upload: inline::Upload,
-    macros: macros::Macros,
-    /// Values of the 3D engine's registers that it can set again by itself.
-    shadow: Box<Registers>,
     three_d: three_d::ThreeD,
-}
-
-/// Where the command reader is inside a command.
-#[derive(Clone, Copy, Default)]
-struct Pending {
-    subchannel: usize,
-    method: usize,
-    left: u32,
-    /// How often the method still moves on after a word.
-    steps: u32,
 }
 
 /// A list of commands in GPU memory.
@@ -150,37 +155,35 @@ impl From<u64> for Entry {
     }
 }
 
+/// What the subchannels usually are.
+const CLASSES: [Class; 5] = [Class::ThreeD, Class::Compute, Class::Inline, Class::TwoD, Class::Copy];
+
 /// One stream of commands, with its own engine state.
 pub struct Channel {
     host: [u32; 0x40],
     engines: Vec<Engine>,
-    pending: Pending,
     /// The engine that may have a draw that waits for more instances.
     holder: Option<usize>,
-    /// Things that were reported missing already.
-    missing: HashSet<(Class, usize)>,
+    /// Reads for `run`.
+    reader: Reader,
 }
 
 impl Default for Channel {
     fn default() -> Self {
-        // The usual places, until a program binds its own.
-        let classes = [Class::ThreeD, Class::Compute, Class::Inline, Class::TwoD, Class::Copy];
         let engines = (0..8)
             .map(|i| Engine {
-                class: classes.get(i).copied().unwrap_or(Class::None),
+                class: CLASSES.get(i).copied().unwrap_or(Class::None),
                 registers: vec![0; METHODS].into_boxed_slice(),
                 upload: Default::default(),
-                macros: Default::default(),
-                shadow: vec![0; METHODS].into_boxed_slice(),
                 three_d: Default::default(),
             })
             .collect();
-        Channel { host: [0; 0x40], engines, pending: Pending::default(), holder: None, missing: HashSet::new() }
+        Channel { host: [0; 0x40], engines, holder: None, reader: Reader::default() }
     }
 }
 
 /// Whether a method of the 3D engine is more than a register that others look at.
-fn does_something(method: usize) -> bool {
+const fn does_something(method: usize) -> bool {
     match method {
         0x45..=0x48 | 0x60..=0x6f | 0xb2 | 0xe0..=0xff | 0x35e | 0x586 | 0x5f8 | 0x674 | 0x6c3 | 0x8c4 | 0x8e4..=0x8f3 => true,
         0x904..=0x924 | counters::RESET => true,
@@ -196,24 +199,68 @@ impl Channel {
             renegadelog::warn!(Gpu, "The GPU was given commands at {:#x}, which is not mapped", entry.at);
             return;
         }
-        // The program may have changed textures since the last list.
+        let mut orders = Orders::default();
+        self.reader.read(&data, &mut orders);
+        self.follow(host, &orders);
+    }
+
+    /// Does what a `Reader` made of some lists. Use either this or `run`.
+    pub fn follow(&mut self, host: &mut dyn Host, orders: &Orders) {
+        self.start(host);
+        for order in orders.iter() {
+            match order {
+                Order::Set(subchannel, method, value) => {
+                    // A draw waits for more instances of it, and those would be different.
+                    if self.holder.is_some() {
+                        self.release(host);
+                    }
+                    self.engines[subchannel].registers[method] = value;
+                }
+                Order::Call(subchannel, method, value) => self.method(host, subchannel, method, value),
+                Order::Constants(subchannel, at, data) => {
+                    if self.holder.is_some() {
+                        self.release(host);
+                    }
+                    // SAFETY: words are bytes too.
+                    let (_, data, _) = unsafe { data.align_to::<u8>() };
+                    self.engines[subchannel].three_d.settle_for(host, [(at, data.len() as u64)]);
+                    if !host.write(at, data) {
+                        renegadelog::warn!(Gpu, "Constants for {at:#x}, which is not mapped");
+                    }
+                }
+                Order::End => {
+                    self.release(host);
+                    self.engines.iter_mut().for_each(|e| e.three_d.counters.correct(host));
+                    self.start(host);
+                }
+            }
+        }
+    }
+
+    /// The program may have changed textures since the last list.
+    fn start(&mut self, host: &mut dyn Host) {
         for engine in &mut self.engines {
             engine.three_d.epoch += 1;
             engine.three_d.deliver(host, false);
         }
-        for word in data.chunks_exact(4) {
-            self.word(host, u32::from_le_bytes(word.try_into().unwrap()));
+    }
+
+    /// Hands over the draw that waits, as nothing else may come before it.
+    fn release(&mut self, host: &mut dyn Host) {
+        if let Some(i) = self.holder.take() {
+            self.engines[i].three_d.release(host);
         }
-        (0..self.engines.len()).for_each(|i| self.finish_macro(host, i));
-        self.engines.iter_mut().for_each(|e| e.three_d.release(host));
-        self.holder = None;
-        self.engines.iter_mut().for_each(|e| e.three_d.counters.correct(host));
     }
 
     /// Tells the program that the work is done, by incrementing a syncpoint once all results are in memory. That may be
     /// some time after this, see `complete`.
     pub fn end(&mut self, host: &mut dyn Host, syncpoint: u32) {
         self.signal(host, |host| host.increment_syncpoint(syncpoint));
+    }
+
+    /// The program is about to touch part of guest memory, from start to end, and waits until this returns.
+    pub fn look(&mut self, host: &mut dyn Host, from: u64, to: u64) {
+        self.engines.iter_mut().for_each(|e| e.three_d.look(host, from, to));
     }
 
     /// Whether there is something that the program was not told yet.
@@ -226,11 +273,16 @@ impl Channel {
         self.engines.iter_mut().for_each(|e| e.three_d.deliver(host, true));
     }
 
+    /// The same, unless there is something else to do.
+    pub fn complete_until(&mut self, host: &mut dyn Host, has_work: &dyn Fn() -> bool) {
+        self.engines.iter_mut().for_each(|e| e.three_d.deliver_until(host, has_work));
+    }
+
     /// Does something that says that everything before it is done.
     fn signal(&mut self, host: &mut dyn Host, tell: impl FnOnce(&mut dyn Host)) {
         self.engines.iter_mut().for_each(|e| e.three_d.settle_later(host));
         // Only one engine draws, so all of it can wait at the same place.
-        match self.engines.iter_mut().rfind(|e| e.three_d.is_waiting()) {
+        match self.engines.iter_mut().rfind(|e| e.three_d.has_to_hold()) {
             Some(engine) => tell(&mut engine.three_d.hold_signals(host)),
             None => tell(host),
         }
@@ -241,68 +293,11 @@ impl Channel {
         self.settle(host);
     }
 
-    fn word(&mut self, host: &mut dyn Host, word: u32) {
-        if self.pending.left != 0 {
-            let Pending { subchannel, method, .. } = self.pending;
-            self.pending.left -= 1;
-            if self.pending.steps != 0 {
-                self.pending.steps -= 1;
-                self.pending.method = (method + 1) % METHODS;
-            }
-            self.method(host, subchannel, method, word);
-            return;
-        }
-        let (method, subchannel, count) = ((word & 0x1fff) as usize, (word >> 13 & 7) as usize, word >> 16 & 0x1fff);
-        let steps = match word >> 29 {
-            1 => count,
-            3 => 0,
-            5 => 1,
-            4 => return self.method(host, subchannel, method, count),
-            // Zero words are padding, and nothing else is used.
-            _ => return,
-        };
-        self.pending = Pending { subchannel, method, left: count, steps };
-    }
-
-    /// Runs the macro that has all of its parameters now, if there is one.
-    fn finish_macro(&mut self, host: &mut dyn Host, subchannel: usize) {
-        let Some(call) = self.engines[subchannel].macros.take_call() else { return };
-        // Out of the way, as the macro uses the rest of the engine.
-        let macros = std::mem::take(&mut self.engines[subchannel].macros);
-        let mut registers = std::mem::take(&mut self.engines[subchannel].registers);
-        let index = call.0;
-        let done = macros.run(call, &mut registers, |registers, method, value| {
-            // Whoever reads registers has to see them in their place.
-            std::mem::swap(&mut self.engines[subchannel].registers, registers);
-            self.method(host, subchannel, method, value);
-            std::mem::swap(&mut self.engines[subchannel].registers, registers);
-        });
-        self.engines[subchannel].registers = registers;
-        self.engines[subchannel].macros = macros;
-        if done.is_none() && self.missing.insert((Class::ThreeD, 0xe00 + index * 2)) {
-            renegadelog::warn!(Gpu, "Macro {index} of the GPU's 3D engine is missing or bad");
-        }
-    }
-
     fn method(&mut self, host: &mut dyn Host, subchannel: usize, method: usize, value: u32) {
-        // A draw waits for more instances of it, and nothing else may come before it.
         if let Some(i) = self.holder {
-            let engine = &mut self.engines[i];
-            // Macros only do something once they run.
-            let is_macro = engine.class == Class::ThreeD && method >= 0xe00 && method < 0xf00;
-            if i != subchannel || !is_macro && !three_d::repeat::repeats(&engine.registers, method, value) {
-                engine.three_d.release(host);
-                self.holder = None;
+            if i != subchannel || !three_d::repeat::repeats(&self.engines[i].registers, method, value) {
+                self.release(host);
             }
-        }
-        if self.engines[subchannel].class == Class::ThreeD {
-            if method >= 0xe00 && method < 0xf00 {
-                if method % 2 == 0 {
-                    self.finish_macro(host, subchannel);
-                }
-                return self.engines[subchannel].macros.parameter(method, value);
-            }
-            self.finish_macro(host, subchannel);
         }
         if let Some(register) = self.host.get_mut(method) {
             *register = value;
@@ -337,16 +332,6 @@ impl Channel {
             _ => {}
         }
         let engine = &mut self.engines[subchannel];
-        let mut value = value;
-        if engine.class == Class::ThreeD && method != SHADOW_MODE {
-            const REPLAY: u32 = 3;
-            match engine.registers[SHADOW_MODE] {
-                // Both keep values, the second one only of some registers.
-                0 | 1 => engine.shadow[method] = value,
-                REPLAY => value = engine.shadow[method],
-                _ => {}
-            }
-        }
         engine.registers[method] = value;
         if engine.class == Class::ThreeD && !does_something(method) {
             return;
@@ -383,27 +368,10 @@ impl Channel {
                 engine.three_d.counters.reset(host, value);
                 Some(())
             }
-            (Class::ThreeD, 0x45..=0x48) => {
-                engine.macros.upload(method, value);
-                Some(())
-            }
-            // A call to the firmware, which says that it is done.
-            (Class::ThreeD, 0x8c4) => {
-                engine.registers[0xd00] = 1;
-                Some(())
-            }
             // Where points are recorded.
             (Class::ThreeD, 0xe0..=0xff) => {
                 engine.three_d.restart_feedback(r, method);
                 Some(())
-            }
-            // Data for the selected constant buffer.
-            (Class::ThreeD, 0x8e4..=0x8f3) => {
-                let at = address(r, 0x8e1) + r[0x8e3] as u64;
-                engine.three_d.settle_for(host, [(at, 4)]);
-                let done = host.write(at, &value.to_le_bytes());
-                engine.registers[0x8e3] = r[0x8e3].wrapping_add(4);
-                done.then_some(())
             }
             (Class::ThreeD, 0x904 | 0x90c | 0x914 | 0x91c | 0x924) => {
                 engine.three_d.bind_constants(r, (method - 0x904) / 8, value);

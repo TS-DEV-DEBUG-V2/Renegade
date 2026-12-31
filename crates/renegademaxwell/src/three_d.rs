@@ -50,13 +50,21 @@ mod geometry;
 mod later;
 mod merge;
 mod meshes;
+mod mixed;
 pub mod repeat;
 mod packed;
 mod spread;
+mod rows;
+mod shared;
+mod sieve;
 mod stages;
 mod feedback;
 pub use feedback::is_report as is_feedback_report;
+mod past;
 mod points;
+mod quiet;
+mod left_out;
+mod looked;
 mod ranges;
 mod recorded;
 mod storage;
@@ -72,6 +80,8 @@ struct Compiled {
     /// With a number of its own. `None` if it cannot be translated.
     shader: Option<(usize, Rc<Shader>)>,
 }
+
+pub use past::Past;
 
 #[derive(Default)]
 pub struct ThreeD {
@@ -99,6 +109,8 @@ pub struct ThreeD {
     /// Which instance of a draw this is.
     instance: u32,
     repeating: Option<repeat::Repeating>,
+    looked: looked::Looked,
+    left_out: left_out::LeftOut,
     reported: HashSet<String>,
     pub counters: crate::counters::Counters,
 }
@@ -139,6 +151,9 @@ impl ThreeD {
     }
 
     pub fn clear(&mut self, r: &Registers, host: &mut dyn Host, value: u32) {
+        if self.left_out.leaves_out(r, host) {
+            return;
+        }
         let index = (value >> 6 & 15) as usize;
         let mask = value >> 2 & 15;
         // Without color this is still what the depth buffer is used with.
@@ -187,8 +202,14 @@ impl ThreeD {
             return;
         }
         self.counters.add(r, if indexed { r[0x5f8] } else { r[0x35e] });
+        if !feedback::is_on(r) && self.left_out.leaves_out(r, host) {
+            return;
+        }
         if self.repeat(r, host, indexed) {
             return;
+        }
+        if !feedback::is_on(r) {
+            self.ask_early(host);
         }
         self.release(host);
         if let Err(what) = self.try_draw(r, host, indexed) {
@@ -252,6 +273,9 @@ impl ThreeD {
         }
         // Without a target there can still be something that shaders write to.
         let writes = stages.iter().any(|(_, s)| !s.images.is_empty() || s.uses_storage().1);
+        if writes {
+            self.left_out.keep(r);
+        }
         let [x, y, w, h] = viewport_area(r);
         let fallback = (writes && w != 0 && h != 0).then(|| [(x + w).min(8192), (y + h).min(8192)]);
         // The last stage before pixels chooses the layer.
@@ -287,7 +311,7 @@ impl ThreeD {
         let numbers = first.wrapping_add(base)..last.wrapping_add(base).wrapping_add(1);
         // Those that a shader wrote stay where they are, unless something else needs them.
         let points = if middle.is_none() && !writes {
-            self.points(r, host, &shader::attributes(&vertex.1), &numbers)
+            self.points(r, host, &shader::attributes(&vertex.1), &numbers, true)
         } else {
             self.settle_streams(r, host, &shader::attributes(&vertex.1));
             points::Points::default()
@@ -317,7 +341,7 @@ impl ThreeD {
         let instanced = (0..).zip(&program.attributes).filter(|(_, a)| once.contains(a)).map(|(i, _)| 1 << i).sum();
         let kept = if known.is_some() { Some(self.vertices(r, host, &each, numbers.clone(), instance)?) } else { None };
         let mut vertices = if kept.is_none() { fetch(r, host, &each, numbers, instance)? } else { Vec::new() };
-        let rows = fetch(r, host, &once, 0..1, instance)?;
+        let rows = rows::row(r, host, &once, instance)?;
 
         let mut own = setup(r, steps[0].size, ids, 0);
         let constants = self.constants_for(host, &program);
@@ -350,7 +374,7 @@ impl ThreeD {
             let mask = (0..4).map(|i| (mask >> (i * 4) & 1) << i).sum();
             Ok(ColorState { blend: blend(r, index)?, mask })
         };
-        let state = State {
+        let mut state = State {
             topology,
             colors: match order.is_empty() || kinds[0].is_some() && steps[0].targets[0] == Some(spread::nowhere(steps[0].size)) {
                 true => vec![ColorState { blend: None, mask: 0 }; kinds.len()],
@@ -385,7 +409,11 @@ impl ThreeD {
         let mut held = Vec::new();
         let vertices = kept.unwrap_or_else(|| Arc::new(vertices.into()));
         let indices = known.map_or_else(|| numbers_of(&indices), |known| known.indices.clone());
-        for step in steps {
+        // Targets that nobody has at the end only keep passes from going on.
+        let used = kinds.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+        state.colors.truncate(used);
+        for mut step in steps {
+            step.targets.truncate(used);
             let draw_setup = setup(r, step.size, ids, step.layer);
             own[..draw_setup.len()].copy_from_slice(&draw_setup);
             let draw = Draw {
@@ -419,7 +447,7 @@ impl ThreeD {
             }
         }
         if !held.is_empty() {
-            self.hold(r, host, held, once, indexed);
+            self.hold(r, host, held, once, indexed, points.most);
         }
         self.wrote(&stages);
         Ok(())
@@ -483,8 +511,14 @@ impl ThreeD {
     /// The word that a shader finds its texture with, which has the numbers of the texture and the sampler.
     fn handle(&self, r: &Registers, host: &dyn Host, stage: Stage, handle: Handle) -> u32 {
         let read = |buffer: u32, word: u32| {
-            let data = self.read_constants(host, stage, buffer, word * 4, 4);
-            u32::from_le_bytes(data[..4].try_into().unwrap())
+            let mut data = [0; 4];
+            let place = self.constants[stage_index(stage)].get(buffer as usize);
+            if let Some(&(at, _)) = place.filter(|p| word * 4 + 4 <= p.1) {
+                if !host.read(at + word as u64 * 4, &mut data) {
+                    data = [0; 4];
+                }
+            }
+            u32::from_le_bytes(data)
         };
         let first = read(handle.buffer.unwrap_or(r[0x982] & 0x1f), handle.word);
         first | handle.sampler.map_or(0, |(buffer, word)| read(buffer, word))
@@ -518,6 +552,10 @@ impl ThreeD {
         // An empty place in the table reads as zero everywhere. Programs leave such textures in shaders that do not use them.
         if t[0] & 0x7f == 0 {
             return Ok(self.empty(host, shape == Shape::Volume));
+        }
+        let description = (t, s, shape);
+        if let Some(found) = self.looked(host, &description) {
+            return Ok(found);
         }
         let sampler = sampler(&s);
         let (mut format, packing) = texture_format(t[0] & 0x7f, t[0] >> 7 & 7, t[4] >> 22 & 1 != 0)?;
@@ -658,6 +696,7 @@ impl ThreeD {
         if let Some(renderer) = host.renderer().filter(|_| !is_volume || format != Format::Depth) {
             if key.layers == 1 && key.levels == 1 && !is_volume {
                 if let Some(kind) = renderer.surface(key.at) {
+                    self.remember(description, found(key, kind), start, at, raw, Some(kind));
                     return Ok(found(key, kind));
                 }
             } else if renderer.has_surfaces(at, raw.max(1) as u64) {
@@ -707,6 +746,7 @@ impl ThreeD {
         self.load(host, start, raw, key, |data| {
             unpack(data, &layouts, first..=last, stride, layers, pitch, &sizes, (width, height), packing, format)
         })?;
+        self.remember(description, found(key, format.kind()), start, at, raw, None);
         Ok(found(key, format.kind()))
     }
 
@@ -773,6 +813,7 @@ fn code_at(host: &dyn Host, from: u64) -> Vec<u8> {
 }
 
 /// A texture that a shader uses in a draw.
+#[derive(Clone, Copy)]
 struct Found {
     key: TextureKey,
     sampler: Sampler,
@@ -1005,8 +1046,10 @@ fn setup(r: &Registers, [width, height]: [u32; 2], [vertex, instance]: [u32; 2],
     // The last number is how many times larger the target is here, which only the renderer knows.
     let scale = [float(r, 0x280) / w, -down / h, float(r, 0x282), 1.0];
     let offset = [float(r, 0x283) / w - 1.0, 1.0 - middle / h, float(r, 0x285), 0.0];
-    let floats = scale.iter().chain(&offset).map(|v| v.to_bits());
-    floats.chain([vertex, instance, r[0x4c4], layer]).flat_map(|v| v.to_le_bytes()).collect()
+    let mut out = Vec::with_capacity(256);
+    scale.iter().chain(&offset).for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+    [vertex, instance, r[0x4c4], layer].iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+    out
 }
 
 pub(crate) fn target(r: &Registers, host: &dyn Host, index: usize, layer: u32) -> Result<Option<Target>, String> {

@@ -35,6 +35,8 @@
 pub enum Role {
     /// Reads what the program wants to have drawn. Usually the busiest one.
     Commands,
+    /// Goes ahead of that one.
+    Reader,
     /// Hands it to the host.
     Renderer,
     /// Runs one of the guest's cores.
@@ -56,7 +58,9 @@ fn place(role: Role, cores: usize) -> Option<usize> {
         // The first ones get what is left, and the others go next to threads that are not as busy as the very first one.
         Role::Core(i) if i < cores - 2 => Some(half(i, false)),
         Role::Core(i) => Some(half([1, 2, 0][(i - (cores - 2)) % 3], true)),
-        Role::Background => None,
+        // Next to the first one, if nobody else is there.
+        Role::Reader if cores > LEAST => Some(half(0, true)),
+        Role::Reader | Role::Background => None,
     }
 }
 
@@ -105,7 +109,7 @@ pub fn set(role: Role) {
     const ABOVE_NORMAL: i32 = 1;
     const BELOW_NORMAL: i32 = -1;
     let priority = match role {
-        Role::Commands | Role::Renderer => ABOVE_NORMAL,
+        Role::Commands | Role::Reader | Role::Renderer => ABOVE_NORMAL,
         Role::Core(_) => 0,
         Role::Background => BELOW_NORMAL,
     };

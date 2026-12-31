@@ -75,8 +75,6 @@ impl Announcer {
     }
 
     pub fn job(&mut self, job: &Job) {
-        self.targets.clear();
-        self.depth = None;
         self.builder.request(&job.program, Recipe::Job);
     }
 }

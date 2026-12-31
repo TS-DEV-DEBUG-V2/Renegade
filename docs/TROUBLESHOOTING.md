@@ -15,9 +15,12 @@ until the next start. *Terminal: All* in the settings tells more, and makes game
 | Gamepad does nothing | The Controls page shows what arrives. Try another USB port, or without other mapping software |
 | The mouse presses things in a game | Switch off *Mouse as a finger* |
 | No sound | Check the volume in the menu, and that Windows has an output |
-| It is slow | Set *Resolution* to 1x or 0.5x in the menu, and *Terminal* to *Normal* |
+| It is slow | Set *3D resolution* to 67 % and *Upscaling* to AMD FSR in the settings, and *Terminal* to *Normal* |
 | Moving things have odd edges | Try another method of frame generation, or *Off* |
+| The player is invisible in Pokémon Violet after loading a save outside | A known problem without a cure yet. Walk on, and press A when a white "!" pops up |
 | Stutter at the start | Pipelines are being built. It gets better after some seconds |
+| Things are missing with DirectX 12 | Set *WebGPU renderer* to Vulkan. The shader compiler of Windows gives up on some large shaders |
+| A save is broken | Copies from before the last starts are in `%APPDATA%\Renegade\backups\<program id>` |
 | Settings are broken | Delete `%APPDATA%\Renegade\settings.json`. Saves are not in it |
 
 To rule out the JIT, start with `renegade --interpreter <game>`. It is very slow, but if the problem is gone, it is one of the

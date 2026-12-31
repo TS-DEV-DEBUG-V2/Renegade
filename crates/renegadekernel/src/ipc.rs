@@ -58,6 +58,7 @@ pub trait Service {
     }
 }
 
+#[derive(Clone)]
 pub struct Session {
     root: ServiceRef,
     /// The objects of a domain, which share one session. Object 1 is the first.

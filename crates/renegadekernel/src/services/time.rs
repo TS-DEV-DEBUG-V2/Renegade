@@ -36,7 +36,7 @@ use renegadecpu::mem::Shared;
 use super::Simple;
 use crate::ipc::{Reply, Request, UNKNOWN_COMMAND};
 use crate::svc::result;
-use crate::{start, Object, Process};
+use crate::{Object, Process};
 
 const DAY: i64 = 86400;
 
@@ -45,7 +45,7 @@ fn now() -> i64 {
 }
 
 fn uptime() -> i64 {
-    start().elapsed().as_secs() as i64
+    (crate::speed::time() / 1_000_000_000) as i64
 }
 
 pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {

@@ -43,7 +43,8 @@ use renegademaxwell::shader::Program;
 use serde::{Deserialize, Serialize};
 
 use super::cache::Cache;
-use super::{create_pipeline, layouts};
+use super::finished::Finished;
+use super::{create_pipeline, layouts, progress};
 
 /// Everything that a pipeline is made of, apart from its program.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -91,6 +92,7 @@ struct Shared {
     depth_format: wgpu::TextureFormat,
     queue: Queue,
     cache: Option<Cache>,
+    finished: Finished,
     built: AtomicUsize,
 }
 
@@ -103,24 +105,28 @@ pub struct Builder {
 
 impl Builder {
     pub fn new(device: wgpu::Device) -> Arc<Builder> {
-        Builder::with(device, None)
+        Builder::with(device, None, None)
     }
 
     /// One that remembers what it builds in this file, and starts to build what is already in it.
     pub fn open(device: wgpu::Device, file: &Path) -> Arc<Builder> {
-        let (cache, known) = Cache::open(file);
-        let builder = Builder::with(device, cache);
+        progress::begin();
+        let (cache, mut known) = Cache::open(file);
+        // Large ones can take longer than all others together, so they start first.
+        known.sort_by_key(|(program, _)| std::cmp::Reverse(program.wgsl.len()));
+        let builder = Builder::with(device, cache, Some(file));
         for (program, recipe) in known {
             builder.request(&program, recipe);
         }
         builder
     }
 
-    fn with(device: wgpu::Device, cache: Option<Cache>) -> Arc<Builder> {
+    fn with(device: wgpu::Device, cache: Option<Cache>, file: Option<&Path>) -> Arc<Builder> {
         let precise = device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
         let depth_format =
             if precise { wgpu::TextureFormat::Depth32FloatStencil8 } else { wgpu::TextureFormat::Depth24PlusStencil8 };
-        let shared = Shared { device, depth_format, queue: Queue::default(), cache, built: AtomicUsize::new(0) };
+        let finished = Finished::open(&device, file);
+        let shared = Shared { device, depth_format, queue: Queue::default(), cache, finished, built: AtomicUsize::new(0) };
         let shared = Arc::new(shared);
         // The guest and the renderer need the others.
         for _ in 0..(threads() / 2).clamp(1, 4) {
@@ -129,6 +135,11 @@ impl Builder {
                 renegadelog::threads::set(renegadelog::threads::Role::Background);
                 while let Some(slot) = shared.queue.wait() {
                     shared.build(&slot);
+                    // Now and then, as nobody knows whether there is a proper end.
+                    const SOME: usize = 24;
+                    if shared.queue.is_empty() {
+                        shared.finished.keep(SOME);
+                    }
                 }
             };
             // Without any thread, whoever needs a pipeline builds it.
@@ -161,9 +172,15 @@ impl Builder {
             built: OnceLock::new(),
         });
         slots.insert((number, recipe), slot.clone());
+        progress::wanted();
         self.shared.queue.slots.lock().unwrap().push_back(slot.clone());
         self.shared.queue.news.notify_one();
         slot
+    }
+
+    /// Whether it would take time to get it.
+    pub(super) fn is_missing(&self, slot: &Slot) -> bool {
+        slot.built.get().is_none()
     }
 
     /// The pipeline, for which this may have to wait.
@@ -204,6 +221,7 @@ impl Builder {
                 std::thread::sleep(OFTEN);
             }
         });
+        self.shared.finished.keep(1);
     }
 }
 
@@ -214,10 +232,16 @@ impl Drop for Builder {
         slots.clear();
         self.shared.queue.is_closed.store(true, Ordering::Relaxed);
         self.shared.queue.news.notify_all();
+        drop(slots);
+        self.shared.finished.keep(1);
     }
 }
 
 impl Queue {
+    fn is_empty(&self) -> bool {
+        self.slots.lock().unwrap().is_empty()
+    }
+
     fn next(&self) -> Option<Arc<Slot>> {
         self.slots.lock().unwrap().pop_front()
     }
@@ -255,22 +279,25 @@ impl Shared {
         let _always = Always(slot);
         let program = &*slot.program;
         let start = Instant::now();
+        let finished = self.finished.cache.as_ref();
         let (built, error) = catch(|| match &slot.recipe {
             Recipe::Draw(recipe) => {
                 let layout = layouts::layout(&self.device, program, wgpu::ShaderStages::VERTEX_FRAGMENT);
-                Built::Draw(create_pipeline(&self.device, program, recipe, self.depth_format, layout.as_ref()), layout)
+                Built::Draw(create_pipeline(&self.device, program, recipe, self.depth_format, layout.as_ref(), finished), layout)
             },
             Recipe::Job => {
                 let layout = layouts::layout(&self.device, program, wgpu::ShaderStages::COMPUTE);
-                Built::Job(create_job(&self.device, program, layout.as_ref()), layout)
+                Built::Job(create_job(&self.device, program, layout.as_ref(), finished), layout)
             }
         });
         let number = self.built.fetch_add(1, Ordering::Relaxed) + 1;
         renegadelog::counts::PIPELINES.add(1);
+        progress::built(start.elapsed().as_secs_f32() * 1000.0);
         match error {
             None => {
                 let took = start.elapsed().as_secs_f64() * 1000.0;
                 renegadelog::debug!(Gpu, "Built pipeline {number} in {took:.1} ms");
+                self.finished.add();
                 if let Some(cache) = &self.cache {
                     cache.add(slot.number, program, &slot.recipe);
                 }
@@ -284,7 +311,12 @@ impl Shared {
     }
 }
 
-fn create_job(device: &wgpu::Device, program: &Program, layout: Option<&wgpu::BindGroupLayout>) -> wgpu::ComputePipeline {
+pub(super) fn create_job(
+    device: &wgpu::Device,
+    program: &Program,
+    layout: Option<&wgpu::BindGroupLayout>,
+    cache: Option<&wgpu::PipelineCache>,
+) -> wgpu::ComputePipeline {
     let layout = layout.map(|layout| layouts::pipeline(device, layout));
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("job"),
@@ -296,7 +328,7 @@ fn create_job(device: &wgpu::Device, program: &Program, layout: Option<&wgpu::Bi
         module: &module,
         entry_point: Some("compute"),
         compilation_options: Default::default(),
-        cache: None,
+        cache,
     })
 }
 

@@ -30,10 +30,13 @@
 //! Everything that is drawn over or instead of a program: the launcher, the menu, and messages.
 
 pub mod accounts;
+mod console;
 pub mod controls;
 mod deep;
 pub mod keyboard;
 pub mod github;
+pub mod graphics;
+mod icons;
 pub mod logo;
 pub mod looks;
 mod mark;
@@ -41,7 +44,9 @@ pub mod menu;
 #[cfg(test)]
 mod picture;
 mod progress;
+mod rows;
 pub mod scene;
+pub mod shaders;
 pub mod shell;
 pub mod steer;
 pub mod theme;

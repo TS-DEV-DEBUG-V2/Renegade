@@ -26,9 +26,9 @@ runs, and all graphics go through WebGPU.**
 [**Building**](docs/BUILDING.md) ·
 [**FAQ**](docs/FAQ.md)
 
-<img src="docs/media/violet-room.png" alt="Pokémon Violet in Renegade: the player stands in the bedroom" width="85%">
+<img src="docs/media/violet-world.gif" alt="Pokémon Violet in Renegade: walking through the open world" width="85%">
 
-<sub>Pokémon Violet, running in Renegade.</sub>
+<sub>The open world of Pokémon Violet, running in Renegade.</sub>
 
 </div>
 
@@ -76,7 +76,7 @@ runs, and all graphics go through WebGPU.**
 ## What is Renegade?
 
 Renegade is a new Nintendo Switch emulator. It is not a fork of another emulator and not a static recompiler. The CPU, the
-kernel, the system services, the GPU and the shader translator are all written for this project, in about 55,000 lines of
+kernel, the system services, the GPU and the shader translator are all written for this project, in about 70,000 lines of
 Rust.
 
 Four decisions shape it:
@@ -88,7 +88,8 @@ Four decisions shape it:
 | **WebGPU only** | One modern graphics API for every host. It also leaves the door open for a web version once the project is stable. |
 | **One program** | Launcher, emulator, menus and settings are a single file, and games run in the same window. |
 
-The dream was **Pokémon Violet**, and it runs: you make your character, see the story begin, and walk around at home.
+The dream was **Pokémon Violet**, and it runs: you make your character, see the story begin, and walk out into the open world at
+25 to 30 FPS. The console has 30.
 **Super Mario Bros. Wonder** is next. [ROADMAP.md](ROADMAP.md) says honestly what is missing.
 
 ### Why "Renegade"?
@@ -106,6 +107,14 @@ Every game that newly starts in Renegade gets its place here.
 ### Pokémon Violet
 
 <sub>The star of Renegade, and the first large commercial 3D game that runs in it.</sub>
+
+<img src="docs/media/violet-world.png" alt="The open world of Pokémon Violet, with the sea behind the garden" width="85%">
+
+<sub>The open world, at 25 to 30 FPS on a GeForce GTX 1660.</sub>
+
+<img src="docs/media/violet-quaxly.png" alt="Quaxly running next to the player in the garden" width="85%">
+
+<sub>Quaxly comes along.</sub>
 
 | The start | Making a character |
 | :---: | :---: |
@@ -175,6 +184,10 @@ Every game that newly starts in Renegade gets its place here.
 - A keyboard on the screen when a game asks for text
 - Saves in a folder for each game
 - [Updates and add-ons](#updates-and-add-ons) of games
+- **Saved moments:** F5 keeps everything as it is, and F9 goes back to it, as often as you like until the game closes
+- Copies of your saves, made before a game starts
+- Fast forward, language and region
+- Cheats in the format that consoles use, and mods that replace files or change code
 - Programs can start other programs, as hbmenu does
 - Sockets and name lookups, switched **off** unless you turn them on
 
@@ -183,13 +196,18 @@ Every game that newly starts in Renegade gets its place here.
 - Maxwell command lists, macros, and the 3D, 2D, copy and inline upload engines
 - Shader translation from Maxwell to WGSL, with branches, predicates, condition codes and derivatives
 - Blending, depth, stencil, several color targets, instancing and mipmaps
-- **Internal resolution** from 0.5x to 6x, changed while a game runs
-- **Frame generation:** pictures between those of the game, by mixing or by following what moves, up to 8 times as many
+- **3D resolution** from 33 % to 600 %, changed while a game runs
+- **AMD FidelityFX Super Resolution**, for a sharp picture from fewer pixels, and two upscalers of Renegade's own
+- **Frame generation:** pictures between those of the game, by mixing, by following what moves, with the RIFE neural network, or
+  with your own copy of Lossless Scaling, up to 8 times as many
+- A choice of what WebGPU runs on: Vulkan or DirectX 12, and which graphics card
+- Sharper textures at an angle than the game asks for, and your own brightness, contrast and saturation
 - Common texture formats, including BC1 to BC3 and ASTC
 - Compute programs, storage buffers, images, geometry and tessellation programs, and layered targets
 - Programs with two vertex shaders, and floats of 64 bits
 - Counts of what could really be seen, which never make the GPU wait
-- Shaders and compiled game code kept on disk, so that a game starts faster the next time
+- Shaders, the driver's finished pipelines and compiled game code kept on disk, so that a game starts faster the next time.
+  Many are compiled at once
 - Drawing on a thread of its own, and pictures that reach the window without leaving the GPU
 
 ### Sound
@@ -218,7 +236,7 @@ Every game that newly starts in Renegade gets its place here.
 
 | Program | State | Notes |
 | --- | --- | --- |
-| **Pokémon Violet** | 🟡 In game | The star. Title, character, story, films, and walking around at home. About 40 FPS in the bedroom, 8 to 36 in the story. The Switch has 30. Not tested further yet |
+| **Pokémon Violet** | 🟡 In game | The star. Title, character, story, films, home, and the open world at 25 to 30 FPS. The Switch has 30. Slower where many people stand together. The whole game was not played yet |
 | **Balatro** | 🟡 Starts | The first commercial game to boot. Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. And ingame works |
 | **FlappyBirdNX** | 🟢 Playable | 60 FPS. B flaps, which is Z on the keyboard |
 | **Super Haxagon** | 🟢 Playable | 60 FPS |
@@ -299,6 +317,15 @@ library, and the log says which ones were found.
   update together with the game.
 - An extracted add-on is a folder named after its number, such as `dlc/0100000000011001/`, with its files or a `romfs/` inside.
 
+### Mods and cheats
+
+Both are in `%APPDATA%\Renegade\mods\<program id>`, and look as they do for consoles, so what is made for those works.
+
+| | Where |
+| --- | --- |
+| **Mods** | A folder with a name of your choice. `romfs/` in it has files that replace or add to those of the game. `exefs/` has whole programs, or patches as `.ips` or `.pchtxt`, named after the build they are for |
+| **Cheats** | `cheats/<build id>.txt`, in that folder or in the one of a mod |
+
 ## Controls
 
 These are the original ones. Everything on the console can be changed on the **Controls** page, and what you press there is
@@ -326,6 +353,8 @@ only tried out.
 | Show the speed | F3 | | |
 | Full screen | F11 | | |
 | Save a picture | F12 | | |
+| Save this moment, and go back to it | F5 and F9 | In the menu | In the menu |
+| Fast forward | Hold Tab | | |
 | Go through menus | Arrows, Enter | D-pad or left stick, A and B as printed on it | Tap |
 | Next page | Page Down | RB | Tap it |
 | Page before | Page Up | LB | Tap it |
@@ -339,21 +368,42 @@ where an Xbox gamepad has its B. Only in menus of Renegade itself the printed le
 - **Controls:** a controller that lights up with whatever you press, the dead zone, and a list of all keys and buttons.
   At the top of it you can try out vibration and see how the gamepad is tilted. Click one to change it. Hold B on a gamepad, or press Esc, to leave.
 - **At the top right:** Renegade's page on GitHub, who plays, and full screen.
-- **Settings:** accounts, game folders, volume, resolution, frame generation, vibration, speed display, mouse as a finger, full screen, network, animations, and how much the
-  terminal tells.
+- **Settings:** accounts and game folders, and below them
+  - **Graphics:** WebGPU renderer, graphics card, 3D resolution, upscaling with AMD FSR, sharpness, textures, colors, vertical sync
+  - **Playing:** volume, frame generation, what slow games do, speed display, vibration, mouse as a finger
+  - **Console:** language, region, fast forward, and what happens while you use another window
+  - **Renegade:** animations, and how much the terminal tells
 
 A game without a cover gets one made from its name. To give it a real one, put `cover.jpg` into its folder, or a `.jpg` with
 the same name next to its file.
 
 ## The menu in games
 
-**Esc** pauses the game, which then needs no CPU at all. From there you can go on, save a picture, change to full screen,
-restart, change settings and controls, or go back to the library. All of it works with a gamepad, too.
+**Esc** pauses the game, which then needs no CPU at all. From there you can go on, save the moment or go back to it, save a
+picture, change to full screen, restart, change settings and controls, or go back to the library. All of it works with a gamepad, too.
 
-### Resolution
+### Saved moments
 
-**1x** is what the console draws. More looks sharper and needs a faster GPU, less helps a slow one. It counts at once, without a
+**F5** saves everything as it is right now, and **F9** goes back to it. In Pokémon Violet's open world saving takes less than a
+second, and going back is hardly noticeable. There is one moment at a time, it needs as much memory as the game uses, and it is
+gone when the game closes. Your save files on the disk are not part of it, so keep saving in the game as well.
+
+### 3D resolution and upscaling
+
+These are in the launcher's settings, under *Graphics*.
+
+**100 %** is what the console draws. More looks sharper and needs a faster GPU, less helps a slow one. It counts at once, without a
 restart. Shadows and small helper pictures keep their size, as games count their pixels.
+
+| Upscaling | What it does |
+| --- | --- |
+| **Smooth** | The usual way, a little soft |
+| **Sharp** | Finds edges and keeps them sharp |
+| **AMD FSR** | FidelityFX Super Resolution 1.0, with a sharpness that you choose. Works on every card |
+| **Pixels** | Every pixel stays a square, for games made of pixels |
+
+For AMD FSR, these resolutions are the ones that AMD recommends: 77 % (ultra quality), 67 % (quality), 59 % (balanced) and
+50 % (performance).
 
 ### Frame generation
 
@@ -363,11 +413,12 @@ restart. Shadows and small helper pictures keep their size, as games count their
 | **Mix** | Blends two pictures. Costs almost nothing, but motion looks soft |
 | **Motion** | Finds out where everything moves, and puts it on its way there |
 | **Fine motion** | The same with four times as many places to look at |
+| **RIFE** | A neural network that draws what is between two pictures. Looks natural, and needs a fast GPU |
+| **Lossless** | Runs the frame generation of Lossless Scaling, if you own it. Choose your own `Lossless.dll` in the settings. It is not part of Renegade |
 
-**x2** to **x8** says how many pictures are shown for each one of the game, up to what your screen can do. It is Renegade's own
-optical flow on the GPU, not a neural network, and it works on every card. The game itself does not get faster, and buttons
-react up to one picture later. At very few pictures a second there is little that it can do. Tools such as Lossless Scaling
-are separate programs, and can be used on Renegade's window instead.
+**x2** to **x8** says how many pictures are shown for each one of the game, up to what your screen can do. The
+methods that follow motion are Renegade's own, and work on every card. The game itself does not get faster, and buttons react up
+to one picture later. At very few pictures a second there is little that it can do.
 
 ## Command line
 
@@ -383,6 +434,7 @@ Without a file the launcher opens. With one, it starts at once.
 | `--interpreter` | Do not use the JIT. Very slow, but useful to find JIT bugs |
 | `--cores <1 to 4>` | How many threads of this computer may run the program. By default as many as there is room for |
 | `--network <off\|local\|open>` | `local` lets programs connect to others. `open` also lets others connect to them |
+| `--api <name>` | What WebGPU runs on: `auto`, `vulkan`, `dx12`, `metal` or `opengl` |
 | `--volume <0 to 100>` | How loud it is |
 | `--resolution <n>` | How many times more pixels in each direction, as in `2` or `1.5` |
 | `--fullscreen` | Start without a window frame |
@@ -392,6 +444,7 @@ Without a file the launcher opens. With one, it starts at once.
 | `--screenshot <file.png>` | Run for some seconds without a window, and save the last picture |
 | `--seconds <n>` | How long that is, 5 by default |
 | `--press <button>@<n>` | Press a button after n seconds of such a run, as in `A@2.5`. Can be repeated |
+| `--state <save\|load>@<n>` | Save the moment after n seconds of such a run, or go back to it |
 
 Options only count for that run, and do not change your settings.
 
@@ -401,6 +454,7 @@ Options only count for that run, and do not change your settings.
 | --- | --- |
 | Everything | `%APPDATA%\Renegade` |
 | Saves | `saves\<program id>` |
+| Copies of saves from before the last starts of a game | `backups\<program id>` |
 | Settings and time played | `settings.json` |
 | Shaders and compiled code of each game, which can be deleted | `cache` |
 | Pictures | `screenshots` |
@@ -437,10 +491,11 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), with version 0.4.0:
+Measured on the development computer (GeForce GTX 1660), the open world with version 0.5.0 and the rest with 0.4.0:
 
 | | Speed |
 | --- | --- |
+| Pokémon Violet, open world near the start | 25 to 30 FPS, less for moments when something new appears |
 | Pokémon Violet, bedroom, 366 draws a frame | about 40 FPS, about 33 at 2x resolution. The Switch has 30 |
 | Pokémon Violet, films | 45 to 50 FPS |
 | Pokémon Violet, story, with up to 900 draws a frame | 8 to 36 FPS |
@@ -525,7 +580,12 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 - Most commercial games do not start, as parts of the GPU and some services are missing.
 - Films for the console's video chip stay dark, as they are not decoded yet. Films that games decode themselves, as Pokémon
   Violet does, work.
-- Pokémon Violet gets slow where many people stand together, and stutters when it sees something for the first time.
+- Pokémon Violet gets slower where many people stand together, and stutters when it sees something for the first time.
+- After loading a save in the open world, Pokémon Violet hides the player a moment after the picture fades in, nearly every time.
+  You can still walk. Pressing A when a white "!" pops up brings the player back. The cause is not known yet.
+- With DirectX 12, the shader compiler of Windows gives up on some large shaders, and those things are missing. Vulkan does not
+  have this problem. Microsoft's newer `dxcompiler.dll` and `dxil.dll` are used if you put them next to `renegade.exe`.
+- Saved moments are gone when the game closes.
 - Updates, add-ons, tessellation and most sound effects were only checked with small tests, not with a commercial game.
 - The first seconds of a game can stutter while pipelines are built.
 - hbmenu, and others that draw with the CPU, are slow.
@@ -541,7 +601,7 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 
 **It says that a file is encrypted.** Then it is, and Renegade cannot open it.
 
-**It is slow.** Set *Resolution* to 1x or less, and *Terminal* in the settings to *Normal*, as *All* costs speed. Plug in the charger of a laptop.
+**It is slow.** Set *3D resolution* to 67 % and *Upscaling* to AMD FSR, and *Terminal* in the settings to *Normal*, as *All* costs speed. Plug in the charger of a laptop.
 
 **A program cannot reach the network.** Set *Network* to *Local* in the settings.
 
@@ -630,6 +690,8 @@ The libraries inside have their own licenses, listed in [THIRD-PARTY.md](THIRD-P
 - **TS-DEV-DEBUG-V2**, who makes Renegade
 - **[Switchbrew](https://switchbrew.org)**, whose documentation of Horizon OS makes projects like this possible
 - **[SwitchRecomp by MZ Labs](https://github.com/Dekopon-dev/SwitchRECOMP-Tool/)**, whose runtime was studied
+- **[AMD FidelityFX FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)** and **[RIFE](https://github.com/hzwer/ECCV2022-RIFE)**, for making pictures
+  larger and more
 - **NVIDIA** and **[Mesa](https://mesa3d.org)**, for open documentation of the GPU
 - **[wgpu](https://github.com/gfx-rs/wgpu)**, **[egui](https://github.com/emilk/egui)**,
   **[winit](https://github.com/rust-windowing/winit)** and **[gilrs](https://gitlab.com/gilrs-project/gilrs)**
