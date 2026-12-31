@@ -1,6 +1,7 @@
 # The website of Renegade
 
 This branch is <https://ts-dev-debug-v2.github.io/Renegade/>. The program itself is on the `main` branch.
+GitHub Pages serves `gh-pages`, so push both: `git push origin website website:gh-pages`.
 
 - `pages/` has what is on each page. After a change, `python build.py` puts them into their frame
 - `data/compatibility.json` has the tests of the developers. Those of everybody else are read from the
