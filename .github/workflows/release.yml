@@ -3,6 +3,8 @@ name: release
 on:
   push:
     tags: ["v*"]
+    # A branch such as release-v1.0.0 tries once more to publish a tag whose release failed.
+    branches: ["release-v*"]
 
 permissions:
   contents: write
@@ -13,15 +15,21 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      REF: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+      - run: echo "TAG=${REF#release-}" >> "$GITHUB_ENV"
+      # First, as it takes seconds, and the build takes minutes.
+      - name: Get the DirectX shader compiler
+        run: mkdir -p target/dxc && sh tools/dxc.sh target/dxc
       - run: rustup toolchain install 1.95.0-x86_64-pc-windows-gnu --profile minimal && rustup default 1.95.0-x86_64-pc-windows-gnu
       - run: sh tools/release.sh
       - name: Add the DirectX shader compiler
-        run: sh tools/dxc.sh "target/dist/renegade-${GITHUB_REF_NAME#v}-windows-x86_64"
+        run: cp -r target/dxc/. "target/dist/renegade-${TAG#v}-windows-x86_64/"
       - name: Pack
         run: |
-          version=${GITHUB_REF_NAME#v}
+          version=${TAG#v}
           name=renegade-$version-windows-x86_64
           cd target/dist
           7z a "$name.zip" "$name"
@@ -31,21 +39,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=${GITHUB_REF_NAME#v}
-          gh release create "$GITHUB_REF_NAME" target/dist/renegade-$version-windows-x86_64.zip* \
-            --title "Renegade $version" --notes-file "docs/releases/$GITHUB_REF_NAME.md" --verify-tag --latest
+          version=${TAG#v}
+          gh release create "$TAG" target/dist/renegade-$version-windows-x86_64.zip* \
+            --title "Renegade $version" --notes-file "docs/releases/$TAG.md" --verify-tag --latest
 
   # So that the forms on GitHub name the newest version.
   forms:
     needs: windows
     runs-on: ubuntu-latest
+    env:
+      REF: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with: { ref: main }
       - run: |
-          sh tools/version.sh "${GITHUB_REF_NAME#v}"
+          version=${REF#release-}
+          version=${version#v}
+          sh tools/version.sh "$version"
           git diff --quiet && exit 0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Name ${GITHUB_REF_NAME#v} in the forms"
+          git commit -am "Name $version in the forms"
           git push

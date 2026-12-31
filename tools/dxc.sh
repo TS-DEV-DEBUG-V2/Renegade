@@ -7,6 +7,9 @@ file=dxc_2026_11_26.zip
 sum=c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113
 to=$1
 [ -d "$to" ] || { echo "usage: tools/dxc.sh <folder> [zip]" >&2; exit 2; }
+for tool in curl sha256sum find mktemp basename; do
+    command -v $tool > /dev/null || { echo "::error::tools/dxc.sh needs $tool"; exit 1; }
+done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 zip=$2
@@ -17,7 +20,13 @@ fi
 # Nothing else than what was looked at gets into a release.
 echo "${DXC_SUM:-$sum}  $zip" | sha256sum -c - >&2
 mkdir "$work/all"
-unzip -q "$zip" -d "$work/all"
+# Windows has a tar that knows ZIP files. unzip is not everywhere, and only warns about how this one writes its folders.
+tar=$(cygpath "${SYSTEMROOT:-}" 2> /dev/null || true)/System32/tar.exe
+if [ -x "$tar" ]; then
+    "$tar" -xf "$(cygpath -w "$zip")" -C "$(cygpath -w "$work/all")"
+else
+    unzip -q "$zip" -d "$work/all" || [ $? = 1 ]
+fi
 for name in dxcompiler.dll dxil.dll; do
     found=$(find "$work/all" -ipath "*/x64/$name" | head -1)
     [ -n "$found" ] || { echo "there is no $name for x64 in $file" >&2; exit 1; }
