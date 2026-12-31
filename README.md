@@ -39,7 +39,7 @@ runs, and all graphics go through WebGPU.**
 
 > [!NOTE]
 > **Windows only for now, because of development.** Renegade is in early development and is only built and tested on
-> 64-bit Windows. Linux is planned next, and much of the code is ready for it. Expect bugs, missing features and games
+> 64-bit Windows. Linux is planned next, then Xbox Series X/S (dev mode), then Android, then maybe Mac and IOS, and much of the code is ready for it. Expect bugs, missing features and games
 > that do not start.
 
 ## Contents
