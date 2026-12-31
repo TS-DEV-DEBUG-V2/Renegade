@@ -96,9 +96,12 @@ impl Schedule {
     }
 
     /// A picture that should stay for `interval` had its turn. If it was late, the next one can come sooner to catch up.
-    pub fn passed(&mut self, interval: u32, catches_up: bool) {
+    /// Returns how many refreshes are lost for good.
+    pub fn passed(&mut self, interval: u32, catches_up: bool) -> u64 {
         let earliest = if catches_up { self.now.saturating_sub(Schedule::MOST) } else { self.now };
-        self.next = self.next.max(earliest) + interval as u64;
+        let lost = earliest.saturating_sub(self.next);
+        self.next += lost + interval as u64;
+        lost
     }
 }
 

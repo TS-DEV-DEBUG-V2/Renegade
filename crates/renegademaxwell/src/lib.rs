@@ -41,6 +41,7 @@ mod past;
 mod reader;
 pub mod render;
 pub mod shader;
+pub mod shown;
 mod three_d;
 pub mod tiling;
 mod two_d;

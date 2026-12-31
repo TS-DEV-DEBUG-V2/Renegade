@@ -31,6 +31,7 @@
 //! Effects and splitters have files of their own.
 
 pub(crate) mod kept;
+mod stretch;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -39,6 +40,7 @@ use std::time::{Duration, Instant};
 
 use renegadecpu::mem::Memory;
 
+use self::stretch::{Holds, Stretch};
 use super::effects::{self, Effect};
 use super::splitter::Splitters;
 use super::Simple;
@@ -76,6 +78,7 @@ type Frame<const N: usize> = [f32; N];
 pub struct Audio {
     pub speaker: Option<Speaker>,
     next: Option<Instant>,
+    stretch: Stretch,
     outputs: Vec<Weak<RefCell<Output>>>,
     renderers: Vec<Weak<RefCell<Renderer>>>,
 }
@@ -117,6 +120,10 @@ impl Process {
                     events.push(renderer.event);
                 }
             }
+            let (sum, added) = audio.stretch.add(&sum);
+            // The next step waits for as long as what was added plays.
+            let wait = Duration::from_secs(1) * added as u32 / RATE;
+            audio.next = audio.next.map(|next| next + wait);
             if let Some(speaker) = &mut audio.speaker {
                 let samples: Vec<i16> = sum.as_flattened().iter().map(|&s| s as i16).collect();
                 speaker(&samples);
@@ -124,6 +131,15 @@ impl Process {
             for event in events {
                 self.signal(Some(event));
             }
+        }
+    }
+
+    /// So many refreshes of the screen will never get a picture, because the program was late.
+    pub(crate) fn lose_refreshes(&mut self, count: u64) {
+        const SAMPLES: usize = RATE as usize / 60;
+        let audio = &mut self.system.audio;
+        if audio.renderers.iter().filter_map(Weak::upgrade).any(|r| r.borrow().holds.seen) {
+            audio.stretch.lose(count, SAMPLES);
         }
     }
 
@@ -540,6 +556,7 @@ struct Renderer {
     event: Object,
     limit: u32,
     steps: u64,
+    holds: Holds,
     voices: Vec<Voice>,
     /// How loud a channel of a voice is in each mix buffer.
     channels: Vec<[f32; MIX_BUFFERS]>,
@@ -573,6 +590,7 @@ impl Renderer {
             event,
             limit: 100,
             steps: 0,
+            holds: Holds::default(),
             voices: vec![Voice::default(); voices],
             channels: vec![[0.0; MIX_BUFFERS]; voices],
             mixes: Vec::new(),
@@ -588,6 +606,7 @@ impl Renderer {
         const HEADER: usize = 64;
         const POOL: usize = 32;
         const CHANNEL: usize = 0x70;
+        const IS_USED: usize = 100;
         const VOICE: usize = 0x170;
         const MIX: usize = 0x930;
         const SINK: usize = 0x140;
@@ -601,13 +620,16 @@ impl Renderer {
         at += pools;
         for i in 0..(channels / CHANNEL).min(self.voice_count) {
             let c = v.part(at + i * CHANNEL, CHANNEL);
-            if let Some(channel) = self.channels.get_mut(c.u32(0) as usize) {
+            // Those that nobody uses all say that they are the first one.
+            if let Some(channel) = self.channels.get_mut(c.u32(0) as usize).filter(|_| c.u8(IS_USED) != 0) {
                 *channel = std::array::from_fn(|m| c.f32(4 + m * 4));
             }
         }
         at += channels;
         for (i, voice) in self.voices.iter_mut().enumerate().take(voices / VOICE) {
+            let before = voice.state;
             voice.update(v.part(at + i * VOICE, VOICE));
+            self.holds.note(before, voice.state, self.steps);
         }
         at += voices;
         for (i, effect) in self.effects.iter_mut().enumerate().take(effects / effects::SIZE) {
@@ -1020,6 +1042,7 @@ mod tests {
         let channel = 80 + 128;
         put(&mut b, channel + 4, 1f32.to_bits());
         put(&mut b, channel + 8, 0.5f32.to_bits());
+        b[channel + 100] = 1;
         let voice = channel + 0x70;
         b[voice + 8..voice + 12].copy_from_slice(&[new as u8, 1, 0, format]);
         put(&mut b, voice + 12, rate);
@@ -1062,6 +1085,20 @@ mod tests {
         let answer = r.update(&wishes(PCM16, 48000, 300, false));
         let voice = Bytes(&answer);
         assert_eq!((voice.u64(64 + 64), voice.u32(64 + 64 + 8)), (300, 1), "played and consumed");
+    }
+
+    #[test]
+    fn unused_channels_change_nothing() {
+        let data = [48000, 240, 2, 0, 2, 1, 0].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+        let mut r = Renderer::new(&Request { data, ..Request::default() }, Object::Event(0)).unwrap();
+        let one = wishes(PCM16, 48000, 300, true);
+        let at = 64 + 16 + 4 * 32 + 0x70;
+        let mut both = [&one[..at], &[0; 0x70], &one[at..]].concat();
+        put(&mut both, 4 + 3 * 4, 2 * 0x70);
+        let total = both.len() as u32;
+        put(&mut both, 60, total);
+        r.update(&both);
+        assert_eq!(r.channels[0][..2], [1.0, 0.5]);
     }
 
     /// As later programs do: the voice goes through a splitter into a second mix, and only that mix is sent again.

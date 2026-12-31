@@ -116,12 +116,18 @@ fn color(number: u32) -> wgpu::Color {
     wgpu::Color { r: part(0.0), g: part(4.0), b: part(2.0), a: 0.75 }
 }
 
+/// Whether a target of this size can be the scene of a picture. Mirrors and shadows have other shapes. Some programs save
+/// time by drawing only every second column or line, and make up the others from the picture before.
+fn shows_the_scene(size: [u32; 2], picture: [u32; 2]) -> bool {
+    let shape = size[0] as f32 * picture[1] as f32 / (size[1] as f32 * picture[0] as f32);
+    [0.5, 1.0, 2.0].iter().any(|usual| (shape / usual - 1.0).abs() < 0.03)
+}
+
 /// Whether a draw is part of what a view shows.
 fn belongs(view: View, recipe: &DrawRecipe, count: u32, is_asked: bool, size: [u32; 2], picture: [u32; 2]) -> bool {
     let has_color = recipe.formats.iter().zip(&recipe.state.colors).any(|(f, c)| f.is_some() && c.mask != 0);
-    // Mirrors and shadows have other shapes, and smaller sizes.
-    let is_alike = (size[0] as f32 * picture[1] as f32 / (size[1] as f32 * picture[0] as f32) - 1.0).abs() < 0.02;
-    let is_large = size[0] * 2 > picture[0];
+    let is_alike = shows_the_scene(size, picture);
+    let is_large = size[0] * 3 >= picture[0] && size[1] * 3 >= picture[1];
     const FLAT: u32 = 6;
     if recipe.state.topology != Topology::Triangles || !is_alike {
         return false;
@@ -258,7 +264,8 @@ impl GpuRenderer {
 
     /// Puts the layer over a finished picture. `size` is what the program thinks that it has.
     pub(super) fn finish_view(&mut self, picture: &wgpu::Texture, size: [u32; 2]) {
-        self.views.size = Some((size, [picture.width(), picture.height()]));
+        let part = renegademaxwell::shown::part_of(size);
+        self.views.size = Some(([part[2], part[3]], [picture.width(), picture.height()]));
         self.views.draws = 0;
         let shown = self.views.shown;
         if !std::mem::take(&mut self.views.is_used) || !picture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
@@ -273,6 +280,8 @@ impl GpuRenderer {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&layer.color) }],
         });
         let to = picture.create_view(&Default::default());
+        let ratio = [picture.width() as f32 / size[0] as f32, picture.height() as f32 / size[1] as f32];
+        let [x, y, w, h] = std::array::from_fn(|i| part[i] as f32 * ratio[i % 2]);
         self.step(1, move |encoder| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("view"),
@@ -284,6 +293,7 @@ impl GpuRenderer {
                 ..Default::default()
             });
             pass.set_pipeline(&pipeline);
+            pass.set_viewport(x, y, w, h, 0.0, 1.0);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         });
@@ -417,4 +427,11 @@ impl Again {
 fn neighbors_have_different_colors() {
     let far = |a: wgpu::Color, b: wgpu::Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs();
     assert!((0..500).all(|i| far(color(i), color(i + 1)) > 0.5));
+}
+
+#[test]
+fn scenes_can_have_half_of_the_columns() {
+    let picture = [1600, 900];
+    assert!([[1600, 900], [1280, 720], [640, 720], [960, 544], [1280, 360]].iter().all(|&s| shows_the_scene(s, picture)));
+    assert!([[1024, 1024], [512, 256], [2048, 1024]].iter().all(|&s| !shows_the_scene(s, picture)));
 }

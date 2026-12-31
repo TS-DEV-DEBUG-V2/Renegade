@@ -306,7 +306,7 @@ impl Process {
         let display = &mut self.system.display;
         display.queued.pop_front();
         display.passed += 1;
-        display.schedule.passed(display.interval, pace::catches_up(display.interval));
+        let lost = display.schedule.passed(display.interval, pace::catches_up(display.interval));
         for slot in display.slots.iter_mut().filter(|s| s.state == SlotState::Shown) {
             slot.state = SlotState::Free;
         }
@@ -323,6 +323,9 @@ impl Process {
             self.system.display.shown += 1;
         }
         self.tell_of_free_buffers();
+        if lost != 0 {
+            self.lose_refreshes(lost);
+        }
         true
     }
 
@@ -356,6 +359,7 @@ impl Process {
         if let Some((image, [width, height])) = drawn {
             let (xs, ys) = shown_part((width as usize, height as usize), crop);
             let area = [xs.start, ys.start, xs.len(), ys.len()].map(|v| v as u32);
+            renegademaxwell::shown::set(area);
             frame.pixels.clear();
             (frame.width, frame.height, frame.image) = (area[2], area[3], Some(Shown { image, size: [width, height], area, mirrored }));
             return (frame, true);

@@ -31,17 +31,28 @@
 
 @group(0) @binding(0) var layer: texture_2d<f32>;
 
-@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+struct Place {
+    @builtin(position) at: vec4f,
+    // From 0 to 1 in the part of the picture that is shown.
+    @location(0) part: vec2f,
 }
 
-@fragment fn over(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    return textureLoad(layer, vec2u(at.xy), 0);
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> Place {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0;
+    return Place(vec4f(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0), corner);
+}
+
+fn there(place: Place) -> vec4f {
+    return textureLoad(layer, vec2u(place.part * vec2f(textureDimensions(layer))), 0);
+}
+
+@fragment fn over(place: Place) -> @location(0) vec4f {
+    return there(place);
 }
 
 // From black over blue, green and yellow to white, for things that were drawn up to ten times.
-@fragment fn heat(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    let much = saturate(textureLoad(layer, vec2u(at.xy), 0).r / 10.0);
+@fragment fn heat(place: Place) -> @location(0) vec4f {
+    let much = saturate(there(place).r / 10.0);
     let color = vec3f(smoothstep(0.35, 0.6, much), smoothstep(0.1, 0.6, much) - 0.7 * smoothstep(0.6, 0.85, much), smoothstep(0.0, 0.15, much) - smoothstep(0.2, 0.5, much));
     return vec4f(mix(color, vec3f(1.0), smoothstep(0.85, 1.0, much)), 1.0);
 }
