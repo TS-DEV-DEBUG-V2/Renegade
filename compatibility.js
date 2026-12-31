@@ -101,4 +101,13 @@ async function start() {
   update();
 }
 
+/** The form starts with the newest version filled in. */
+async function fill() {
+  const answer = await fetch("https://api.github.com/repos/TS-DEV-DEBUG-V2/Renegade/releases/latest");
+  if (!answer.ok) return;
+  const version = (await answer.json()).tag_name.replace(/^v/, "");
+  document.getElementById("add").href += `&renegade=${encodeURIComponent(version)}`;
+}
+
+fill().catch(() => {});
 start().catch(() => { document.getElementById("status").textContent = "The list could not be loaded. Reload the page to try again."; });
