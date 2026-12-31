@@ -34,6 +34,8 @@
 pub(crate) mod kept;
 mod places;
 #[cfg(test)]
+mod event_test;
+#[cfg(test)]
 mod film_test;
 
 use std::collections::{BTreeMap, HashMap};
@@ -177,6 +179,8 @@ struct Wait {
     event: Option<Object>,
     /// The syncpoint and value it waits for.
     fence: Option<(u32, u32)>,
+    /// It got there before anyone asked for the event.
+    is_early: bool,
 }
 
 #[derive(Clone)]
@@ -460,7 +464,7 @@ impl Nv {
                     _ => Some((a.get(12) & SLOT) as usize),
                 };
                 let Some(slot) = slot.filter(|&s| s < self.waits.len()) else { return BAD_PARAMETER };
-                self.waits[slot].fence = Some((id, value));
+                (self.waits[slot].fence, self.waits[slot].is_early) = (Some((id, value)), false);
                 a.set(12, 1 << 28 | id << 16 | slot as u32);
                 return TIMEOUT;
             }
@@ -621,7 +625,7 @@ impl Nv {
         let mut events = Vec::new();
         for wait in &mut self.waits {
             if wait.fence.is_some_and(|(id, value)| self.gpu.reached(id, value)) {
-                wait.fence = None;
+                (wait.fence, wait.is_early) = (None, wait.event.is_none());
                 events.extend(wait.event);
             }
         }
@@ -712,15 +716,19 @@ impl Service for Driver {
 
 fn event(p: &mut Process, fd: u32, number: u32) -> Option<Object> {
     let device = p.system.nv.device(fd)?;
+    if device == Device::Control {
+        // Newer programs mark the format in which the slot has 8 bits. The rest is the syncpoint that it waits for now, but
+        // a slot has the same event for all of them.
+        let slot = if number >> 28 & 1 != 0 { number & 0xff } else { number & 0xf } as usize;
+        let wait = *p.system.nv.waits.get(slot)?;
+        let event = wait.event.unwrap_or_else(|| p.new_event(wait.is_early));
+        p.system.nv.waits[slot].event = Some(event);
+        return Some(event);
+    }
     if let Some(&event) = p.system.nv.events.get(&(fd, number)) {
         return Some(event);
     }
     let event = p.new_event(false);
-    if device == Device::Control {
-        // Newer programs mark the format in which the slot has 8 bits.
-        let slot = if number >> 28 & 1 != 0 { number & 0xff } else { number & 0xf };
-        p.system.nv.waits.get_mut(slot as usize)?.event = Some(event);
-    }
     p.system.nv.events.insert((fd, number), event);
     Some(event)
 }

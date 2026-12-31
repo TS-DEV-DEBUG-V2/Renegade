@@ -48,6 +48,7 @@ pub(super) struct Buffers {
     pub later: later::Later,
     pub made: shared::Made,
     mixed: mixed::Mixed,
+    pub(super) windows: windows::Windows,
 }
 
 impl Buffers {
@@ -113,7 +114,7 @@ impl ThreeD {
     pub(super) fn storage(&mut self, host: &mut dyn Host, stages: &[(Stage, &Shader)], setup: &mut Vec<u8>) -> Vec<Storage> {
         const MOST: u32 = 1 << 28;
         self.storage.last.clear();
-        let mut all = Vec::new();
+        let mut wanted = Vec::new();
         for &(stage, shader) in stages {
             let (regions, writes) = (shader.regions(), shader.uses_storage().1);
             if regions.is_empty() && shader.uses_storage().0 {
@@ -125,14 +126,24 @@ impl ThreeD {
                 let at = ((word(1) as u64) << 32 | word(0) as u64) & 0xff_ffff_ffff;
                 let size = word(2).next_multiple_of(4);
                 let place = host.locate(at).filter(|_| at != 0 && at % 4 == 0 && size != 0 && size <= MOST);
-                let found = place.and_then(|place| self.buffer(host, at, place, size, writes));
-                let used = if found.is_some() { size } else { 0 };
-                [at as u32, used, 0, 0].iter().for_each(|v| setup.extend_from_slice(&v.to_le_bytes()));
-                if let Some(place) = place.filter(|_| found.is_some()) {
-                    self.storage.last.push((place, size, at));
-                }
-                all.push(found.unwrap_or(Storage { at: 0, size: 0, data: None, kept: None, parts: Vec::new() }));
+                wanted.push((at, place, size, writes));
             }
+        }
+        let places: Vec<_> = wanted.iter().map(|w| (w.1.unwrap_or(0), if w.1.is_some() { w.2 } else { 0 })).collect();
+        let mut all = Vec::new();
+        for (i, (mut at, place, mut size, writes)) in wanted.into_iter().enumerate() {
+            let place = place.map(|place| {
+                let window = self.window(host, (at, place, size), writes, &places, i);
+                (at, size) = (window.0, window.2);
+                window.1
+            });
+            let found = place.and_then(|place| self.buffer(host, at, place, size, writes));
+            let used = if found.is_some() { size } else { 0 };
+            [at as u32, used, 0, 0].iter().for_each(|v| setup.extend_from_slice(&v.to_le_bytes()));
+            if let Some(place) = place.filter(|_| found.is_some()) {
+                self.storage.last.push((place, size, at));
+            }
+            all.push(found.unwrap_or(Storage { at: 0, size: 0, data: None, kept: None, parts: Vec::new() }));
         }
         all
     }
@@ -250,7 +261,7 @@ impl ThreeD {
             self.storage.known.insert(place, (size, fingerprint::of(&data), None));
             let old = self.storage.copies.get(&place).map(|old| &old[..]);
             for (start, end) in merge::changes(old, &data) {
-                host.write(at + start as u64, &data[start..end]);
+                host.write_result(at + start as u64, &data[start..end]);
             }
             host.is_back(at, size as usize);
             self.storage.copies.insert(place, data);

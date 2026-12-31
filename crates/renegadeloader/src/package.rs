@@ -37,6 +37,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::data::{Data, Piece};
+use crate::dump;
 use crate::update::Patch;
 
 /// What a game consists of for the kernel.
@@ -205,8 +206,17 @@ const FOLDERS: [(&str, &str); 2] = [("exefs", "romfs"), ("0", "1")];
 
 /// The programs of a game that lies in a folder, and where its data would be.
 fn inside(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    plain(path).or_else(|| plain(&dump::game_in(path)?))
+}
+
+fn plain(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let found = FOLDERS.iter().find(|(programs, _)| path.join(programs).join("main.npdm").is_file())?;
     Some((path.join(found.0), path.join(found.1)))
+}
+
+/// Whether a game's programs are right in a folder, and not in one of the contents of a package.
+pub(crate) fn is_plain_game(path: &Path) -> bool {
+    plain(path).is_some()
 }
 
 /// Whether a folder has a game in it that `open_folder` takes.

@@ -56,6 +56,7 @@ mod mixed;
 pub mod repeat;
 mod packed;
 mod spread;
+mod sprites;
 mod rows;
 mod shared;
 mod sieve;
@@ -71,6 +72,7 @@ mod ranges;
 mod recorded;
 mod storage;
 mod vertices;
+mod windows;
 
 /// The last one is for compute jobs.
 const STAGES: usize = 6;
@@ -112,6 +114,7 @@ pub struct ThreeD {
     /// Which instance of a draw this is.
     instance: u32,
     repeating: Option<repeat::Repeating>,
+    sprites: sprites::Sprites,
     counted: counted::Counted,
     looked: looked::Looked,
     left_out: left_out::LeftOut,
@@ -230,7 +233,8 @@ impl ThreeD {
         let restart = (r[0x591] & 1 != 0 && indexed).then_some(r[0x592]);
         let has_grid = r[0x830] & 1 != 0;
         // Whether there are stages between vertices and pixels.
-        let has_middle = has_grid || r[0x840] & 1 != 0;
+        let sprite = self.sprite(r, host)?;
+        let has_middle = has_grid || r[0x840] & 1 != 0 || sprite.is_some();
         let (mut topology, mut corners) = (Topology::Triangles, 0);
         let known = if has_middle { None } else { Some(self.list(r, host, indexed)?) };
         let mut vertices = match known {
@@ -264,7 +268,11 @@ impl ThreeD {
         }
         let vertex = self.vertex_shader(r, host)?;
         let fragment = self.shader(r, host, Stage::Fragment, 0x850)?;
-        let middle = self.middle(r, host)?;
+        let is_sprite = sprite.is_some();
+        let middle = match sprite {
+            Some(sprite) => stages::Middle::Geometry(sprite),
+            None => self.middle(r, host)?,
+        };
         let mut stages = vec![(Stage::Vertex, &*vertex.1)];
         stages.extend(middle.stages());
         stages.push((Stage::Fragment, &*fragment.1));
@@ -374,6 +382,9 @@ impl ThreeD {
         }
         let description = if let stages::Middle::Geometry(g) = &middle { g.1.geometry } else { None };
         if let Some(description) = description {
+            if is_sprite {
+                indices.extend(sprites::words(r));
+            }
             storage.push(geometry::pulled(&indices, &vertices, self.instance));
             topology = description.topology;
             indices = (0..list.len() as u32 / corners * description.vertices()).collect();
@@ -395,6 +406,8 @@ impl ThreeD {
                 false => order.iter().map(color).collect::<Result<_, String>>()?,
             },
             cull: match (r[0x646] & 1, r[0x648]) {
+                // Points have no sides.
+                _ if is_sprite => None,
                 (0, _) => None,
                 (_, 0x404) => Some(Cull::Front),
                 (_, 0x405) => Some(Cull::Back),
@@ -403,7 +416,7 @@ impl ThreeD {
             // Surfaces that start at the bottom turn triangles around.
             front_is_clockwise: (r[0x647] == 0x900) != (r[0x4eb] & 0x10 != 0),
             // The hardware counts in halves.
-            bias: (r[0x372] & 1 != 0 && topology == Topology::Triangles).then(|| Bias {
+            bias: (r[0x372] & 1 != 0 && topology == Topology::Triangles && !is_sprite).then(|| Bias {
                 constant: (float(r, 0x56f) / 2.0).clamp(-1e9, 1e9) as i32,
                 slope: r[0x55b],
                 most: r[0x61f],

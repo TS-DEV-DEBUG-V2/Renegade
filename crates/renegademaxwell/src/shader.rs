@@ -51,6 +51,7 @@ mod points;
 mod quiet;
 mod rare;
 mod roots;
+mod sprites;
 mod switches;
 mod tessellation;
 mod video;
@@ -68,6 +69,7 @@ pub use images::{is_image, Image};
 pub use origin::{Origin, VERSION as ORIGINS};
 pub use pair::translate_pair;
 pub use points::Point;
+pub use sprites::{sprite_code, SPRITE_WORDS};
 pub use tessellation::{Grid, Tessellation, HEAD};
 
 /// Before the instructions.
@@ -229,6 +231,9 @@ type Known = HashMap<u8, Constant>;
 
 /// Translates a program. `code` starts with the header and may go on after the end.
 pub fn translate(stage: Stage, code: &[u8]) -> Result<Shader, String> {
+    if let Some(sprite) = sprites::sprite(code) {
+        return Ok(sprite);
+    }
     translate_after(stage, code, &Shader::default())
 }
 
@@ -1797,7 +1802,7 @@ impl Translator<'_> {
                     format!("({value} * position.w)")
                 }
             }
-            _ => return None,
+            _ => self.place_in_point(at)?,
         };
         if mode == MULTIPLY {
             let by = self.float(bits(w, 20, 8));

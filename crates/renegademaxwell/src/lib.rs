@@ -81,6 +81,10 @@ pub trait Host {
     fn sleep(&mut self, _at: u64, _size: usize, _is_coming: bool) -> bool {
         false
     }
+    /// Writes contents that such a range was waiting for. What the program wrote there in the meantime is newer.
+    fn write_result(&mut self, at: u64, data: &[u8]) -> bool {
+        self.write(at, data)
+    }
     /// The contents of such a range are in memory again.
     fn is_back(&mut self, _at: u64, _size: usize) {}
     /// The number of the picture that the program makes now, and whether nobody will see it.

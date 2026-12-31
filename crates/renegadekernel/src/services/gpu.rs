@@ -519,6 +519,15 @@ impl Host for Bus<'_> {
         self.piece(at, size).is_some_and(|from| self.memory.sleep(from, size as u64, is_coming))
     }
 
+    fn write_result(&mut self, at: u64, data: &[u8]) -> bool {
+        // Those in several pieces never sleep.
+        let Some(to) = self.piece(at, data.len()) else { return self.write(at, data) };
+        if let Some(renderer) = self.renderer {
+            renderer.written(to, data.len() as u64);
+        }
+        self.memory.write_result(to, data).is_ok()
+    }
+
     fn is_back(&mut self, at: u64, size: usize) {
         if let Some(from) = self.piece(at, size) {
             self.memory.is_back(from, size as u64);

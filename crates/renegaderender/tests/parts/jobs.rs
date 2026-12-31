@@ -43,11 +43,18 @@ pub fn launch(m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Ve
 }
 
 pub fn launch_on(channel: &mut Channel, m: &mut Machine, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)], semaphore: bool) {
+    launch_at(channel, m, BUFFER, code, groups, after, semaphore);
+}
+
+/// The same with the storage somewhere else.
+pub fn launch_at(
+    channel: &mut Channel, m: &mut Machine, buffer: u64, code: &[u64], groups: [u32; 3], after: &[(u32, Vec<u32>)], semaphore: bool,
+) {
     const DATA: u32 = 0x100;
     // Without a header.
     m.write(CODE, &shader(&[], code)[80..]);
     // The first storage buffer, where drivers put it.
-    let place: Vec<u8> = [BUFFER as u32, 0, DATA].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let place: Vec<u8> = [buffer as u32, 0, DATA].iter().flat_map(|v| v.to_le_bytes()).collect();
     m.write(CONSTANTS + 0x40, &place);
     let mut job = [0u32; 64];
     job[12] = groups[0];

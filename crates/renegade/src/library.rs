@@ -33,7 +33,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use renegadeloader::package::{self, PackageError};
-use renegadeloader::{addon, update};
+use renegadeloader::{addon, dump, update};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
@@ -74,7 +74,7 @@ fn visit(folder: &Path, depth: usize, found: &mut Vec<Program>) {
         return;
     }
     if package::is_game_folder(folder) {
-        found.push(describe(folder, "Game", 0, None));
+        found.push(unpacked(folder));
         return;
     }
     // Folders that cannot be read have nothing to show.
@@ -93,6 +93,18 @@ fn visit(folder: &Path, depth: usize, found: &mut Vec<Program>) {
             found.extend(file(&path, size));
         }
     }
+}
+
+/// A game in a folder. Parts of a whole package that are chosen on their own stand for all of it.
+fn unpacked(folder: &Path) -> Program {
+    let folder = dump::package_of(folder).unwrap_or(folder);
+    let mut program = describe(folder, "Game", 0, None);
+    let Some(shown) = dump::shown(folder) else { return program };
+    if let Some(title) = shown.title {
+        (program.name, program.author, program.version) = (title.name, title.author, title.version);
+    }
+    program.cover = program.cover.or_else(|| decode(&shown.icon?));
+    program
 }
 
 fn file(path: &Path, size: u64) -> Option<Program> {
@@ -144,6 +156,12 @@ pub fn name_of(path: &Path) -> String {
         }
     }
     name
+}
+
+/// The name that a game in a folder tells itself, or else the one of its file or folder.
+pub fn shown_name(path: &Path) -> String {
+    let told = if path.is_dir() { dump::shown(path) } else { None };
+    told.and_then(|s| s.title).map_or_else(|| name_of(path), |t| t.name)
 }
 
 fn describe(path: &Path, kind: &'static str, size: u64, problem: Option<String>) -> Program {

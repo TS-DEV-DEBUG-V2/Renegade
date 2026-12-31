@@ -32,6 +32,7 @@
 
 pub mod addon;
 pub mod data;
+pub mod dump;
 mod lz4;
 pub mod mods;
 pub mod package;
@@ -101,15 +102,22 @@ fn asset(file: &[u8], which: usize) -> Option<&[u8]> {
 
 /// The title of an NRO file.
 pub fn title(file: &[u8]) -> Option<Title> {
+    title_in(asset(file, 1)?)
+}
+
+/// The title in a `control.nacp`: the first of the languages that has one.
+fn title_in(control: &[u8]) -> Option<Title> {
     const VERSION: usize = 0x3060;
-    let control = asset(file, 1)?;
+    const LANGUAGES: usize = 16;
+    const LANGUAGE_SIZE: usize = 0x300;
     let text = |at: usize, size: usize| {
         let bytes = control.get(at..at + size)?;
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(size);
         Some(String::from_utf8_lossy(&bytes[..end]).trim().to_string())
     };
-    let title = Title { name: text(0, 0x200)?, author: text(0x200, 0x100)?, version: text(VERSION, 0x10)? };
-    (!title.name.is_empty()).then_some(title)
+    let language = |i: usize| Some((text(i, 0x200)?, text(i + 0x200, 0x100)?));
+    let (name, author) = (0..LANGUAGES).filter_map(|i| language(i * LANGUAGE_SIZE)).find(|t| !t.0.is_empty())?;
+    Some(Title { name, author, version: text(VERSION, 0x10)? })
 }
 
 /// The picture of an NRO file, as a JPEG file.

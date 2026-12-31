@@ -34,6 +34,8 @@
 //!
 //! What fetches the contents uses `read_behind` and `write_behind`, which do not call.
 
+mod early;
+
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -62,6 +64,7 @@ struct Results {
     /// Ends by starts, and how many times the contents are on their way.
     all: BTreeMap<u64, (u64, u32)>,
     longest: u64,
+    early: early::Early,
     /// By page, since when.
     misses: FxHashMap<u64, (u32, Instant)>,
     /// Pages that are not allowed to sleep, as they are used too much.
@@ -87,6 +90,7 @@ impl Results {
         let gone: Vec<_> = self.all.range(start..to).filter(|(_, r)| from < r.0).map(|r| *r.0).collect();
         for start in gone {
             self.all.remove(&start);
+            self.early.forget(start);
         }
     }
 
@@ -295,6 +299,7 @@ impl Memory {
         result.1 = result.1.saturating_sub(1);
         if result.1 == 0 && result.0 <= addr + size {
             results.all.remove(&addr);
+            results.early.forget(addr);
             self.tables.asleep.arrived.notify_all();
         }
     }

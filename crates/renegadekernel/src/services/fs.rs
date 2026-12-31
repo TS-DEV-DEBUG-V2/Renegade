@@ -351,9 +351,16 @@ impl Service for Storage {
                 if from.checked_add(size).is_none_or(|end| end > self.data.size()) {
                     return Err(OUT_OF_RANGE);
                 }
-                let last = at.checked_add(size.max(1) - 1).ok_or(result::INVALID_ADDRESS)?;
+                // Film players do this at the end of a file, without a place to read to.
+                if size == 0 {
+                    return Ok(());
+                }
+                let last = at.checked_add(size - 1).ok_or(result::INVALID_ADDRESS)?;
                 for place in [at, last] {
-                    p.mem.read::<1>(place).map_err(|_| result::INVALID_ADDRESS)?;
+                    p.mem.read::<1>(place).map_err(|_| {
+                        renegadelog::warn!(Files, "Cannot read {size:#x} bytes at {from:#x} to {at:#x}");
+                        result::INVALID_ADDRESS
+                    })?;
                 }
                 // The other cores do not have to wait for the disk.
                 let (data, mem) = (self.data.clone(), p.mem.clone());

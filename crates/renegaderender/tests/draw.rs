@@ -51,8 +51,12 @@ mod patches;
 mod rare;
 #[path = "parts/shapes.rs"]
 mod shapes;
+#[path = "parts/sprites.rs"]
+mod sprites;
 #[path = "parts/stages.rs"]
 mod stages;
+#[path = "parts/windows.rs"]
+mod windows;
 
 const TARGET: u64 = 0x1_0000;
 const CODE: u64 = 0x2_0000;

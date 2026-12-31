@@ -456,7 +456,7 @@ impl App {
         }
         self.games += 1;
         let number = self.games;
-        let title = library::name_of(&path);
+        let title = library::shown_name(&path);
         self.saved.enter(crate::own::key(&path));
         let settings = &self.saved.settings;
         VOLUME.store(settings.volume, Ordering::Relaxed);
@@ -1090,7 +1090,7 @@ impl ApplicationHandler<Event> for App {
         match direct {
             Some((path, card)) => {
                 if let Some(screen) = &mut self.screen {
-                    screen.shell.start(library::name_of(&path));
+                    screen.shell.start(library::shown_name(&path));
                 }
                 self.play(path, card);
             }

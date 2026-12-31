@@ -190,7 +190,8 @@ pub(super) fn stage(vertex: &Shader, geometry: &Shader, passed: &BTreeSet<u32>, 
     emit += &hand_over(passed, geometry.writes.contains(&LAYER));
     emit += "kept[n] = q; strips[n] = strip;\nif (n == 0u) { is_odd = ((emitted - strip_start) & 1u) != 0u; } }\n";
     emit += "emitted += 1u; }";
-    let body = geometry.body.replace(EMIT, &emit).replace(CUT, "strip += 1u; strip_start = emitted;");
+    let own = sprites::fill(&geometry.body, &names, passed);
+    let body = own.replace(EMIT, &emit).replace(CUT, "strip += 1u; strip_start = emitted;");
     w += &body.replace(EXIT, "return;");
     w += "}\n";
 

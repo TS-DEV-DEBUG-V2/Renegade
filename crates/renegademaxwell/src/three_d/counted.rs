@@ -47,6 +47,11 @@ impl Counted {
         std::mem::replace(&mut self.at, next)
     }
 
+    /// Whether only the GPU knows how often the draw that is being made happens.
+    pub fn has_number(&self) -> bool {
+        self.at.is_some()
+    }
+
     /// Whether the draw that is being made cannot be done without the number.
     pub fn cannot(&mut self) -> bool {
         self.is_needed = self.at.is_some();

@@ -145,6 +145,11 @@ impl Memory {
     /// Writes as the guest would, honouring permissions. Nothing is written if any page faults.
     #[cold]
     pub fn write_bytes(&self, addr: u64, data: &[u8]) -> Result<(), Fault> {
+        if self.tables.asleep.has_any(addr, data.len()) {
+            if let Some(done) = self.write_early(addr, data) {
+                return done;
+            }
+        }
         self.needs(addr, data.len());
         self.space().store(addr, data, true)
     }
