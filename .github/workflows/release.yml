@@ -34,3 +34,18 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           gh release create "$GITHUB_REF_NAME" target/dist/renegade-$version-windows-x86_64.zip* \
             --title "Renegade $version" --notes-file "docs/releases/$GITHUB_REF_NAME.md" --verify-tag --latest
+
+  # So that the forms on GitHub name the newest version.
+  forms:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - run: |
+          sh tools/version.sh "${GITHUB_REF_NAME#v}"
+          git diff --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Name ${GITHUB_REF_NAME#v} in the forms"
+          git push
