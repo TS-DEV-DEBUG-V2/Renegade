@@ -974,7 +974,7 @@ fn device(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u
     const TV: &str = "AudioTvOutput";
     const NAMES: [&str; 3] = ["AudioStereoJackOutput", "AudioBuiltInSpeakerOutput", TV];
     match request.command {
-        0 | 6 => reply.u32(write_names(p, request.output(0), &NAMES)),
+        0 | 6 | 14 => reply.u32(write_names(p, request.output(0), &NAMES)),
         1 | 7 => {}
         2 | 8 => reply.u32(1f32.to_bits()),
         3 | 10 | 13 => {

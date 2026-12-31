@@ -618,9 +618,10 @@ impl Process {
             13 => own((1 << mem::ADDR_BITS) - 0x800_0000),
             14 => own(STACK_REGION.0),
             15 => own(STACK_REGION.1),
-            // No system resource is used, and there is no exception context.
+            // None of the system resource is used.
             16 => own(self.system_resource),
-            17 | 20 | 28 => own(0),
+            17 | 28 => own(0),
+            20 => own(crate::EXCEPTIONS),
             // Time that nothing ran, and that a thread ran. Nobody counts.
             10 => Ok(0),
             25 | 0xf000_0002 => self.thread(handle).map(|_| crate::ticks()).ok_or(INVALID_HANDLE),

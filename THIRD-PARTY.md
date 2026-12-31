@@ -3,7 +3,11 @@
 The Renegade program contains these libraries. Many thanks to everyone who works on them. Each stays under its own license,
 which can be read in full in its repository.
 
-139 libraries, listed by `cargo tree` for Windows:
+Releases for Windows also bring `dxcompiler.dll` and `dxil.dll` of Microsoft's
+[DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler), unchanged from its official release. Its licenses are in
+the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they are the right ones.
+
+146 libraries, listed by `cargo tree` for Windows:
 
 | Library | Version | License |
 | --- | --- | --- |
@@ -90,6 +94,12 @@ which can be read in full in its repository.
 | [rustc-hash](https://github.com/rust-lang-nursery/rustc-hash) | 1.1.0 | Apache-2.0/MIT |
 | [rustc-hash](https://github.com/rust-lang/rustc-hash) | 2.1.5 | Apache-2.0 OR MIT |
 | [rustversion](https://github.com/dtolnay/rustversion) | 1.0.23 | MIT OR Apache-2.0 |
+| [rusty_h264-accel](https://github.com/remade-with-rust/rusty_h264) | 1.0.0 | BSD-2-Clause |
+| [rusty_h264-common](https://github.com/remade-with-rust/rusty_h264) | 1.0.0 | BSD-2-Clause |
+| [rusty_h264-decoder](https://github.com/remade-with-rust/rusty_h264) | 1.0.0 | BSD-2-Clause |
+| [rusty_h265](https://github.com/Remade-With-Rust/rusty_h265) | 1.0.0 | Apache-2.0 |
+| [rusty_h265-accel](https://github.com/Remade-With-Rust/rusty_h265) | 1.0.0 | Apache-2.0 |
+| [rusty_vp9](https://github.com/Remade-With-Rust/remade_ffmpeg_rs) | 0.4.0 | Apache-2.0 |
 | [safe_arch](https://github.com/Lokathor/safe_arch) | 0.7.4 | Zlib OR Apache-2.0 OR MIT |
 | [scopeguard](https://github.com/bluss/scopeguard) | 1.2.0 | MIT OR Apache-2.0 |
 | [serde](https://github.com/serde-rs/serde) | 1.0.230 | MIT OR Apache-2.0 |
@@ -121,6 +131,7 @@ which can be read in full in its repository.
 | [unicode-xid](https://github.com/unicode-rs/unicode-xid) | 0.2.6 | MIT OR Apache-2.0 |
 | [uuid](https://github.com/uuid-rs/uuid) | 1.30.0 | Apache-2.0 OR MIT |
 | [vec_map](https://github.com/contain-rs/vec-map) | 0.8.2 | MIT/Apache-2.0 |
+| [vp8-decoder](https://github.com/AlakazamLabs/vp8) | 0.1.3 | (MIT OR Apache-2.0) AND BSD-3-Clause |
 | [web-time](https://github.com/daxpedda/web-time) | 1.1.0 | MIT OR Apache-2.0 |
 | [wgpu](https://github.com/gfx-rs/wgpu) | 24.0.5 | MIT OR Apache-2.0 |
 | [wgpu-core](https://github.com/gfx-rs/wgpu) | 24.0.5 | MIT OR Apache-2.0 |
@@ -149,6 +160,12 @@ which can be read in full in its repository.
 
 The menus also use the fonts that come with egui: Ubuntu Light (UFL 1.0), Hack (MIT and Bitstream Vera), Noto Emoji (OFL 1.1)
 and emoji-icon-font (MIT).
+
+## Libraries with changes
+
+These are in `vendor`, each with its license and a `RENEGADE.md` that says what is different: `wgpu-hal`, `rusty_h264-decoder`,
+`rusty_h265` and `rusty_vp9`. `vp8-decoder` is used as it is. It contains code that follows the VP8 reference of Google, under the
+BSD-3-Clause license in its `NOTICE`.
 
 ## Code and data from others
 

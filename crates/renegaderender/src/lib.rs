@@ -31,6 +31,8 @@
 
 mod ahead;
 mod colors;
+mod compilers;
+mod debug;
 mod filter;
 mod frames;
 mod fsr;
@@ -45,9 +47,10 @@ mod tweaks;
 pub use frames::{Frames, Method, MOST_TIMES};
 pub use ahead::{texture_of, AheadRenderer};
 pub use colors::Colors;
+pub use debug::{set_view, View};
 pub use filter::Filter;
 pub use hosts::{available, backends, choose, Api};
-pub use tweaks::{set_anisotropy, set_skips};
+pub use tweaks::{set_anisotropy, set_new_shaders, NewShaders};
 pub use present::Presenter;
 pub use render::{building, Building, open, set_resolution, Builder, Gpu, GpuRenderer};
 pub use wgpu;

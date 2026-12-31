@@ -42,6 +42,17 @@ pub(super) fn part([width, height]: [u32; 2], whole: [u32; 2], format: Format) -
     (is_part && whole[0] - width < block && whole[1] - height < BLOCK).then_some([width, height])
 }
 
+/// Whether what was drawn on a target can be read in this format. Something else is there now if pixels have another size.
+pub(crate) fn is_like(target: &Target, format: Format) -> bool {
+    format.block() == 1 && target.format.bytes() == format.bytes()
+}
+
+/// Whether it can be one size of a texture, or one of its layers.
+pub(crate) fn is_part_like(target: &Target, size: [u32; 2], format: Format) -> bool {
+    let whole = [target.width, target.height];
+    is_like(target, format) && (size == whole || part(size, whole, format).is_some())
+}
+
 impl GpuRenderer {
     /// The same picture in a new target that is a little narrower or wider than before.
     pub(super) fn carry_over(&mut self, old: Surface) {
@@ -64,6 +75,15 @@ impl GpuRenderer {
             encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), size);
         });
     }
+}
+
+#[test]
+fn other_pictures_are_no_parts() {
+    let target = |width, height, format| Target { at: 0, width, height, format };
+    assert!(is_part_like(&target(280, 168, Format::R8), [280, 168], Format::R8));
+    assert!(!is_part_like(&target(384, 216, Format::Rgba16Float), [280, 168], Format::R8));
+    assert!(!is_part_like(&target(320, 180, Format::R8), [140, 84], Format::R8));
+    assert!(is_like(&target(8, 8, Format::Rgba8Srgb), Format::Rgba8) && !is_like(&target(8, 8, Format::Rgba8), Format::R8));
 }
 
 #[test]

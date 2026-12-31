@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested with Renegade 0.5.0 on Windows 10, with a GeForce GTX 1660.
+Tested with Renegade 1.0.0 on Windows 10, with a GeForce GTX 1660.
 
 🟢 playable or does its job · 🟡 starts, but is incomplete, slow or not tested further · 🔴 does not start · ⚪ not tried yet
 
@@ -8,9 +8,9 @@ Tested with Renegade 0.5.0 on Windows 10, with a GeForce GTX 1660.
 
 | Game | State | Notes |
 | --- | --- | --- |
-| Pokémon Violet | 🟡 | Title, making a character, the story, films, home, and the start of the open world at 25 to 30 FPS. Slower where many people stand together. Saving works. What comes later is not tested |
+| Pokémon Violet | 🟡 | Title, making a character, the story, films, home, and the start of the open world at 25 to 30 FPS, also in the village of Cabo Poco. Slower where many people stand together. Saving works. What comes later is not tested |
 | Balatro | 🟡 | The first commercial game to boot. Loads in about 15 seconds. Intro and main menu are drawn correctly, mostly at 60 FPS. Ingame works, too |
-| Super Mario Bros. Wonder | ⚪ | The goal. Not tried yet |
+| Super Mario Bros. Wonder | 🟡 | Title, choosing a character, and the first level, at about 44 FPS on average with short stops while it loads. What comes later is not tested |
 
 ## Homebrew
 

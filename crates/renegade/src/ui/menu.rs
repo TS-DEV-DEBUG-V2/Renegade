@@ -38,7 +38,7 @@ use crate::settings::Settings;
 use crate::states::Step;
 use crate::ui::controls::{Controls, Held};
 use crate::ui::logo::Logo;
-use crate::ui::{looks, rows};
+use crate::ui::{debug, looks, rows};
 use crate::ui::theme::{self, DIM, LINE, PANEL, RED};
 
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
@@ -238,7 +238,7 @@ impl Menu {
                 let area = egui::ScrollArea::vertical().auto_shrink(false);
                 area.show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    let changed = while_playing(ui, settings);
+                    let changed = while_playing(ui, settings) | debug::show(ui, settings);
                     theme::keep_focus_visible(ui);
                     changed
                 })

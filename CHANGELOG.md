@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.0.0 - 2026-12-31
+
+The first full release: films for the video chip, DirectX 12 next to Vulkan, and all that Pokémon Violet's islands were missing
+
+### Added
+
+- **Films for the console's video chip**: H.264, H.265 with 8 and 10 bits, VP9 and VP8, and the converter that gives them their colors
+- **A website** with the download, guides, and a list of what runs that everybody can add to
+- **Favorites**, which come first in the library, and a page that tells how much room prepared shaders and code take, and clears them
+- **Tell others how it runs**: the options of a game open a form on GitHub that has the game and your computer in it already
+- **Updates, add-ons and mods** can be added, turned on and turned off in the options of a game. Mods can be ZIP files
+- **Saves** can be brought from Ryujinx, Yuzu, Eden and similar emulators, from folders and from ZIP files, and exported
+- **Settings for one game**, which count instead of the usual ones
+- **Debug views**: boxes around everything that is drawn, wires, how often each pixel is drawn, and a color for each draw
+- Microsoft's shader compiler for DirectX 12 comes with Renegade, so that large shaders work on every computer
+
+### Faster
+
+- The village of Cabo Poco in Pokémon Violet, with about 1,400 draws, went from 20 to 28 FPS with Vulkan and from 10 to 25 with
+  DirectX 12: far fewer submissions to the driver, bind groups that fit again in the next picture, and nobody waits for the end
+  of a picture any more
+- Super Mario Bros. Wonder has far fewer stutters, as large textures are unpacked by several threads
+- New shaders are compiled in the background while the game goes on, and those that a picture waits for come first
+- Shaders that were seen once are kept when Renegade gets updated, in every game
+- With DirectX 12, compiled shaders are kept, too. The second start of Pokémon Violet takes 3 seconds for them instead of 48
+
+### Fixed
+
+- With DirectX 12, people in Pokémon Violet had green hair, white skin and dark clothes, as stencils were read as empty
+- Renegade could hang instead of closing
+- Renegade could crash when graphics drivers were unloaded while they were still at work
+- Pokémon Violet's palms, hedges, fences and many trees were missing
+- Super Mario Bros. Wonder turned dark after some steps, as new textures were mistaken for old pictures in the same memory
+
 ## 0.5.0 - 2026-12-31
 
 The open world of Pokémon Violet at 25 to 30 FPS, close to the 30 of the console

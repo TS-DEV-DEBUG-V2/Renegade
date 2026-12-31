@@ -2,7 +2,7 @@
 
 ## Which versions get fixes
 
-Renegade is in early development, and only the newest release gets fixes.
+Only the newest release gets fixes.
 
 | Version | Fixes |
 | --- | --- |

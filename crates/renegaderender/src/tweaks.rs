@@ -29,24 +29,36 @@
 
 //! Choices for how pictures are drawn that go against what programs ask for. They count at once.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 /// 0 leaves it to the program.
 static ANISOTROPY: AtomicU32 = AtomicU32::new(0);
-static SKIPS: AtomicBool = AtomicBool::new(false);
+static NEW_SHADERS: AtomicU8 = AtomicU8::new(NewShaders::Smart as u8);
+
+/// What happens to things whose shaders are still being compiled.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum NewShaders {
+    /// The game waits for all of them.
+    Wait,
+    /// Things that are drawn again soon anyway are left out until then, and the game waits for the others.
+    #[default]
+    Smart,
+    /// Everything is left out until then, even what is only drawn once.
+    Skip,
+}
 
 /// How many samples textures get at most where they are seen at an angle, or 0 for what the program wants.
 pub fn set_anisotropy(samples: u32) {
     ANISOTROPY.store(samples.min(16), Ordering::Relaxed);
 }
 
-/// Whether things whose shaders are still being compiled are left out until then, instead of waiting for them.
-pub fn set_skips(skips: bool) {
-    SKIPS.store(skips, Ordering::Relaxed);
+pub fn set_new_shaders(what: NewShaders) {
+    NEW_SHADERS.store(what as u8, Ordering::Relaxed);
 }
 
-pub(crate) fn skips() -> bool {
-    SKIPS.load(Ordering::Relaxed)
+pub(crate) fn new_shaders() -> NewShaders {
+    let all = [NewShaders::Wait, NewShaders::Smart, NewShaders::Skip];
+    all[NEW_SHADERS.load(Ordering::Relaxed) as usize % all.len()]
 }
 
 /// What a sampler gets that asks for this. Only those that are smooth in every way can have more.

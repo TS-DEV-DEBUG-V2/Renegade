@@ -104,8 +104,16 @@ impl Mark {
 
 /// Opens the page in the browser that the host uses for all pages.
 pub fn open() -> std::io::Result<()> {
-    let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
-    std::process::Command::new(program).arg(PAGE).spawn().map(drop)
+    open_page(PAGE)
+}
+
+/// The same for any page. The explorer would take addresses with fields for folders, so something else opens them.
+pub fn open_page(address: &str) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(if cfg!(windows) { "rundll32" } else { "xdg-open" });
+    if cfg!(windows) {
+        command.arg("url.dll,FileProtocolHandler");
+    }
+    command.arg(address).spawn().map(drop)
 }
 
 #[cfg(test)]

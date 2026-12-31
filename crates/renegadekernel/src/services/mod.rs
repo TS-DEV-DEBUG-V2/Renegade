@@ -70,6 +70,8 @@ mod turns;
 pub mod users;
 pub mod vibration;
 mod video;
+mod films;
+mod wordlist;
 mod words;
 
 use std::cell::RefCell;
@@ -219,6 +221,7 @@ fn open(name: &str, reply: &mut Reply) -> bool {
         "prepo:u" | "prepo:a" | "prepo:s" => reply.service(Simple { name: "prepo", run: retail::play_reports }),
         "friend:u" | "friend:a" => reply.service(Simple { name: "friend", run: retail::friends }),
         "ngct:u" | "ngct:s" => reply.service(Simple { name: "ngct", run: words::filter }),
+        "ngc:u" => reply.service(Simple { name: "ngc", run: wordlist::root }),
         "hidbus" => reply.service(Simple { name: "hidbus", run: attached::root }),
         "olsc:u" => reply.service(Simple { name: "olsc", run: cloud::root }),
         "csrng" => reply.service(Simple { name: "csrng", run: device::random }),

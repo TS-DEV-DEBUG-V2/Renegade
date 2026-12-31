@@ -87,6 +87,15 @@ fn letter(name: char) -> &'static [&'static [Point]] {
         '<' => &[&[(7., 1.), (7., 9.), (1., 5.)]],
         '>' => &[&[(1., 1.), (1., 9.), (7., 5.)]],
         'h' => &[&[(1., 0.5), (3.2, 0.5), (3.2, 3.2), (4.8, 3.2), (4.8, 0.5), (7., 0.5), (7., 5.), (8., 5.), (4., 9.5), (0., 5.), (1., 5.)]],
+        // Arrows to the corners, and a stick seen from above.
+        '1' => &[&[(8., 9.), (0.5, 9.), (8., 1.5)]],
+        '2' => &[&[(8., 1.), (8., 8.5), (0.5, 1.)]],
+        '3' => &[&[(0., 1.), (7.5, 1.), (0., 8.5)]],
+        '4' => &[&[(0., 9.), (0., 1.5), (7.5, 9.)]],
+        'o' => &[
+            &[(8., 5.), (7.5, 7.), (6., 8.5), (4., 9.), (2., 8.5), (0.5, 7.), (0., 5.), (0.5, 3.), (2., 1.5), (4., 1.), (6., 1.5), (7.5, 3.)],
+            &[(7., 5.), (6.6, 6.5), (5.5, 7.6), (4., 8.), (2.5, 7.6), (1.4, 6.5), (1., 5.), (1.4, 3.5), (2.5, 2.4), (4., 2.), (5.5, 2.4), (6.6, 3.5)],
+        ],
         // A gear, a page with lines, and a check mark.
         'g' => &[
             &[
@@ -121,7 +130,7 @@ enum Frame {
 }
 
 /// Each symbol, and the codes it has. The console's font has most of them in two styles.
-const SYMBOLS: [(&str, Frame, &[u16]); 28] = [
+const SYMBOLS: [(&str, Frame, &[u16]); 33] = [
     ("A", Frame::Round, &[0xe0a0, 0xe0e0]),
     ("B", Frame::Round, &[0xe0a1, 0xe0e1]),
     ("X", Frame::Round, &[0xe0a2, 0xe0e2]),
@@ -144,10 +153,15 @@ const SYMBOLS: [(&str, Frame, &[u16]); 28] = [
     ("R", Frame::Round, &[0xe0c2, 0xe102, 0xe105]),
     ("g", Frame::None, &[0xe130]),
     ("s", Frame::None, &[0xe139]),
-    ("^", Frame::None, &[0xe147]),
-    ("v", Frame::None, &[0xe148]),
-    ("<", Frame::None, &[0xe149]),
-    (">", Frame::None, &[0xe14a]),
+    ("^", Frame::None, &[0xe092, 0xe147]),
+    ("v", Frame::None, &[0xe093, 0xe148]),
+    ("<", Frame::None, &[0xe091, 0xe149]),
+    (">", Frame::None, &[0xe090, 0xe14a]),
+    ("1", Frame::None, &[0xe094]),
+    ("2", Frame::None, &[0xe095]),
+    ("3", Frame::None, &[0xe096]),
+    ("4", Frame::None, &[0xe097]),
+    ("o", Frame::Round, &[0xe0c0, 0xe100, 0xe103]),
     ("c", Frame::None, &[0xe14b]),
     ("", Frame::None, &[0x20]),
 ];
@@ -263,6 +277,36 @@ fn checksum(data: &[u8]) -> u32 {
     data.chunks(4).fold(0u32, |sum, b| sum.wrapping_add(word(b)))
 }
 
+/// What the font is called. Some programs refuse fonts without names.
+fn naming() -> Vec<u8> {
+    const NAMES: [(i32, &str); 5] =
+        [(1, "Renegade Symbols"), (2, "Regular"), (3, "Renegade Symbols"), (4, "Renegade Symbols"), (6, "RenegadeSymbols")];
+    let mut table = words(&[0, NAMES.len() as i32, 6 + NAMES.len() as i32 * 12]);
+    let mut text = Vec::new();
+    for (number, name) in NAMES {
+        // For Windows, in English.
+        table.extend(words(&[3, 1, 0x409, number, name.len() as i32 * 2, text.len() as i32]));
+        text.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+    }
+    table.extend(text);
+    table
+}
+
+/// Weight, sizes and which codes there are, for Windows and everybody who reads the same.
+fn measures(first: u16, last: u16) -> Vec<u8> {
+    let (em, ascent, descent) = (EM as i32, ASCENT as i32, DESCENT as i32);
+    let mut out = words(&[1, em, 400, 5, 0]);
+    // Small and raised letters, a line through them, and no family.
+    out.extend(words(&[em / 2, em / 2, 0, 0, em / 2, em / 2, 0, em / 2, 50, 300, 0]));
+    out.extend([0; 10]);
+    // The range for codes of one's own, which is bit 60.
+    out.extend([0u32, 1 << 28, 0, 0].iter().flat_map(|v| v.to_be_bytes()));
+    out.extend(b"RNGD");
+    out.extend(words(&[0x40, first as i32, last as i32, ascent, descent, 0, ascent, -descent]));
+    out.extend([1u32, 0].iter().flat_map(|v| v.to_be_bytes()));
+    out
+}
+
 /// The whole font as a TrueType file.
 pub fn font() -> Vec<u8> {
     // The first glyph stands for everything that is not there.
@@ -292,7 +336,9 @@ pub fn font() -> Vec<u8> {
     let mut names = words(&[3, 0]);
     names.extend([0; 28]);
     let widths = (0..count).flat_map(|_| words(&[em, 0])).collect();
-    let tables: [(&[u8; 4], Vec<u8>); 8] = [
+    let ends = (map[0].0, map[map.len() - 1].0);
+    let tables: [(&[u8; 4], Vec<u8>); 10] = [
+        (b"OS/2", measures(ends.0, ends.1)),
         (b"cmap", codes(&map)),
         (b"glyf", glyphs.concat()),
         (b"head", head),
@@ -300,9 +346,10 @@ pub fn font() -> Vec<u8> {
         (b"hmtx", widths),
         (b"loca", places),
         (b"maxp", most),
+        (b"name", naming()),
         (b"post", names),
     ];
-    let mut out = [words(&version), words(&[8, 128, 3, 0])].concat();
+    let mut out = [words(&version), words(&[10, 128, 3, 32])].concat();
     let mut at = out.len() + tables.len() * 16;
     let mut body = Vec::new();
     for (name, data) in &tables {
@@ -337,9 +384,9 @@ mod tests {
             std::fs::write(path, font()).unwrap();
         }
         let font = font();
-        assert_eq!(font[..6], [0, 1, 0, 0, 0, 8]);
+        assert_eq!(font[..6], [0, 1, 0, 0, 0, 10]);
         // Every table lies inside the file and has the right sum.
-        for entry in font[12..12 + 8 * 16].chunks_exact(16) {
+        for entry in font[12..12 + 10 * 16].chunks_exact(16) {
             let word = |i: usize| u32::from_be_bytes(entry[i * 4..i * 4 + 4].try_into().unwrap());
             let data = &font[word(2) as usize..][..word(3) as usize];
             assert_eq!(checksum(data), word(1));

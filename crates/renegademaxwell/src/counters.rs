@@ -93,15 +93,27 @@ fn primitives(topology: u32, vertices: u64) -> u64 {
 const RELEASE: u32 = 0;
 const COUNTER: u32 = 2;
 
+/// Whether that counter is the one of samples that were seen. There is one of 32 bits, and one of 64 bits that newer
+/// programs use to find out which objects are hidden.
+fn is_samples(counter: u32) -> bool {
+    matches!(counter, 2 | 0x15)
+}
+
 /// The payload of a report that only says that everything before it is done, and when. Programs measure time with
 /// reports that count something unknown here.
 pub fn signal(r: &Registers, value: u32) -> Option<u64> {
     match (value & 3, value >> 23 & 0x1f) {
         (RELEASE, _) => Some(r[0x6c2] as u64),
-        (COUNTER, 1..=3 | 5 | 0x12) => None,
+        (COUNTER, 1..=3 | 5 | 0x12 | 0x15) => None,
         (COUNTER, _) => Some(0),
         _ => None,
     }
+}
+
+/// Whether everything that shaders wrote has to be in memory before a report. Those that count samples do not look at it,
+/// and programs ask for thousands of them in each picture.
+pub fn has_to_wait(r: &Registers, value: u32) -> bool {
+    signal(r, value).is_none() && !(value & 3 == COUNTER && is_samples(value >> 23 & 0x1f))
 }
 
 impl Counters {
@@ -199,14 +211,14 @@ impl Counters {
         let short = value >> 28 & 1 != 0;
         let count = match value >> 23 & 0x1f {
             1 | 5 => self.vertices,
-            2 => self.samples,
+            kind if is_samples(kind) => self.samples,
             3 | 0x12 => self.primitives,
             _ => 0,
         };
         match value & 3 {
             COUNTER => {
                 release(host, at, count, short);
-                if value >> 23 & 0x1f == 2 {
+                if is_samples(value >> 23 & 0x1f) {
                     self.report_samples(host, at, if short { 4 } else { 8 });
                 }
             }
@@ -286,5 +298,17 @@ mod tests {
         assert_eq!((counters.primitives, counters.vertices), (2, 6));
         counters.reset(&mut memory, 1);
         assert_eq!(counters.samples, 0);
+    }
+
+    #[test]
+    fn the_long_count_of_samples_is_not_zero_when_something_was_drawn() {
+        const LONG_SAMPLES: u32 = 0x0a80_f002;
+        let (mut memory, mut r) = (Memory(vec![0; 0x100]), vec![0; crate::METHODS]);
+        let mut counters = Counters::default();
+        (r[AREA], r[AREA + 1], r[TOPOLOGY], r[0x6c1]) = (4 << 16, 3 << 16, 4, 0x20);
+        assert_eq!(signal(&r, LONG_SAMPLES), None);
+        counters.add(&r, 6);
+        counters.report(&r, &mut memory, LONG_SAMPLES);
+        assert_eq!(memory.0[0x20..0x30], [12, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

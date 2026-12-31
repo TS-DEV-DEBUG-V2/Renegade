@@ -27,14 +27,17 @@
 //
 // ==================================================================================================
 
-//! The parts of the chip that decode films and pictures and convert them. They take work and say at once that it is done,
-//! so that programs go on, but they do not decode anything yet: films stay dark.
+//! What programs give the parts of the chip that decode films and convert pictures. The work itself is in `films`.
 
-use super::gpu::Gpu;
-
-/// The end of a device's name, if it is one of these.
-pub fn is_decoder(path: &str) -> bool {
-    matches!(path, "/dev/nvhost-nvdec" | "/dev/nvhost-vic" | "/dev/nvhost-nvjpg")
+/// Lists of commands: the memory object that each is in, where it starts there, and its words.
+pub fn lists(a: &[u8]) -> Option<Vec<(u32, u32, u32)>> {
+    const HEADER: usize = 16;
+    const MOST: u32 = 0x400;
+    const MOST_WORDS: u32 = 0x1_0000;
+    let word = |at: usize| a.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let count = word(0).filter(|&c| c <= MOST)? as usize;
+    let list = |i: usize| Some((word(HEADER + i * 12)?, word(HEADER + i * 12 + 4)?, word(HEADER + i * 12 + 8)?.min(MOST_WORDS)));
+    (0..count).map(list).collect()
 }
 
 /// Syncpoints that a submission will increment, how often, and where the values after it belong.
@@ -52,15 +55,6 @@ pub fn increments(a: &[u8]) -> Option<Vec<(u32, u32, usize)>> {
         .collect()
 }
 
-/// Says that work is done which was never begun. Returns how often it did.
-pub fn finish(gpu: &Gpu, id: u32, times: u32) -> u32 {
-    const MOST: u32 = 64;
-    renegadelog::once!(Warning, Gpu, "This program decodes a film, which Renegade cannot yet. It stays dark");
-    let times = times.min(MOST);
-    (0..times).for_each(|_| gpu.increment(id));
-    times
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,10 +62,12 @@ mod tests {
     #[test]
     fn submissions() {
         let mut words = vec![1u32, 1, 1, 1];
-        words.extend([0; 3 + 4 + 1]);
+        words.extend([5, 6, 7]);
+        words.extend([0; 4 + 1]);
         words.extend([9, 2, 0, 0, 0, 0]);
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         assert_eq!(increments(&bytes), Some(vec![(9, 2, 16 + 32 + 20)]));
         assert_eq!(increments(&bytes[..40]), None);
+        assert_eq!((lists(&bytes), lists(&bytes[..20])), (Some(vec![(5, 6, 7)]), None));
     }
 }

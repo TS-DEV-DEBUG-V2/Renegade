@@ -52,7 +52,8 @@ fn files(folder: &Path, inside: &Path, all: &mut Vec<PathBuf>) -> io::Result<()>
     Ok(())
 }
 
-fn list(folder: &Path) -> io::Result<Vec<PathBuf>> {
+/// All files in a folder, in order.
+pub fn list(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut all = Vec::new();
     files(folder, Path::new(""), &mut all)?;
     all.sort();
@@ -65,7 +66,7 @@ fn are_same(a: &Path, b: &Path, names: &[PathBuf]) -> bool {
 }
 
 /// The copies in a folder, the oldest first. Their names are when they were made, in seconds.
-fn copies(folder: &Path) -> Vec<(u64, PathBuf)> {
+pub fn copies(folder: &Path) -> Vec<(u64, PathBuf)> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let mut all: Vec<_> = entries.filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, e.path()))).collect();
     all.sort();

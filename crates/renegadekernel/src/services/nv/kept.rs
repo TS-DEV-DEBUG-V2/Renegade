@@ -44,6 +44,9 @@ pub(crate) struct Kept {
     waits: [Wait; Nv::SLOTS],
     events: HashMap<(u32, u32), Object>,
     values: Vec<u32>,
+    /// Decoders go on from where they are, so a film can look wrong until its next whole picture.
+    places: Arc<films::Places>,
+    devices: HashMap<u32, films::Kind>,
     stand: Arc<Stand>,
 }
 
@@ -60,6 +63,8 @@ impl Nv {
             syncpoints: self.syncpoints.clone(),
             waits: self.waits,
             events: self.events.clone(),
+            places: self.films.places.clone(),
+            devices: self.films.devices.clone(),
             stand: Arc::new(stand.recv().unwrap_or_default()),
             values: (0..SYNCPOINTS as u32).map(|id| self.gpu.value(id)).collect(),
         }
@@ -77,6 +82,8 @@ impl Nv {
         self.syncpoints = to.syncpoints.clone();
         self.waits = to.waits;
         self.events = to.events.clone();
+        self.films.places = to.places.clone();
+        self.films.devices = to.devices.clone();
         self.gpu.set_values(&to.values);
     }
 
@@ -84,7 +91,7 @@ impl Nv {
     pub(crate) fn wait_for_gpu(&self) -> bool {
         const MOST: std::time::Duration = std::time::Duration::from_secs(10);
         let start = Instant::now();
-        while self.gpu.is_busy() {
+        while self.gpu.is_busy() || self.films.is_busy() {
             if start.elapsed() > MOST || self.gpu.is_broken() {
                 return false;
             }

@@ -53,7 +53,7 @@ fn program(fragment: &str, bindings: Vec<Binding>, colors: usize) -> Arc<Program
 }}
 {fragment}"
     );
-    Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors })
+    Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors, origin: None })
 }
 
 fn draw(program: &Arc<Program>, targets: &[Target], depth: Option<(Compare, bool)>, area: Area, looks: bool) -> Draw {
@@ -90,6 +90,7 @@ fn draw(program: &Arc<Program>, targets: &[Target], depth: Option<(Compare, bool
         instanced: 0,
         rows: Vec::new(),
         instances: 1,
+        counted: None,
         vertices: Default::default(),
         indices: numbers(&[0, 1, 2]),
         group: 0,

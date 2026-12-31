@@ -43,18 +43,24 @@ use renegademaxwell::shader::{Binding, Program};
 mod announcer;
 mod builder;
 mod cache;
+mod compiled;
 mod compute;
 #[cfg(test)]
 mod costs;
+mod counted;
 mod counts;
 mod contents;
 mod depths;
 mod finished;
 mod groups;
+mod handing;
+mod samplers;
 mod layouts;
 mod mixed;
 mod narrow;
+pub(crate) use narrow::{is_like, is_part_like};
 mod passes;
+mod patience;
 mod progress;
 mod quick;
 mod scaled;
@@ -62,6 +68,9 @@ mod sending;
 mod shared;
 mod stencils;
 mod submit;
+mod views;
+mod waiting;
+mod origins;
 
 pub(crate) use announcer::Announcer;
 pub use builder::Builder;
@@ -153,6 +162,8 @@ struct Waiting {
     rows: u64,
     has_rows: bool,
     instances: u32,
+    /// Where the number of instances is, if only the GPU knows it.
+    counted: Option<counted::Count>,
     indices: Mesh,
     /// How many indices.
     count: u32,
@@ -212,6 +223,8 @@ pub struct GpuRenderer {
     pipelines: HashMap<(usize, DrawRecipe), Arc<Slot>>,
     samplers: HashMap<(Sampler, bool), wgpu::Sampler>,
     groups: groups::Groups,
+    patience: patience::Patience,
+    views: views::Views,
     /// By guest address.
     targets: HashMap<u64, Surface>,
     depths: HashMap<(u64, [u32; 2]), DepthSurface>,
@@ -231,7 +244,6 @@ pub struct GpuRenderer {
     readback: Option<wgpu::Buffer>,
     /// Finished pictures, of which some may still be shown, and the work that made the last one.
     images: Vec<Arc<wgpu::Texture>>,
-    last_image: Option<wgpu::SubmissionIndex>,
     reported: HashSet<&'static str>,
 }
 
@@ -261,6 +273,7 @@ impl Gpu {
                     | wgpu::Features::TEXTURE_ATOMIC
                     | wgpu::Features::PIPELINE_CACHE
                     | wgpu::Features::BGRA8UNORM_STORAGE
+                    | wgpu::Features::POLYGON_MODE_LINE
                     | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER),
             required_limits: adapter.limits(),
             memory_hints: Default::default(),
@@ -356,15 +369,17 @@ impl GpuRenderer {
 
     /// With what builds its pipelines, which can be the same for several renderers.
     pub fn with(device: wgpu::Device, queue: wgpu::Queue, builder: Arc<Builder>) -> GpuRenderer {
-        let fill = Program { wgsl: FILL.into(), bindings: Vec::new(), attributes: Vec::new(), colors: 1 };
+        let fill = Program { wgsl: FILL.into(), bindings: Vec::new(), attributes: Vec::new(), colors: 1, origin: None };
         GpuRenderer {
-            sending: sending::Sending::new(queue.clone()),
+            sending: sending::Sending::new(device.clone(), queue.clone()),
             builder,
             device,
             queue,
             pipelines: HashMap::default(),
             samplers: HashMap::default(),
             groups: Default::default(),
+            patience: Default::default(),
+            views: Default::default(),
             targets: HashMap::default(),
             depths: HashMap::default(),
             textures: HashMap::default(),
@@ -379,7 +394,6 @@ impl GpuRenderer {
             fill: Arc::new(fill),
             readback: None,
             images: Vec::new(),
-            last_image: None,
             reported: HashSet::new(),
         }
     }
@@ -401,7 +415,6 @@ impl GpuRenderer {
     }
 
     fn create_target(&mut self, target: Target) {
-        renegadelog::info!(Gpu, "New target {}x{}, {:?}", target.width, target.height, target.format);
         let [width, height] = self.real_size([target.width, target.height]);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
@@ -412,7 +425,8 @@ impl GpuRenderer {
             format: host_format(target.format),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &sibling(target.format).map(host_format).into_iter().collect::<Vec<_>>(),
         });
         let view = texture.create_view(&Default::default());
@@ -478,9 +492,13 @@ impl GpuRenderer {
         let mut batch = std::mem::take(&mut self.batch);
         // Those that the host does not take are left out.
         let mut left_out: Vec<u64> = Vec::new();
-        let skips = crate::tweaks::skips();
+        let drawn_on = batch.targets.iter().flatten().map(|t| t.at).chain(batch.depth.map(|d| d.0));
+        let is_usual = self.patience.is_usual(drawn_on) && !batch.writes_storage;
         batch.draws.retain(|d| {
-            let is_there = !(skips && self.builder.is_missing(&d.pipeline)) && self.builder.get(&d.pipeline).is_some();
+            // Two triangles cover the whole picture, or are text.
+            const FLAT: u32 = 6;
+            let is_thing = d.count > FLAT && d.pipeline.has_depth();
+            let is_there = self.patience.is_ready(&self.builder, &d.pipeline, is_usual && is_thing);
             if !is_there && d.group != 0 {
                 left_out.push(d.group);
             }
@@ -489,7 +507,7 @@ impl GpuRenderer {
         renegadelog::counts::DRAWS.add(batch.draws.len() as u64);
         let clears = batch.clear_color.is_some() || batch.clear_depth.is_some() || batch.clear_stencil.is_some();
         if batch.draws.is_empty() && !clears {
-            self.sent(None, batch.ended, left_out);
+            self.ended(batch.ended, left_out);
             return;
         }
         self.versions += 1;
@@ -508,15 +526,24 @@ impl GpuRenderer {
         let real = batch.targets.iter().flatten().next().and_then(|t| self.targets.get(&t.at)).map(|s| &s.texture);
         let real = real.or(batch.depth.and_then(|key| self.depths.get(&key)).map(|s| &s.texture));
         let real = real.map_or([0; 2], |t| [t.width(), t.height()]);
-        let uniforms = self.put(&batch.uniforms);
+        let uniforms = self.put(sending::Use::Constants, &batch.uniforms);
         self.copy_parts(std::mem::take(&mut batch.shared), &uniforms);
-        let vertices = self.put(&batch.vertices);
-        let indices = self.put(&batch.indices);
-        let groups: Vec<_> = batch.draws.iter().map(|d| self.bind(d, &uniforms)).collect();
+        let counted = self.put_counts(&batch.draws);
+        let vertices = self.put(sending::Use::Meshes, &batch.vertices);
+        let indices = self.put(sending::Use::Meshes, &batch.indices);
+        let builder = self.builder.clone();
+        let bind = |draw: &Waiting| {
+            let Some(Built::Draw(pipeline, layouts)) = builder.get(&draw.pipeline) else {
+                unreachable!("draws without a pipeline were left out")
+            };
+            self.bind(layouts.as_ref(), &draw.resources, &uniforms, |i| pipeline.get_bind_group_layout(i))
+        };
+        let groups: Vec<_> = batch.draws.iter().map(bind).collect();
 
-        let counting = counts::Counting::new(&self.device, batch.draws.iter().map(|d| d.group));
-        let numbers = counting.as_ref().map(|c| c.1.clone());
-        for (draw, number) in batch.draws.iter().zip(numbers.iter().flatten()) {
+        self.draw_view(&batch, &groups, &vertices, &indices, counted.as_ref());
+
+        let counts = self.count(&batch.draws);
+        for (draw, number) in batch.draws.iter().zip(counts.iter().flat_map(|c| &c.1)) {
             if draw.group != 0 && number.is_none() {
                 left_out.push(draw.group);
             }
@@ -534,59 +561,54 @@ impl GpuRenderer {
             groups,
             vertices,
             indices,
-            counts: counting.as_ref().map(|c| c.0.set.clone()).zip(numbers),
+            counted,
+            counts,
             ratio,
             real,
         };
-        let counting = counting.map(|c| {
-            let buffer = self.count_buffer(&c.0);
-            (c.0, buffer)
-        });
-        let counting = self.pass(pass, counting);
-        let is_counted = counting.is_some();
-        self.sent(counting, batch.ended, left_out);
-        if is_counted {
-            // Results can only be waited for once they are on their way.
-            self.send();
-        } else {
-            self.passed();
-        }
+        self.pass(pass);
+        self.ended(batch.ended, left_out);
+        self.passed();
     }
 
-    fn render_pipeline<'a>(&self, draw: &'a Waiting) -> &'a wgpu::RenderPipeline {
-        match self.builder.get(&draw.pipeline) {
-            Some(Built::Draw(pipeline, _)) => pipeline,
-            _ => unreachable!("draws without a pipeline were left out"),
-        }
-    }
-
-    fn bind(&mut self, draw: &Waiting, uniforms: &sending::Place) -> groups::Bound {
-        match self.builder.get(&draw.pipeline) {
-            Some(Built::Draw(_, Some(layout))) => self.groups.bind(&self.device, layout, &draw.resources, uniforms),
-            _ => {
-                let layout = self.render_pipeline(draw).get_bind_group_layout(0);
-                groups::Bound { group: self.group(&layout, &draw.resources, uniforms), offsets: Vec::new() }
+    /// The groups for a draw or a job. `found` gives the layouts that the host found out, if there are no others.
+    fn bind(
+        &mut self,
+        layouts: Option<&layouts::Layouts>,
+        resources: &[Resource],
+        uniforms: &sending::Place,
+        found: impl Fn(u32) -> wgpu::BindGroupLayout,
+    ) -> groups::Bound {
+        match layouts {
+            Some(layouts) if layouts.has_places => self.groups.bind(&self.device, layouts, resources, uniforms),
+            Some(layouts) => {
+                let samplers = self.groups.samplers(&self.device, layouts, resources);
+                groups::Bound { group: self.group(&layouts.group, resources, uniforms), offsets: Vec::new(), samplers }
+            }
+            None => {
+                let has_samplers = resources.iter().any(|r| matches!(r, Resource::Sampler(_)));
+                let samplers = has_samplers.then(|| samplers::group(&self.device, &found(1), resources));
+                groups::Bound { group: self.group(&found(0), resources, uniforms), offsets: Vec::new(), samplers }
             }
         }
     }
 
+    /// With everything but samplers.
     fn group(&self, layout: &wgpu::BindGroupLayout, resources: &[Resource], uniforms: &sending::Place) -> wgpu::BindGroup {
-        let entries: Vec<_> = (0..)
-            .zip(resources)
-            .map(|(binding, resource)| wgpu::BindGroupEntry {
-                binding,
-                resource: match resource {
-                    Resource::Uniform(at, size) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &uniforms.buffer,
-                        offset: uniforms.at + *at as u64,
-                        size: wgpu::BufferSize::new(*size as u64),
-                    }),
-                    Resource::Texture(view) => wgpu::BindingResource::TextureView(view),
-                    Resource::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
-                    Resource::Storage(buffer) | Resource::Constants(buffer, _) => buffer.as_entire_binding(),
-                },
-            })
-            .collect();
+        let mut entries = Vec::with_capacity(resources.len());
+        for resource in resources {
+            let resource = match resource {
+                Resource::Uniform(at, size) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &uniforms.buffer,
+                    offset: uniforms.at + *at as u64,
+                    size: wgpu::BufferSize::new(*size as u64),
+                }),
+                Resource::Texture(view) => wgpu::BindingResource::TextureView(view),
+                Resource::Sampler(_) => continue,
+                Resource::Storage(buffer) | Resource::Constants(buffer, _) => buffer.as_entire_binding(),
+            };
+            entries.push(wgpu::BindGroupEntry { binding: entries.len() as u32, resource });
+        }
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("guest"),
             layout,
@@ -605,7 +627,7 @@ impl GpuRenderer {
     /// Those that come again and again get a buffer of their own, and the others are not put away twice.
     fn add_constants(&mut self, data: &Arc<Kept>) -> Resource {
         let is_shared = !data.parts().is_empty();
-        if let Some(own) = own_constants(&self.device, data).filter(|_| !is_shared) {
+        if let Some(own) = own_constants(&self.device, data, self.patience.picture()).filter(|_| !is_shared) {
             return own;
         }
         if let Some(&(_, at)) = self.batch.placed.get(&(Arc::as_ptr(data) as usize)) {
@@ -634,7 +656,7 @@ impl GpuRenderer {
             return self.stencil_view(key.at, shape);
         }
         if key.layers == 1 && key.levels == 1 && !key.is_volume {
-            if self.targets.contains_key(&key.at) || self.depth_at(key.at).is_some() {
+            if self.targets.get(&key.at).is_some_and(|t| is_like(&t.target, key.format)) || (key.format.can_be_depth() && self.depth_at(key.at).is_some()) {
                 return self.surface_view(key, shape, is_target);
             }
         }
@@ -825,13 +847,15 @@ fn channels(format: Format) -> u32 {
 }
 
 /// A buffer only for some constants, if they come often enough.
-fn own_constants(device: &wgpu::Device, data: &Kept) -> Option<Resource> {
-    const OFTEN: u32 = 6;
+fn own_constants(device: &wgpu::Device, data: &Kept, picture: u32) -> Option<Resource> {
+    const PICTURES: u32 = 4;
     let usage = wgpu::BufferUsages::UNIFORM;
     let make = |contents: &[u8]| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("constants"), contents, usage })
     };
-    data.on_host(OFTEN, make).map(|buffer| Resource::Constants(buffer.clone(), data.len()))
+    // Many draws of a picture have the same, like the camera. The next picture has others, and groups with them would not
+    // fit any more.
+    data.lasts(picture, PICTURES).then(|| data.on_host(0, make)).flatten().map(|buffer| Resource::Constants(buffer.clone(), data.len()))
 }
 
 /// Puts something where draws can read it: into a buffer of its own if it comes again and again, or else into the batch.
@@ -904,6 +928,7 @@ impl Renderer for GpuRenderer {
             instanced: 0,
             rows: Vec::new(),
             instances: 1,
+            counted: None,
             vertices: Default::default(),
             indices: renegademaxwell::render::numbers(&[0, 1, 2]),
             group: 0,
@@ -974,6 +999,10 @@ impl Renderer for GpuRenderer {
                 }
             }
         }
+        let counted = match draw.counted.map(|c| self.count_at(c)) {
+            Some(None) => return self.report("a number of instances that is not there"),
+            count => count.flatten(),
+        };
         let batch = &mut self.batch;
         batch.writes_depth |= draw.depth.is_some_and(|d| d.write || d.stencil.is_some_and(|s| s.write_mask != 0));
         let indices = mesh(&self.device, &draw.indices, wgpu::BufferUsages::INDEX, &mut batch.indices);
@@ -990,6 +1019,7 @@ impl Renderer for GpuRenderer {
             rows,
             has_rows: !draw.rows.is_empty(),
             instances: draw.instances,
+            counted,
             indices,
             count: draw.indices.len() as u32 / 4,
             group: draw.group,
@@ -1056,7 +1086,7 @@ impl Renderer for GpuRenderer {
         renegadelog::counts::TEXTURES.add(1);
         if !self.textures.contains_key(&key) {
             let (width, height, count) = (key.width, key.height, self.textures.len() + 1);
-            renegadelog::info!(Gpu, "New texture {count}, {width}x{height}, {:?}, {} levels", key.format, key.levels);
+            renegadelog::debug!(Gpu, "New texture {count}, {width}x{height}, {:?}, {} levels", key.format, key.levels);
         }
         self.textures.insert(key, Loaded::new(texture));
     }
@@ -1068,6 +1098,14 @@ impl Renderer for GpuRenderer {
     fn surface(&self, at: u64) -> Option<Kind> {
         let color = self.targets.get(&at).map(|s| s.target.format.kind());
         color.or_else(|| self.depth_at(at).map(|_| Kind::Depth))
+    }
+
+    fn can_be(&self, at: u64, _: [u32; 2], format: Format) -> bool {
+        self.targets.get(&at).is_none_or(|t| is_like(&t.target, format))
+    }
+
+    fn can_be_part(&self, at: u64, size: [u32; 2], format: Format) -> bool {
+        self.targets.get(&at).is_none_or(|t| is_part_like(&t.target, size, format))
     }
 
     fn has_surfaces(&self, at: u64, size: u64) -> bool {
@@ -1106,39 +1144,9 @@ impl Renderer for GpuRenderer {
 
     fn image(&mut self, at: u64) -> Option<(Image, [u32; 2])> {
         let target = self.screen(at)?;
-        self.flush();
-        self.groups.next_picture();
-        let texture = &self.targets[&at].texture;
-        let format = texture.format().remove_srgb_suffix();
-        // One that nobody shows any more.
-        let is_free = |i: &Arc<wgpu::Texture>| Arc::strong_count(i) == 1 && i.size() == texture.size() && i.format() == format;
-        let image = match self.images.iter().position(is_free) {
-            Some(i) => self.images.remove(i),
-            None => Arc::new(self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("image"),
-                size: texture.size(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            })),
-        };
-        let texture = texture.clone();
-        let to = image.clone();
-        self.step(1, move |encoder| encoder.copy_texture_to_texture(texture.as_image_copy(), to.as_image_copy(), texture.size()));
-        self.send();
-        // Whoever shows it must not be earlier.
-        let done = self.catch_up();
-        // Stays no more than a frame ahead of the GPU.
-        if let Some(before) = std::mem::replace(&mut self.last_image, done) {
-            self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(before));
-        }
-        const KEPT: usize = 4;
-        self.images.truncate(KEPT - 1);
-        self.images.insert(0, image.clone());
-        Some((image, [target.width, target.height]))
+        let (tell, image) = std::sync::mpsc::channel();
+        self.image_then(at, move |image| drop(tell.send(image)));
+        Some((image.recv().ok()??, [target.width, target.height]))
     }
 
     fn contents(&mut self, at: u64) -> Option<renegademaxwell::render::Contents> {
@@ -1330,12 +1338,37 @@ fn host_stencil(face: StencilFace) -> wgpu::StencilFaceState {
     }
 }
 
+/// The attributes for each vertex, and those for each instance.
+fn vertex_attributes(program: &Program, instanced: u32) -> [Vec<wgpu::VertexAttribute>; 2] {
+    [false, true].map(|for_instances| {
+        let own = (0..).zip(&program.attributes).filter(|(i, _)| (instanced >> i & 1 != 0) == for_instances);
+        let attribute = |(i, (_, &shader_location)): (u64, (i32, &u32))| wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32x4,
+            offset: i * 16,
+            shader_location,
+        };
+        (0..).zip(own).map(attribute).collect()
+    })
+}
+
+fn vertex_buffers(attributes: &[Vec<wgpu::VertexAttribute>; 2]) -> Vec<wgpu::VertexBufferLayout<'_>> {
+    let steps = [wgpu::VertexStepMode::Vertex, wgpu::VertexStepMode::Instance];
+    (attributes.iter().zip(steps))
+        .filter(|(attributes, _)| !attributes.is_empty())
+        .map(|(attributes, step_mode)| wgpu::VertexBufferLayout {
+            array_stride: attributes.len() as u64 * 16,
+            step_mode,
+            attributes,
+        })
+        .collect()
+}
+
 fn create_pipeline(
     device: &wgpu::Device,
     program: &Program,
     key: &DrawRecipe,
     depth_format: wgpu::TextureFormat,
-    layout: Option<&wgpu::BindGroupLayout>,
+    layout: Option<&layouts::Layouts>,
     cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::RenderPipeline {
     let layout = layout.map(|layout| layouts::pipeline(device, layout));
@@ -1343,25 +1376,8 @@ fn create_pipeline(
         label: Some("guest"),
         source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
     });
-    // Those for each vertex, and those for each instance.
-    let attributes = [false, true].map(|for_instances| {
-        let own = (0..).zip(&program.attributes).filter(|(i, _)| (key.instanced >> i & 1 != 0) == for_instances);
-        let attribute = |(i, (_, &shader_location)): (u64, (i32, &u32))| wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32x4,
-            offset: i * 16,
-            shader_location,
-        };
-        (0..).zip(own).map(attribute).collect::<Vec<_>>()
-    });
-    let steps = [wgpu::VertexStepMode::Vertex, wgpu::VertexStepMode::Instance];
-    let buffers: Vec<_> = (attributes.iter().zip(steps))
-        .filter(|(attributes, _)| !attributes.is_empty())
-        .map(|(attributes, step_mode)| wgpu::VertexBufferLayout {
-            array_stride: attributes.len() as u64 * 16,
-            step_mode,
-            attributes,
-        })
-        .collect();
+    let attributes = vertex_attributes(program, key.instanced);
+    let buffers = vertex_buffers(&attributes);
     let state = &key.state;
     let targets: Vec<_> = (key.formats.iter().zip(&state.colors).enumerate())
         .map(|(i, (format, color))| {

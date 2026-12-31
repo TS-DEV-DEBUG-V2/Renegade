@@ -78,11 +78,16 @@ pub fn press(name: &str) -> Result<Controller, Box<dyn Error>> {
         "RIGHT" => button::RIGHT,
         "DOWN" => button::DOWN,
         stick => {
-            controller.left = match stick {
-                "STICK-LEFT" => (-FULL, 0),
-                "STICK-RIGHT" => (FULL, 0),
-                "STICK-UP" => (0, FULL),
-                "STICK-DOWN" => (0, -FULL),
+            // The right stick, which mostly turns the camera, has an R in front.
+            let (side, stick) = match stick.strip_prefix("RSTICK-") {
+                Some(way) => (&mut controller.right, way),
+                None => (&mut controller.left, stick.strip_prefix("STICK-").unwrap_or_default()),
+            };
+            *side = match stick {
+                "LEFT" => (-FULL, 0),
+                "RIGHT" => (FULL, 0),
+                "UP" => (0, FULL),
+                "DOWN" => (0, -FULL),
                 _ => return Err(format!("there is no button {name:?}").into()),
             };
             0
@@ -98,6 +103,9 @@ pub fn held(presses: &[(Duration, Controller)], now: Duration) -> Controller {
         all.buttons |= press.buttons;
         if press.left != (0, 0) {
             all.left = press.left;
+        }
+        if press.right != (0, 0) {
+            all.right = press.right;
         }
         if press.touches[0].is_some() {
             all.touches = press.touches;
@@ -126,6 +134,10 @@ impl Remote {
         for line in new.lines().map(str::trim).filter(|l| !l.is_empty()) {
             commands.push(match line.split_once(' ') {
                 _ if line == "quit" => Command::Quit,
+                Some(("view", name)) => {
+                    renegaderender::set_view(crate::views::named(name).unwrap_or_default());
+                    continue;
+                }
                 Some(("picture", file)) => Command::Picture(PathBuf::from(file)),
                 _ => match press(line) {
                     Ok(controller) => Command::Press(controller),
@@ -148,6 +160,8 @@ mod tests {
     fn presses_have_names_and_places() {
         assert_eq!(press("a").unwrap().buttons, button::A);
         assert_eq!(press("STICK-UP").unwrap().left, (0, 32767));
+        assert_eq!(press("RSTICK-LEFT").unwrap().right, (-32767, 0));
+        assert_eq!(press("RSTICK-LEFT").unwrap().left, (0, 0));
         let touch = press("640, 9999").unwrap().touches[0].unwrap();
         assert_eq!((touch.x, touch.y), (640, 719));
         assert!(press("Q").is_err() && press("1,b").is_err());

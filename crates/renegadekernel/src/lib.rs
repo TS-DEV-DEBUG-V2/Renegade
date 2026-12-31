@@ -39,6 +39,7 @@ mod idle;
 mod ipc;
 mod services;
 mod speed;
+mod standstill;
 mod states;
 mod svc;
 mod sync;
@@ -93,6 +94,9 @@ const PAGE: u64 = mem::PAGE_SIZE;
 
 const CODE_BASE: u64 = 0x71_0000_0000;
 const TLS_BASE: u64 = 0x38_0000_0000;
+/// Where a program would find out about its own faults, and leaves what is known about them. Nothing else is in this part of
+/// the first thread's page.
+const EXCEPTIONS: u64 = TLS_BASE + 0x800;
 const MAIN_STACK_TOP: u64 = 0x39_0000_0000;
 /// Address and size of the texts in which homebrew names the program to run after it.
 const NEXT_PATH: (u64, usize) = (MAIN_STACK_TOP + PAGE, 0x200);
@@ -572,25 +576,26 @@ impl Process {
         }
         lines.push(format!("at   {}", self.locate(cpu.pc)));
         lines.push(format!("from {}", self.locate(cpu.x[30])));
-        // Functions keep a list of their callers on the stack.
-        let mut frame = cpu.x[29];
-        for _ in 0..MOST_CALLS {
-            let mut entry = [0; 16];
-            if frame % 8 != 0 || self.mem.read_bytes(frame, &mut entry).is_err() {
-                break;
-            }
-            let [next, caller] = [0, 8].map(|at| u64::from_le_bytes(entry[at..at + 8].try_into().unwrap()));
-            if caller == 0 {
-                break;
-            }
-            lines.push(format!("from {}", self.locate(caller)));
-            // Callers are always further up.
-            if next <= frame {
-                break;
-            }
-            frame = next;
-        }
+        lines.extend(self.callers(cpu).skip(1).take(MOST_CALLS).map(|caller| format!("from {}", self.locate(caller))));
         lines
+    }
+
+    /// Where a thread returns to, the innermost function first.
+    fn callers(&self, cpu: &Cpu) -> impl Iterator<Item = u64> + '_ {
+        // Functions keep a list of their callers on the stack.
+        let mut frame = Some(cpu.x[29]);
+        let others = std::iter::from_fn(move || {
+            let at = frame.take()?;
+            let mut entry = [0; 16];
+            if at % 8 != 0 || self.mem.read_bytes(at, &mut entry).is_err() {
+                return None;
+            }
+            let [next, caller] = [0, 8].map(|i| u64::from_le_bytes(entry[i..i + 8].try_into().unwrap()));
+            // Callers are always further up.
+            frame = (next > at).then_some(next);
+            (caller != 0).then_some(caller)
+        });
+        std::iter::once(cpu.x[30]).chain(others)
     }
 
     /// Names a code address by module, for messages.

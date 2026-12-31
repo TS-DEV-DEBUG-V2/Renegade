@@ -35,7 +35,7 @@ use std::sync::{Mutex, OnceLock};
 use egui::Ui;
 use renegaderender::{Api, Filter};
 
-use crate::settings::Settings;
+use crate::settings::{NewShaders, Settings};
 use crate::ui::rows;
 
 /// In percent of the pixels that programs ask for in each direction. Those below 100 are the steps of AMD's Super
@@ -115,7 +115,12 @@ pub fn show(ui: &mut Ui, settings: &mut Settings) -> bool {
             (settings.card, changed) = ((now != 0).then(|| cards[now - 1].to_string()), true);
         }
     }
-    changed |= rows::choice(ui, "3D resolution", quality(settings.resolution), &mut settings.resolution, &RESOLUTIONS);
+    changed | picture(ui, settings)
+}
+
+/// What can be different for each game.
+pub fn picture(ui: &mut Ui, settings: &mut Settings) -> bool {
+    let mut changed = rows::choice(ui, "3D resolution", quality(settings.resolution), &mut settings.resolution, &RESOLUTIONS);
     let note = match settings.filter {
         Filter::Smooth => "How the picture is made as large as the window. This one is a little soft.",
         Filter::Sharp => "Finds edges and keeps them sharp in windows that are larger than the picture.",
@@ -132,8 +137,13 @@ pub fn show(ui: &mut Ui, settings: &mut Settings) -> bool {
     changed |= rows::slider(ui, "Brightness", "", &mut settings.brightness, 200);
     changed |= rows::slider(ui, "Contrast", "", &mut settings.contrast, 200);
     changed |= rows::slider(ui, "Saturation", "How strong colors are.", &mut settings.saturation, 200);
-    let note = "Things appear a moment later instead of stopping the game while their shaders are compiled. Some games never draw them again.";
-    changed |= rows::switch(ui, "Do not wait for shaders", note, &mut settings.skips_shaders);
+    let note = match settings.new_shaders {
+        NewShaders::Wait => "The game stops for a moment whenever it shows something for the first time. Nothing is ever missing.",
+        NewShaders::Smart => "New things appear a moment later, and the game keeps going. It only waits for what is drawn once.",
+        NewShaders::Skip => "It never waits. Some things may never appear.",
+    };
+    let all = [(NewShaders::Wait, "Wait"), (NewShaders::Smart, "Smart"), (NewShaders::Skip, "Never wait")];
+    changed |= rows::choice(ui, "New shaders", note, &mut settings.new_shaders, &all);
     let note = "Without it pictures show sooner, but can be torn.";
     changed |= rows::switch(ui, "Vertical sync", note, &mut settings.vsync);
     let note = "Covers black bars. Everything looks wider or higher than it should.";

@@ -88,6 +88,17 @@ impl Middle {
         }
     }
 
+    /// The number of each shader.
+    pub fn shaders(&self) -> Vec<(Stage, usize)> {
+        match self {
+            Middle::None => Vec::new(),
+            Middle::Geometry(g) => vec![(Stage::Geometry, g.0)],
+            Middle::Tessellation { control, evaluation, .. } => {
+                control.iter().map(|c| (Stage::Control, c.0)).chain([(Stage::Evaluation, evaluation.0)]).collect()
+            }
+        }
+    }
+
     pub fn is_none(&self) -> bool {
         matches!(self, Middle::None)
     }
@@ -177,9 +188,10 @@ impl ThreeD {
                 first.truncate(size);
                 second.truncate(shader.size);
                 self.translated += 1;
+                self.origins.add(self.translated, &[&first, &second]);
                 renegadelog::counts::SHADERS.add(1);
                 let size = size + shader.size;
-                renegadelog::info!(Shader, "Translated shader {}, a double vertex program, {size} bytes", self.translated);
+                renegadelog::debug!(Shader, "Translated shader {}, a double vertex program, {size} bytes", self.translated);
                 Some((self.translated, Rc::new(shader)))
             }
             Err(error) => {

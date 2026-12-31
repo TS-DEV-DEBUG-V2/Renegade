@@ -8,5 +8,6 @@ renegadelog.workspace = true
 renegadecpu.workspace = true
 renegadeloader.workspace = true
 renegademaxwell.workspace = true
+renegadevideo.workspace = true
 ropus.workspace = true
 socket2.workspace = true

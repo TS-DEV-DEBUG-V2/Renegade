@@ -38,13 +38,14 @@ The program is new, not signed, and writes code into memory while it runs, as ev
 build it yourself.
 
 **Can I use my saves of another emulator?**
-There is no import. Saves are plain files in `%APPDATA%\Renegade\saves\<program id>`, so copying may work. Make a backup.
+Yes. The options of a game in the library (**F10** or **+**) list the saves that Ryujinx, Yuzu, Eden and similar emulators have for
+it, and also take folders and ZIP files. The save that was there before is copied first, so you can go back.
 
 **Are there online functions?**
 Homebrew can use sockets if you turn the network on. Nintendo's online services are not supported.
 
 **Updates and DLC?**
-Yes, next to the game, see the [README](../README.md#updates-and-add-ons). Mods and cheats work, too, see
+Yes, in the options of a game in the library (**F10** or **+**), or next to the game, see the [README](../README.md#updates-and-add-ons). Mods and cheats work, too, see
 [there](../README.md#mods-and-cheats).
 
 **Is the frame generation an AI?**

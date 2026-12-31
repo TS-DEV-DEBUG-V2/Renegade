@@ -49,4 +49,4 @@ renegade game.nro --screenshot out.png --seconds 10 --press A@3 --press B@5.5
 ## A release
 
 `tools/release.sh` builds without the paths of your computer in the program, and packs everything into a folder. On GitHub,
-a tag such as `v0.5.0` starts the workflow that does the same and publishes the ZIP.
+a tag such as `v1.0.0` starts the workflow that does the same and publishes the ZIP.

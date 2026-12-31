@@ -32,6 +32,7 @@
 pub mod accounts;
 mod console;
 pub mod controls;
+mod debug;
 mod deep;
 pub mod keyboard;
 pub mod github;

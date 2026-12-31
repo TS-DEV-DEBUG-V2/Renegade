@@ -33,47 +33,65 @@
 use renegademaxwell::shader::{Binding, Program};
 use wgpu::{BindingType, BufferBindingType, SamplerBindingType, TextureSampleType, TextureViewDimension};
 
-/// The layout for draws or jobs with this program, which these stages see. `None` if the host has to find out, as it cannot be put this way.
-pub(super) fn layout(device: &wgpu::Device, program: &Program, visibility: wgpu::ShaderStages) -> Option<wgpu::BindGroupLayout> {
-    let types = types(&program.wgsl, visibility == wgpu::ShaderStages::COMPUTE)?;
+/// What a program gets bound.
+#[derive(Clone)]
+pub(super) struct Layouts {
+    pub group: wgpu::BindGroupLayout,
+    /// Whether the constants can be somewhere else for each draw with the same group. Hosts only allow that for some.
+    pub has_places: bool,
+    /// For the second group. `None` if there are no samplers.
+    pub samplers: Option<wgpu::BindGroupLayout>,
+}
+
+/// The layouts for draws or jobs with this program, which these stages see. `None` if the host has to find out, as it cannot be put this way.
+pub(super) fn layout(device: &wgpu::Device, program: &Program, visibility: wgpu::ShaderStages) -> Option<Layouts> {
+    let all = types(&program.wgsl, visibility == wgpu::ShaderStages::COMPUTE)?;
+    let (mut types, samplers): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, t)| !matches!(t, BindingType::Sampler(_)));
     // The numbers from 0 are for the setup and what the program lists. If its text has others, nobody would bind them.
     let has_two = |b: &&Binding| matches!(b, Binding::Texture { sampler: Some(_), .. });
-    let listed = 1 + program.bindings.len() + program.bindings.iter().filter(has_two).count();
-    if types.len() != listed || types.iter().zip(0..).any(|((number, _), i)| *number != i) {
+    let is_listed = |types: &[(u32, BindingType)], count| types.len() == count && types.iter().zip(0..).all(|((number, _), i)| *number == i);
+    if !is_listed(&types, 1 + program.bindings.len()) || !is_listed(&samplers, program.bindings.iter().filter(has_two).count()) {
         return None;
     }
     let limits = device.limits();
     let count = |is: fn(&BindingType) -> bool| types.iter().filter(|(_, t)| is(t)).count() as u32;
     let is_uniform = |t: &BindingType| matches!(t, BindingType::Buffer { ty: BufferBindingType::Uniform, .. });
-    let fits = count(is_uniform) <= limits.max_dynamic_uniform_buffers_per_pipeline_layout
-        && count(is_uniform) <= limits.max_uniform_buffers_per_shader_stage
+    let has_places = count(is_uniform) <= limits.max_dynamic_uniform_buffers_per_pipeline_layout;
+    let fits = count(is_uniform) <= limits.max_uniform_buffers_per_shader_stage
         && count(|t| matches!(t, BindingType::Texture { .. })) <= limits.max_sampled_textures_per_shader_stage
-        && count(|t| matches!(t, BindingType::Sampler(_))) <= limits.max_samplers_per_shader_stage
+        && samplers.len() as u32 <= limits.max_samplers_per_shader_stage
         && count(|t| matches!(t, BindingType::Buffer { ty: BufferBindingType::Storage { .. }, .. }))
             <= limits.max_storage_buffers_per_shader_stage;
-    let entries: Vec<_> = types
-        .into_iter()
-        .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty,
-            count: None,
-        })
-        .collect();
-    let description = wgpu::BindGroupLayoutDescriptor { label: Some("guest"), entries: &entries };
-    fits.then(|| device.create_bind_group_layout(&description))
+    if !fits {
+        return None;
+    }
+    for (_, ty) in &mut types {
+        if let BindingType::Buffer { has_dynamic_offset, .. } = ty {
+            *has_dynamic_offset &= has_places;
+        }
+    }
+    let make = |types: Vec<(u32, BindingType)>, visibility| {
+        let entry = |(binding, ty)| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
+        let entries: Vec<_> = types.into_iter().map(entry).collect();
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("guest"), entries: &entries })
+    };
+    // Any stage may see samplers, so that all programs with as many of them can have the same groups.
+    let samplers = (!samplers.is_empty()).then(|| make(samplers, wgpu::ShaderStages::all()));
+    Some(Layouts { group: make(types, visibility), has_places, samplers })
 }
 
-pub(super) fn pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::PipelineLayout {
+pub(super) fn pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::PipelineLayout {
+    let all: Vec<_> = [&layouts.group].into_iter().chain(&layouts.samplers).collect();
     let description =
-        wgpu::PipelineLayoutDescriptor { label: Some("guest"), bind_group_layouts: &[layout], push_constant_ranges: &[] };
+        wgpu::PipelineLayoutDescriptor { label: Some("guest"), bind_group_layouts: &all, push_constant_ranges: &[] };
     device.create_pipeline_layout(&description)
 }
 
-/// The bindings of a program, by their numbers. `None` if there are some that this does not know, or that it changes
+/// The bindings of a program with their numbers. Those of samplers are in another group. `None` if there are some that this does not know, or that it changes
 /// even though it may not.
 fn types(wgsl: &str, may_change: bool) -> Option<Vec<(u32, BindingType)>> {
-    let declared = wgsl.lines().filter_map(|line| line.strip_prefix("@group(0) @binding("));
+    let groups = ["@group(0) @binding(", "@group(1) @binding("];
+    let declared = wgsl.lines().filter_map(|line| groups.iter().find_map(|start| line.strip_prefix(start)));
     let all: Vec<(u32, &str)> = declared
         .map(|rest| {
             let (number, rest) = rest.split_once(") ")?;
@@ -136,11 +154,11 @@ fn texture(name: &str, filterable: bool) -> Option<BindingType> {
 fn bindings_are_read_from_programs() {
     let text = "@group(0) @binding(0) var<uniform> u: Setup;
 @group(0) @binding(1) var vt0: texture_cube<f32>;
-@group(0) @binding(2) var vs0: sampler;
-@group(0) @binding(3) var ft0: texture_2d<f32>;
-@group(0) @binding(4) var<storage, read> g: array<u32>;";
+@group(1) @binding(0) var vs0: sampler;
+@group(0) @binding(2) var ft0: texture_2d<f32>;
+@group(0) @binding(3) var<storage, read> g: array<u32>;";
     let types = types(text, false).unwrap();
-    assert_eq!(types.iter().map(|t| t.0).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+    assert_eq!(types.iter().map(|t| t.0).collect::<Vec<_>>(), [0, 1, 0, 2, 3]);
     let filterable = |i: usize| match types[i].1 {
         BindingType::Texture { sample_type: TextureSampleType::Float { filterable }, .. } => filterable,
         _ => panic!("{:?}", types[i]),

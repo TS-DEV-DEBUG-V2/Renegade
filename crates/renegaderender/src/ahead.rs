@@ -34,9 +34,9 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use renegademaxwell::render::{Clear, Draw, Image, Job as Compute, Kind, Part, Renderer, Target, TextureKey};
+use renegademaxwell::render::{Clear, Draw, Format, Image, Job as Compute, Kind, Part, Renderer, Target, TextureKey};
 
-use crate::render::{is_screen, Announcer};
+use crate::render::{is_like, is_part_like, is_screen, Announcer};
 use crate::{Builder, GpuRenderer};
 
 /// How much work is handed over at once. Waking the other thread takes longer than most draws do.
@@ -112,6 +112,8 @@ pub struct AheadRenderer {
     counts: Receiver<Vec<(u64, bool)>>,
     /// When the guest asked for the one before.
     asked: Instant,
+    /// When it was asked which groups were seen.
+    asked_counts: Instant,
     announcer: Announcer,
 }
 
@@ -139,6 +141,7 @@ impl AheadRenderer {
             seen: HashMap::new(),
             counts,
             asked: Instant::now(),
+            asked_counts: Instant::now(),
             announcer: Announcer::new(builder),
         })
     }
@@ -182,7 +185,7 @@ fn run(mut renderer: GpuRenderer, jobs: Receiver<Vec<Job>>, counts: Sender<Vec<(
             Job::Compose(key, parts) => renderer.compose(key, &parts),
             Job::Written(at, size) => renderer.written(at, size),
             Job::Image(at, promise) => {
-                let _ = promise.0 .0.set(renderer.image(at).map(|(image, _)| image));
+                renderer.image_then(at, move |image| drop(promise.0 .0.set(image)));
             }
             Job::Contents(at, answer) => {
                 let _ = answer.send(renderer.contents(at));
@@ -265,7 +268,10 @@ impl Renderer for AheadRenderer {
     fn is_seen(&mut self, group: u64) -> Option<bool> {
         self.counts.try_iter().for_each(|new| self.seen.extend(new));
         let known = self.seen.remove(&group);
-        if known.is_none() {
+        // Asking wakes the other thread, and results do not come any sooner.
+        const PAUSE: Duration = Duration::from_millis(2);
+        if known.is_none() && self.asked_counts.elapsed() >= PAUSE {
+            self.asked_counts = Instant::now();
             self.send(Job::Counts);
         }
         known
@@ -282,6 +288,14 @@ impl Renderer for AheadRenderer {
     fn surface(&self, at: u64) -> Option<Kind> {
         let color = self.targets.get(&at).map(|t| t.format.kind());
         color.or_else(|| self.depths.contains(&at).then_some(Kind::Depth))
+    }
+
+    fn can_be(&self, at: u64, _: [u32; 2], format: Format) -> bool {
+        self.targets.get(&at).is_none_or(|t| is_like(t, format))
+    }
+
+    fn can_be_part(&self, at: u64, size: [u32; 2], format: Format) -> bool {
+        self.targets.get(&at).is_none_or(|t| is_part_like(t, size, format))
     }
 
     fn has_surfaces(&self, at: u64, size: u64) -> bool {

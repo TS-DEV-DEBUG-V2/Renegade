@@ -7,7 +7,7 @@
 **A Nintendo Switch emulator written from scratch in Rust. Everything is high-level emulated, guest code is compiled while it
 runs, and all graphics go through WebGPU.**
 
-[![Release](https://img.shields.io/github/v/release/TS-DEV-DEBUG-V2/Renegade?include_prereleases&style=for-the-badge&color=ff2e45&label=release)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases)
+[![Release](https://img.shields.io/github/v/release/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=ff2e45&label=release)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases)
 [![Downloads](https://img.shields.io/github/downloads/TS-DEV-DEBUG-V2/Renegade/total?style=for-the-badge&color=ff2e45)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/TS-DEV-DEBUG-V2/Renegade/build.yml?branch=main&style=for-the-badge&label=build)](https://github.com/TS-DEV-DEBUG-V2/Renegade/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-ff2e45?style=for-the-badge)](LICENSE)
@@ -15,20 +15,21 @@ runs, and all graphics go through WebGPU.**
 ![Rust](https://img.shields.io/badge/Rust-1.95-141218?style=for-the-badge&logo=rust&logoColor=white)
 ![WebGPU](https://img.shields.io/badge/graphics-WebGPU-141218?style=for-the-badge&logo=webgpu&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x86--64-141218?style=for-the-badge)
-![Status](https://img.shields.io/badge/status-early_development-141218?style=for-the-badge)
+![Status](https://img.shields.io/badge/status-in_development-141218?style=for-the-badge)
 [![Stars](https://img.shields.io/github/stars/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/stargazers)
 [![Issues](https://img.shields.io/github/issues/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues)
 
 [**Download**](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases) ·
+[**Website**](https://ts-dev-debug-v2.github.io/Renegade/) ·
 [**Quick start**](#quick-start) ·
 [**Compatibility**](docs/COMPATIBILITY.md) ·
 [**Architecture**](docs/ARCHITECTURE.md) ·
 [**Building**](docs/BUILDING.md) ·
 [**FAQ**](docs/FAQ.md)
 
-<img src="docs/media/violet-world.gif" alt="Pokémon Violet in Renegade: walking through the open world" width="85%">
+<img src="docs/media/violet-world.gif" alt="Pokémon Violet in the window of Renegade: walking, pausing with the menu, and going on" width="85%">
 
-<sub>The open world of Pokémon Violet, running in Renegade.</sub>
+<sub>The open world of Pokémon Violet, paused and continued in Renegade.</sub>
 
 </div>
 
@@ -38,8 +39,8 @@ runs, and all graphics go through WebGPU.**
 > or firmware here.
 
 > [!NOTE]
-> **Windows only for now, because of development.** Renegade is in early development and is only built and tested on
-> 64-bit Windows. Linux is planned next, and much of the code is ready for it. Expect bugs, missing features and games
+> **Windows only for now, because of development.** Renegade is young and is only built and tested on
+> 64-bit Windows. Linux is planned next, then Xbox Series X/S (dev mode), then Android, then maybe Mac and IOS, and much of the code is ready for it. Expect bugs, missing features and games
 > that do not start.
 
 ## Contents
@@ -76,7 +77,7 @@ runs, and all graphics go through WebGPU.**
 ## What is Renegade?
 
 Renegade is a new Nintendo Switch emulator. It is not a fork of another emulator and not a static recompiler. The CPU, the
-kernel, the system services, the GPU and the shader translator are all written for this project, in about 70,000 lines of
+kernel, the system services, the GPU and the shader translator are all written for this project, in about 78,000 lines of
 Rust.
 
 Four decisions shape it:
@@ -90,7 +91,7 @@ Four decisions shape it:
 
 The dream was **Pokémon Violet**, and it runs: you make your character, see the story begin, and walk out into the open world at
 25 to 30 FPS. The console has 30.
-**Super Mario Bros. Wonder** is next. [ROADMAP.md](ROADMAP.md) says honestly what is missing.
+**Super Mario Bros. Wonder** runs, too, through its first level. [ROADMAP.md](ROADMAP.md) says honestly what is missing.
 
 ### Why "Renegade"?
 
@@ -108,23 +109,25 @@ Every game that newly starts in Renegade gets its place here.
 
 <sub>The star of Renegade, and the first large commercial 3D game that runs in it.</sub>
 
-<img src="docs/media/violet-world.png" alt="The open world of Pokémon Violet, with the sea behind the garden" width="85%">
+<img src="docs/media/violet-world.png" alt="Rain over the garden in Pokémon Violet, with palms and the sea behind it" width="85%">
 
 <sub>The open world, at 25 to 30 FPS on a GeForce GTX 1660.</sub>
 
-<img src="docs/media/violet-quaxly.png" alt="Quaxly running next to the player in the garden" width="85%">
-
-<sub>Quaxly comes along.</sub>
-
-| The start | Making a character |
+| At home | Off into the world |
 | :---: | :---: |
-| <img src="docs/media/violet-ready.png" alt="The screen before the story starts"> | <img src="docs/media/violet-story.png" alt="A scene of the story"> |
-| **The story begins** | **At home** |
-| <img src="docs/media/violet-sky.png" alt="The sun over the sky of the opening scene"> | <img src="docs/media/violet-walk.png" alt="Walking through the bedroom"> |
+| <img src="docs/media/violet-house.png" alt="In front of the house"> | <img src="docs/media/violet-run.png" alt="Running away from the house"> |
+| **Down to the sea** | **Paused** |
+| <img src="docs/media/violet-sea.png" alt="Running toward the sea, with a lit house on the coast"> | <img src="docs/media/menu.png" alt="The menu of Renegade over the game"> |
 
-<img src="docs/media/violet-2x.png" alt="The same room, with 1x and 2x resolution side by side" width="85%">
+### Super Mario Bros. Wonder
 
-<sub>Left the pixels of the console, right 2x internal resolution. It changes while you play.</sub>
+<img src="docs/media/wonder.gif" alt="Toad jumping through the first level in the window of Renegade, paused and continued" width="85%">
+
+<sub>The first level, up to where the title appears.</sub>
+
+| The first level | The title |
+| :---: | :---: |
+| <img src="docs/media/wonder-level.png" alt="Toad under a tree full of coins"> | <img src="docs/media/wonder-title.png" alt="The title of the game above the level"> |
 
 ### Balatro
 
@@ -152,7 +155,7 @@ Every game that newly starts in Renegade gets its place here.
 
 ### Homebrew
 
-<img src="docs/media/flappy.gif" alt="FlappyBirdNX being played" width="60%">
+<img src="docs/media/flappy.png" alt="FlappyBirdNX being played" width="60%">
 
 | Super Haxagon | hbmenu |
 | :---: | :---: |
@@ -208,6 +211,8 @@ Every game that newly starts in Renegade gets its place here.
 - Counts of what could really be seen, which never make the GPU wait
 - Shaders, the driver's finished pipelines and compiled game code kept on disk, so that a game starts faster the next time.
   Many are compiled at once
+- **Films for the console's video chip:** H.264, H.265 with 8 and 10 bits, VP9 and VP8, and the converter that gives them their
+  colors. All decoders are written in Rust, and run on threads of their own
 - Drawing on a thread of its own, and pictures that reach the window without leaving the GPU
 
 ### Sound
@@ -245,7 +250,7 @@ Every game that newly starts in Renegade gets its place here.
 | **hbmenu** | 🟡 Works | Starts other programs. Slow at about 27 FPS, as it draws with the CPU |
 | **NX-Shell, Checkpoint, Moonlight, pNES** | 🟡 Menus | They start and show their menus |
 | **DevilutionX, ftpd-classic, ftpsrv** | 🟡 Starts | They show their first screen |
-| **Super Mario Bros. Wonder** | ⚪ Not yet | The goal |
+| **Super Mario Bros. Wonder** | 🟡 In game | Title, choosing a character, and the first level, at about 44 FPS on average. What comes later is not tested |
 
 More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, also about things that do **not** run.
 
@@ -304,7 +309,11 @@ My Game/
 
 ### Updates and add-ons
 
-Renegade uses them if they lie next to the game. Like games, they have to be decrypted already. They do not show up in the
+The easy way: choose a game in the library, open its options with **F10** or **+**, and add files or folders under *Updates and
+add-ons*. They can be anywhere, stay where they are, and each has a switch. Only one update is used at a time. What belongs to
+another game, or is still encrypted, is refused. They count from the next start of the game on.
+
+Those that lie next to a game are found without that. Like games, they have to be decrypted already. They do not show up in the
 library, and the log says which ones were found.
 
 | | Next to a file such as `game.nsp` | In a game folder |
@@ -319,7 +328,10 @@ library, and the log says which ones were found.
 
 ### Mods and cheats
 
-Both are in `%APPDATA%\Renegade\mods\<program id>`, and look as they do for consoles, so what is made for those works.
+Mods can be added in the options of a game, from a folder or a ZIP file, and turned on and off there. The folders that are
+around most of them, such as `atmosphere/contents/<program id>`, do not matter.
+
+Mods and cheats are in `%APPDATA%\Renegade\mods\<program id>`, and look as they do for consoles, so what is made for those works.
 
 | | Where |
 | --- | --- |
@@ -475,6 +487,7 @@ flowchart LR
     K <--> C[renegadecpu<br>JIT and interpreter]
     K --> M[renegademaxwell<br>GPU engines, shaders to WGSL]
     M --> R[renegaderender<br>WebGPU, own thread]
+    K --> V[renegadevideo<br>films, own thread]
     R --> W[Window]
     K --> S[Sound]
     I[Gamepad, keys, touch] --> K
@@ -491,12 +504,13 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), the open world with version 0.5.0 and the rest with 0.4.0:
+Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.0:
 
 | | Speed |
 | --- | --- |
 | Pokémon Violet, open world near the start | 25 to 30 FPS, less for moments when something new appears |
 | Pokémon Violet, bedroom, 366 draws a frame | about 40 FPS, about 33 at 2x resolution. The Switch has 30 |
+| Super Mario Bros. Wonder, first level | about 44 FPS on average, with short stops while it loads |
 | Pokémon Violet, films | 45 to 50 FPS |
 | Pokémon Violet, story, with up to 900 draws a frame | 8 to 36 FPS |
 | FlappyBirdNX | 60 FPS |
@@ -533,8 +547,10 @@ the icon, and the release script.
 | [`crates/renegadekernel`](crates/renegadekernel) | The Horizon kernel and all services |
 | [`crates/renegademaxwell`](crates/renegademaxwell) | GPU command lists, engines, memory layouts and shaders |
 | [`crates/renegaderender`](crates/renegaderender) | WebGPU drawing, and showing pictures |
+| [`crates/renegadevideo`](crates/renegadevideo) | Films: the console's decoder and converter |
 | [`crates/renegadeloader`](crates/renegadeloader) | NRO, NSO, NSP, XCI, NCA, NPDM and RomFS |
 | [`crates/renegadelog`](crates/renegadelog) | The log in the terminal |
+| [`vendor`](vendor) | Libraries of others with small changes, each with a `RENEGADE.md` that lists them |
 | [`docs`](docs) | Documentation and pictures |
 | [`tools`](tools) | Helpers for working on Renegade |
 
@@ -544,7 +560,7 @@ the icon, and the release script.
 cargo test --workspace --profile quick
 ```
 
-200 tests cover the CPU, kernel, loaders, GPU engines, shaders and menus. The JIT runs the same guest programs as the
+More than 300 tests cover the CPU, kernel, loaders, GPU engines, shaders, films and menus. The JIT runs the same guest programs as the
 interpreter, and both have to end in the same state. Drawing tests use the real GPU and look at the pixels. No test needs a
 game.
 
@@ -565,11 +581,13 @@ game.
 - [x] Updates and add-ons
 - [x] First large commercial 3D game: Pokémon Violet
 - [x] Internal resolution and frame generation
-- [ ] Films for the console's video chip
+- [x] Films for the console's video chip
+- [x] Super Mario Bros. Wonder in its first level
+- [x] DirectX 12 as a second choice for all graphics
 - [ ] Balatro from start to end
 - [ ] Vector registers kept in host registers
 - [ ] Linux
-- [ ] Super Mario Bros. Wonder
+- [ ] Super Mario Bros. Wonder from start to end
 - [ ] ARM64 hosts, running guest code natively (NCE)
 - [ ] Pokémon Violet from start to end
 
@@ -578,13 +596,16 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 ## Known problems
 
 - Most commercial games do not start, as parts of the GPU and some services are missing.
-- Films for the console's video chip stay dark, as they are not decoded yet. Films that games decode themselves, as Pokémon
-  Violet does, work.
+- Films for the console's video chip are checked with test films, but no game that uses them was tried yet. Pokémon Violet decodes
+  its films itself. MPEG-2, VC-1 and JPEG pictures for
+  the video chip are not there.
+- One save from the start of Pokémon Violet makes the graphics driver restart while the world loads, and the game stands still
+  then. Other saves are fine. The reason is not found yet.
 - Pokémon Violet gets slower where many people stand together, and stutters when it sees something for the first time.
-- After loading a save in the open world, Pokémon Violet hides the player a moment after the picture fades in, nearly every time.
-  You can still walk. Pressing A when a white "!" pops up brings the player back. The cause is not known yet.
-- With DirectX 12, the shader compiler of Windows gives up on some large shaders, and those things are missing. Vulkan does not
-  have this problem. Microsoft's newer `dxcompiler.dll` and `dxil.dll` are used if you put them next to `renegade.exe`.
+- With DirectX 12, the very first start of a large game takes about a minute, as its shaders are compiled. Later ones take seconds.
+  Keep `dxcompiler.dll`
+  and `dxil.dll` from the ZIP next to `renegade.exe`: the older compiler of Windows gives up on some large shaders, and those things
+  are missing then.
 - Saved moments are gone when the game closes.
 - Updates, add-ons, tessellation and most sound effects were only checked with small tests, not with a commercial game.
 - The first seconds of a game can stutter while pipelines are built.
@@ -693,6 +714,8 @@ The libraries inside have their own licenses, listed in [THIRD-PARTY.md](THIRD-P
 - **[AMD FidelityFX FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)** and **[RIFE](https://github.com/hzwer/ECCV2022-RIFE)**, for making pictures
   larger and more
 - **NVIDIA** and **[Mesa](https://mesa3d.org)**, for open documentation of the GPU
+- **[Mata Network](https://github.com/remade-with-rust)**, for decoders of H.264, H.265 and VP9 in Rust, and the makers of
+  **[vp8-decoder](https://crates.io/crates/vp8-decoder)**
 - **[wgpu](https://github.com/gfx-rs/wgpu)**, **[egui](https://github.com/emilk/egui)**,
   **[winit](https://github.com/rust-windowing/winit)** and **[gilrs](https://gitlab.com/gilrs-project/gilrs)**
 - Everyone who writes homebrew. Without it there would be nothing to test with

@@ -31,7 +31,7 @@
 //! to the host, and only what is not ready by then is waited for. So nothing is ever missing in a picture.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,6 +44,8 @@ use serde::{Deserialize, Serialize};
 
 use super::cache::Cache;
 use super::finished::Finished;
+use super::origins::Origins;
+use super::waiting::{Need, Waiting};
 use super::{create_pipeline, layouts, progress};
 
 /// Everything that a pipeline is made of, apart from its program.
@@ -63,9 +65,9 @@ pub(super) struct DrawRecipe {
 }
 
 pub(super) enum Built {
-    /// With its layout, if that has places for constants.
-    Draw(wgpu::RenderPipeline, Option<wgpu::BindGroupLayout>),
-    Job(wgpu::ComputePipeline, Option<wgpu::BindGroupLayout>),
+    /// With what it gets bound, unless the host found that out.
+    Draw(wgpu::RenderPipeline, Option<layouts::Layouts>),
+    Job(wgpu::ComputePipeline, Option<layouts::Layouts>),
 }
 
 /// A pipeline that is there now or later.
@@ -75,14 +77,33 @@ pub(super) struct Slot {
     number: u64,
     recipe: Recipe,
     is_taken: AtomicBool,
+    /// Whether the code of the guest was kept.
+    is_kept: AtomicBool,
     /// `None` inside if the host does not take it.
     built: OnceLock<Option<Built>>,
 }
 
+impl Slot {
+    pub(super) fn program(&self) -> &Program {
+        &self.program
+    }
+
+    pub(super) fn recipe(&self) -> &Recipe {
+        &self.recipe
+    }
+
+    /// Whether it looks at the depth buffer, like things in a room do.
+    pub(super) fn has_depth(&self) -> bool {
+        matches!(&self.recipe, Recipe::Draw(recipe) if recipe.depth.is_some())
+    }
+}
+
 #[derive(Default)]
 struct Queue {
-    slots: Mutex<VecDeque<Arc<Slot>>>,
+    slots: Mutex<Waiting<Arc<Slot>>>,
     news: Condvar,
+    /// How many threads are at work.
+    working: AtomicUsize,
     is_closed: AtomicBool,
 }
 
@@ -92,6 +113,7 @@ struct Shared {
     depth_format: wgpu::TextureFormat,
     queue: Queue,
     cache: Option<Cache>,
+    origins: Option<Origins>,
     finished: Finished,
     built: AtomicUsize,
 }
@@ -105,36 +127,45 @@ pub struct Builder {
 
 impl Builder {
     pub fn new(device: wgpu::Device) -> Arc<Builder> {
-        Builder::with(device, None, None)
+        Builder::with(device, None, None, None)
     }
 
     /// One that remembers what it builds in this file, and starts to build what is already in it.
     pub fn open(device: wgpu::Device, file: &Path) -> Arc<Builder> {
         progress::begin();
+        super::compiled::keep_in(beside(file, ".dxil"));
         let (cache, mut known) = Cache::open(file);
+        let (origins, old) = Origins::open(&beside(file, ".code")).unzip();
+        // Another version translated it, or it was deleted. Everything can be made again.
+        if let Some(old) = old.filter(|old| old.len() > known.len()) {
+            let start = Instant::now();
+            known.extend(old.translate(threads()));
+            renegadelog::info!(Shader, "Translated the shaders of the game again in {} ms", start.elapsed().as_millis());
+        }
         // Large ones can take longer than all others together, so they start first.
         known.sort_by_key(|(program, _)| std::cmp::Reverse(program.wgsl.len()));
-        let builder = Builder::with(device, cache, Some(file));
+        let builder = Builder::with(device, cache, origins, Some(file));
         for (program, recipe) in known {
-            builder.request(&program, recipe);
+            builder.ask(&program, recipe, Need::Known);
         }
         builder
     }
 
-    fn with(device: wgpu::Device, cache: Option<Cache>, file: Option<&Path>) -> Arc<Builder> {
+    fn with(device: wgpu::Device, cache: Option<Cache>, origins: Option<Origins>, file: Option<&Path>) -> Arc<Builder> {
         let precise = device.features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
         let depth_format =
             if precise { wgpu::TextureFormat::Depth32FloatStencil8 } else { wgpu::TextureFormat::Depth24PlusStencil8 };
         let finished = Finished::open(&device, file);
-        let shared = Shared { device, depth_format, queue: Queue::default(), cache, finished, built: AtomicUsize::new(0) };
+        let shared = Shared { device, depth_format, queue: Queue::default(), cache, origins, finished, built: AtomicUsize::new(0) };
         let shared = Arc::new(shared);
         // The guest and the renderer need the others.
-        for _ in 0..(threads() / 2).clamp(1, 4) {
+        for _ in 0..(threads() * 3 / 4).clamp(1, 12) {
             let shared = shared.clone();
             let work = move || {
                 renegadelog::threads::set(renegadelog::threads::Role::Background);
                 while let Some(slot) = shared.queue.wait() {
                     shared.build(&slot);
+                    shared.queue.working.fetch_sub(1, Ordering::Relaxed);
                     // Now and then, as nobody knows whether there is a proper end.
                     const SOME: usize = 24;
                     if shared.queue.is_empty() {
@@ -159,6 +190,16 @@ impl Builder {
 
     /// Has a pipeline built, unless it is already known.
     pub(super) fn request(&self, program: &Arc<Program>, recipe: Recipe) -> Arc<Slot> {
+        let slot = self.ask(program, recipe, Need::New);
+        if let (Some(origins), Some(origin)) = (&self.shared.origins, &program.origin) {
+            if !slot.is_kept.swap(true, Ordering::Relaxed) {
+                origins.add(origin, &slot.recipe);
+            }
+        }
+        slot
+    }
+
+    fn ask(&self, program: &Arc<Program>, recipe: Recipe, need: Need) -> Arc<Slot> {
         let number = self.number(program);
         let mut slots = self.slots.lock().unwrap();
         if let Some(known) = slots.get(&(number, recipe.clone())) {
@@ -169,11 +210,12 @@ impl Builder {
             number,
             recipe: recipe.clone(),
             is_taken: AtomicBool::new(false),
+            is_kept: AtomicBool::new(false),
             built: OnceLock::new(),
         });
         slots.insert((number, recipe), slot.clone());
         progress::wanted();
-        self.shared.queue.slots.lock().unwrap().push_back(slot.clone());
+        self.shared.queue.slots.lock().unwrap().add(slot.clone(), need);
         self.shared.queue.news.notify_one();
         slot
     }
@@ -181,6 +223,13 @@ impl Builder {
     /// Whether it would take time to get it.
     pub(super) fn is_missing(&self, slot: &Slot) -> bool {
         slot.built.get().is_none()
+    }
+
+    /// Has it built before all others, as a picture waits for it.
+    pub(super) fn hurry(&self, slot: &Slot) {
+        if !slot.is_taken.load(Ordering::Relaxed) {
+            self.shared.queue.slots.lock().unwrap().hurry(|other| std::ptr::eq(&**other, slot));
+        }
     }
 
     /// The pipeline, for which this may have to wait.
@@ -223,6 +272,7 @@ impl Builder {
         });
         self.shared.finished.keep(1);
     }
+
 }
 
 impl Drop for Builder {
@@ -233,6 +283,12 @@ impl Drop for Builder {
         self.shared.queue.is_closed.store(true, Ordering::Relaxed);
         self.shared.queue.news.notify_all();
         drop(slots);
+        // No thread should be in the driver when the program ends.
+        const LONGEST: Duration = Duration::from_secs(3);
+        let start = Instant::now();
+        while self.shared.queue.working.load(Ordering::Relaxed) != 0 && start.elapsed() < LONGEST {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         self.shared.finished.keep(1);
     }
 }
@@ -243,7 +299,7 @@ impl Queue {
     }
 
     fn next(&self) -> Option<Arc<Slot>> {
-        self.slots.lock().unwrap().pop_front()
+        self.slots.lock().unwrap().next()
     }
 
     /// Waits for the next one. `None` once there will never be another one.
@@ -253,7 +309,8 @@ impl Queue {
             if self.is_closed.load(Ordering::Relaxed) {
                 return None;
             }
-            if let Some(slot) = slots.pop_front() {
+            if let Some(slot) = slots.next() {
+                self.working.fetch_add(1, Ordering::Relaxed);
                 return Some(slot);
             }
             slots = self.news.wait(slots).unwrap();
@@ -314,7 +371,7 @@ impl Shared {
 pub(super) fn create_job(
     device: &wgpu::Device,
     program: &Program,
-    layout: Option<&wgpu::BindGroupLayout>,
+    layout: Option<&layouts::Layouts>,
     cache: Option<&wgpu::PipelineCache>,
 ) -> wgpu::ComputePipeline {
     let layout = layout.map(|layout| layouts::pipeline(device, layout));
@@ -330,6 +387,13 @@ pub(super) fn create_job(
         compilation_options: Default::default(),
         cache,
     })
+}
+
+/// A file with the same name and something more.
+fn beside(file: &Path, more: &str) -> std::path::PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(more);
+    name.into()
 }
 
 fn threads() -> usize {

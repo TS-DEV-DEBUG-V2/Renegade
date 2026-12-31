@@ -24,7 +24,7 @@
 
 ## Built with
 
-wgpu, egui, winit, gilrs, hidapi, ropus, image, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their
+wgpu, egui, winit, gilrs, hidapi, ropus, rusty_h264, rusty_h265, rusty_vp9, vp8-decoder, image, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their
 licenses.
 
 Claude by Anthropic helped to write the code and this documentation.

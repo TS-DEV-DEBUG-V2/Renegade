@@ -62,7 +62,7 @@ pub(super) fn read(jobs: Receiver<Job>, next: SyncSender<Job>, memory: &Memory, 
                         renegadelog::warn!(Gpu, "The GPU was given commands at {at:#x}, which is not mapped");
                         continue;
                     }
-                    reader.read(&list, &mut orders);
+                    reader.read(at, &list, &mut orders);
                     if orders.size() >= ENOUGH {
                         let orders = std::mem::take(&mut orders);
                         if next.send(Job::Follow { channel, space: space.clone(), orders, end: None }).is_err() {

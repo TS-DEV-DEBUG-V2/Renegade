@@ -48,7 +48,6 @@ struct Known {
 pub(super) enum Part {
     Uniform(wgpu::Buffer, usize),
     Texture(wgpu::TextureView),
-    Sampler(wgpu::Sampler),
     Storage(wgpu::Buffer),
 }
 
@@ -60,6 +59,7 @@ pub(super) struct Groups {
     /// By their numbers, which can be the same for several.
     known: HashMap<u64, Vec<Known>>,
     views: HashMap<Look, (wgpu::TextureView, bool)>,
+    samplers: samplers::Samplers,
     uses: u32,
     pictures: u32,
 }
@@ -69,6 +69,8 @@ pub(super) struct Groups {
 pub(super) struct Bound {
     pub group: wgpu::BindGroup,
     pub offsets: Vec<u32>,
+    /// The second group, if there are samplers.
+    pub samplers: Option<wgpu::BindGroup>,
 }
 
 impl Groups {
@@ -87,6 +89,7 @@ impl Groups {
             !same.is_empty()
         });
         self.views.retain(|_, (_, used)| std::mem::take(used));
+        self.samplers.sweep();
     }
 
     pub fn view(&mut self, look: Look, make: impl FnOnce(&wgpu::Texture) -> wgpu::TextureView) -> wgpu::TextureView {
@@ -99,33 +102,39 @@ impl Groups {
         view
     }
 
-    /// The group for some resources with a layout that has places for constants.
+    /// The group for the samplers among these.
+    pub fn samplers(&mut self, device: &wgpu::Device, layouts: &layouts::Layouts, resources: &[Resource]) -> Option<wgpu::BindGroup> {
+        layouts.samplers.as_ref().map(|layout| self.samplers.bind(device, layout, resources))
+    }
+
+    /// The groups for some resources with a layout that has places for constants.
     pub fn bind(
         &mut self,
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
+        layouts: &layouts::Layouts,
         resources: &[Resource],
         uniforms: &sending::Place,
     ) -> Bound {
-        let offsets = quick::offsets(resources, uniforms);
+        let (layout, offsets) = (&layouts.group, quick::offsets(resources, uniforms));
         self.uses += 1;
         if self.uses >= MOST_USES {
             self.sweep();
         }
+        let samplers = self.samplers(device, layouts, resources);
         let number = quick::number(layout, resources, uniforms);
         let same = self.known.entry(number).or_default();
         if let Some(known) = same.iter_mut().find(|g| g.layout == *layout && quick::is_same(&g.parts, resources, uniforms)) {
             known.used = true;
-            return Bound { group: known.group.clone(), offsets };
+            return Bound { group: known.group.clone(), offsets, samplers };
         }
         let part = |resource: &Resource| match resource {
-            Resource::Uniform(_, size) => Part::Uniform(uniforms.buffer.clone(), *size),
-            Resource::Constants(buffer, size) => Part::Uniform(buffer.clone(), *size),
-            Resource::Texture(view) => Part::Texture(view.clone()),
-            Resource::Sampler(sampler) => Part::Sampler(sampler.clone()),
-            Resource::Storage(buffer) => Part::Storage(buffer.clone()),
+            Resource::Uniform(_, size) => Some(Part::Uniform(uniforms.buffer.clone(), *size)),
+            Resource::Constants(buffer, size) => Some(Part::Uniform(buffer.clone(), *size)),
+            Resource::Texture(view) => Some(Part::Texture(view.clone())),
+            Resource::Sampler(_) => None,
+            Resource::Storage(buffer) => Some(Part::Storage(buffer.clone())),
         };
-        let parts: Vec<_> = resources.iter().map(part).collect();
+        let parts: Vec<_> = resources.iter().filter_map(part).collect();
         let entries: Vec<_> = (0..)
             .zip(&parts)
             .map(|(binding, part)| wgpu::BindGroupEntry {
@@ -137,13 +146,12 @@ impl Groups {
                         size: wgpu::BufferSize::new(*size as u64),
                     }),
                     Part::Texture(view) => wgpu::BindingResource::TextureView(view),
-                    Part::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
                     Part::Storage(buffer) => buffer.as_entire_binding(),
                 },
             })
             .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("guest"), layout, entries: &entries });
         same.push(Known { layout: layout.clone(), parts, group: group.clone(), used: true });
-        Bound { group, offsets }
+        Bound { group, offsets, samplers }
     }
 }

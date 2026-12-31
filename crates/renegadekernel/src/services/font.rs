@@ -53,6 +53,16 @@ const CANDIDATES: [&str; 7] = [
     "/System/Library/Fonts/Supplemental/Arial.ttf",
 ];
 
+/// What is before each font: a mark, and its size in the console's own way. Programs may look at both.
+fn header(size: usize) -> [u8; OFFSET as usize] {
+    const MARK: u32 = 0x7f9a_0218;
+    const HIDES_SIZE: u32 = 0x4962_1806;
+    let mut out = [0; OFFSET as usize];
+    out[..4].copy_from_slice(&MARK.to_be_bytes());
+    out[4..].copy_from_slice(&(size as u32 ^ HIDES_SIZE).to_be_bytes());
+    out
+}
+
 /// Where the fonts are.
 #[derive(Clone, Copy)]
 pub struct Fonts {
@@ -80,9 +90,10 @@ fn load(p: &mut Process) -> Result<Fonts, u32> {
         return Err(NO_FONT);
     };
     let shared = Shared::new(SHARED_SIZE);
+    shared.write(0, &header(data.len()));
     shared.write(OFFSET as usize, &data);
-    // Each font has some bytes before it.
     let after = (OFFSET as usize + data.len()).next_multiple_of(8) + OFFSET as usize;
+    shared.write(after - OFFSET as usize, &header(symbols.len()));
     shared.write(after, &symbols);
     p.shared.push(shared);
     Ok(*p.system.font.insert(Fonts {

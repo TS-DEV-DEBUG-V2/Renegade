@@ -155,4 +155,25 @@ fn things_are_on_their_way() {
     let other: Vec<u8> = scene(20.0).iter().enumerate().map(|(i, v)| if i % 4 == 3 { 255 } else { 255 - v }).collect();
     let cut = wrong(&host.between(Method::Motion, [&before, &other], 2, 1), &before);
     assert!(cut.0 < 0.5, "a cut: {cut:?}");
+    // A window opens over a picture that rests. It is there or not, but nothing is torn into pieces.
+    let mut window = before.clone();
+    for y in 120..460 {
+        for x in 200..460 {
+            let i = (y * SIZE[0] as usize + x) * 4;
+            window[i..i + 3].fill(if (x / 9 + y / 14) % 5 == 0 { 20 } else { 250 });
+        }
+    }
+    for method in [Method::Motion, Method::Fine] {
+        let made = host.between(method, [&before, &window], 2, 1);
+        if let Ok(folder) = std::env::var("SAVE_FRAMES") {
+            std::fs::write(format!("{folder}/{method:?}.raw"), &made).unwrap();
+        }
+        let torn = (0..made.len() / 4).filter(|i| {
+            let far = |other: &[u8]| made[i * 4].abs_diff(other[i * 4]) > 40;
+            far(&before) && far(&window)
+        });
+        let torn = torn.count() as f32 / (made.len() / 4) as f32 * 100.0;
+        eprintln!("{method:?}: {torn} % of a window that opens is torn");
+        assert!(torn < 0.5, "{method:?}: {torn} %");
+    }
 }

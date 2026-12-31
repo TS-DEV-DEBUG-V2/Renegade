@@ -33,11 +33,14 @@
 
 pub(crate) mod kept;
 mod places;
+#[cfg(test)]
+mod film_test;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::films::{self, Films};
 use super::video;
 use super::gpu::{Gpu, SYNCPOINTS};
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
@@ -209,6 +212,8 @@ pub struct Nv {
     waits: [Wait; Nv::SLOTS],
     /// Events that were asked for, by file and number.
     events: HashMap<(u32, u32), Object>,
+    /// Ends before the GPU does.
+    films: Films,
     pub gpu: Gpu,
 }
 
@@ -225,6 +230,7 @@ impl Nv {
             syncpoints: Syncpoints::default(),
             waits: Default::default(),
             events: HashMap::new(),
+            films: Films::default(),
             gpu,
         }
     }
@@ -252,8 +258,12 @@ impl Nv {
                 self.channels.push(Some(Submitter { space: None, syncpoint }));
                 Device::Channel(self.channels.len() - 1)
             }
-            path if video::is_decoder(path) => Device::Video(self.syncpoints.allocate()?),
-            _ => return None,
+            path => {
+                let kind = films::Kind::of(path)?;
+                let syncpoint = self.syncpoints.allocate()?;
+                self.films.devices.insert(syncpoint, kind);
+                Device::Video(syncpoint)
+            }
         };
         self.files.push(Some(device));
         Some(self.files.len() as u32)
@@ -268,7 +278,10 @@ impl Nv {
                     self.gpu.close(i);
                 }
             }
-            Some(Device::Video(id)) => self.syncpoints.used[id as usize] = false,
+            Some(Device::Video(id)) => {
+                self.syncpoints.used[id as usize] = false;
+                self.films.close(&mut self.gpu, id);
+            }
             Some(Device::Space(i)) => self.spaces[i] = Arc::default(),
             Some(_) => {}
             None => return BAD_PARAMETER,
@@ -510,6 +523,10 @@ impl Nv {
                 let entries = if number == 8 { &inline } else { entries };
                 let count = a.get(8) as usize;
                 let entries = entries.chunks_exact(8).take(count).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+                const WAIT_FOR_FENCE: u32 = 1 << 0;
+                if a.get(12) & WAIT_FOR_FENCE != 0 {
+                    self.gpu.wait(a.get(FENCE), a.get(FENCE + 4));
+                }
                 let status = self.submit(index, a.get(12), a.get(FENCE + 4), entries.collect());
                 a.set(FENCE, id);
                 a.set(FENCE + 4, self.syncpoints.targets[id as usize]);
@@ -527,9 +544,14 @@ impl Nv {
             _ if code >> 8 & 0xff == SETUP => {}
             1 => {
                 let Some(all) = video::increments(&a.0) else { return BAD_PARAMETER };
+                let Some(words) = self.words(&a.0) else { return BAD_PARAMETER };
+                if all.iter().any(|&(id, ..)| id as usize >= SYNCPOINTS) {
+                    return BAD_PARAMETER;
+                }
+                self.films.submit(&mut self.gpu, id, words, all.iter().map(|&(id, times, _)| (id, times)).collect());
                 for (id, times, place) in all {
-                    let Some(target) = self.syncpoints.targets.get_mut(id as usize) else { return BAD_PARAMETER };
-                    *target = target.wrapping_add(video::finish(&self.gpu, id, times));
+                    let target = &mut self.syncpoints.targets[id as usize];
+                    *target = target.wrapping_add(times);
                     let target = *target;
                     if place != usize::MAX {
                         a.set(place, target);
@@ -538,21 +560,42 @@ impl Nv {
             }
             2 => a.set(4, id),
             3 => a.set(4, 0),
-            // Memory for it, by handle and address.
-            9 => {
+            // Memory for it, by handle and address, and giving it back.
+            number @ (9 | 0xa) => {
                 const ENTRIES: usize = 12;
                 const MOST: u32 = 0x400;
                 for i in 0..a.get(0).min(MOST) as usize {
                     let at = ENTRIES + i * 8;
-                    let address = self.address(a.get(at)).unwrap_or(0);
-                    a.set(at + 4, address as u32);
+                    let object = a.get(at);
+                    let places = Arc::make_mut(&mut self.films.places);
+                    if number == 0xa {
+                        places.remove(object);
+                        continue;
+                    }
+                    let Some(map) = self.maps.get((object as usize).wrapping_sub(1)).and_then(Option::as_ref) else {
+                        return BAD_PARAMETER;
+                    };
+                    let Some(place) = places.add(object, map.address, map.size) else { return NO_MEMORY };
+                    a.set(at + 4, place);
                 }
             }
-            // Clocks, and giving memory back.
-            7 | 8 | 0xa | 0x14 | 0x23 => {}
+            // Clocks.
+            7 | 8 | 0x14 | 0x23 => {}
             _ => return NOT_IMPLEMENTED,
         }
         0
+    }
+
+    /// The words of all lists of commands in a submission.
+    fn words(&mut self, a: &[u8]) -> Option<Vec<u32>> {
+        let mut words = Vec::new();
+        let memory = self.gpu.share().0;
+        for (object, start, count) in video::lists(a)? {
+            let mut data = vec![0; count as usize * 4];
+            memory.read_bytes(self.address(object)? + start as u64, &mut data).ok()?;
+            words.extend(data.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())));
+        }
+        Some(words)
     }
 
     fn submit(&mut self, index: usize, flags: u32, increments: u32, entries: Vec<u64>) -> u32 {

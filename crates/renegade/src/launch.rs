@@ -43,6 +43,8 @@ use crate::accounts::Accounts;
 use crate::backups;
 use crate::data;
 use crate::cheats;
+use crate::extras::Extras;
+use crate::library;
 use crate::mods::Mods;
 use crate::sound::Sound;
 
@@ -215,6 +217,7 @@ pub struct Monitor {
     told: Option<(f64, Instant)>,
     /// The start of a line that is not complete.
     text: Vec<u8>,
+    standstill: crate::standstill::Standstill,
 }
 
 impl Default for Monitor {
@@ -231,6 +234,7 @@ impl Default for Monitor {
             passed: 0,
             told: None,
             text: Vec::new(),
+            standstill: Default::default(),
         }
     }
 }
@@ -281,6 +285,9 @@ impl Monitor {
                 self.tell(now);
             }
             (self.since, self.before, self.longest) = (now, (frames, draws), Duration::ZERO);
+            if self.last.0 != 0 {
+                self.standstill.look(p, self.last.1, now);
+            }
         }
     }
 
@@ -370,7 +377,8 @@ fn load_game(path: &Path, engine: EngineKind) -> Result<Process> {
     if package.is_update() {
         return Err(format!("{name} is an update. Put it next to its game, as in game.nsp and game.update.nsp").into());
     }
-    let mut package = match update::find(path) {
+    let extras = library::id_of(path).map(Extras::of);
+    let mut package = match extras.as_ref().and_then(|e| e.update(path)) {
         Some(file) => {
             renegadelog::info!(Loader, "With the update \"{}\"", file.display());
             update::apply(package, &file).map_err(|e| format!("{}: {e}", file.display()))?
@@ -416,7 +424,7 @@ fn load_game(path: &Path, engine: EngineKind) -> Result<Process> {
         }
         None => renegadelog::warn!(Loader, "Program {:016x} has no romfs, which most games need", npdm.program_id),
     }
-    for file in addon::find(path) {
+    for file in extras.map(|e| e.add_ons(path)).unwrap_or_default() {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match addon::open(&file) {
             Ok(all) => {

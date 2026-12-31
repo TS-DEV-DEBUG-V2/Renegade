@@ -45,14 +45,14 @@ const LEVELS: u32 = 0x18;
 const PATCH_END: u32 = 0x200;
 const COORDINATES_AT: std::ops::Range<u32> = 0x2f0..0x2f8;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Domain {
     Lines,
     Triangles,
     Quads,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Spacing {
     Equal,
     Odd,
@@ -60,7 +60,7 @@ pub enum Spacing {
 }
 
 /// What the grid of a patch is like.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Grid {
     pub domain: Domain,
     pub spacing: Spacing,

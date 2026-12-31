@@ -30,6 +30,10 @@
 //! Decodes ASTC textures with 8 bits per component, which desktop GPUs cannot read. Follows the Khronos data format
 //! specification. Blocks that are not valid, and those with high dynamic range, become magenta.
 
+mod rows;
+
+pub use rows::decode;
+
 const BLOCK: usize = 16;
 const MAGENTA: [u8; 4] = [255, 0, 255, 255];
 type Color = [i32; 4];
@@ -412,8 +416,7 @@ fn block(data: u128, width: usize, height: usize, srgb: bool, out: &mut [[u8; 4]
 }
 
 /// Decodes blocks that follow each other in rows, to 4 bytes for each pixel.
-pub fn decode(data: &[u8], width: usize, height: usize, (block_width, block_height): (usize, usize), srgb: bool) -> Vec<u8> {
-    let mut out = vec![0; width * height * 4];
+fn decode_into(data: &[u8], width: usize, height: usize, (block_width, block_height): (usize, usize), srgb: bool, out: &mut [u8]) {
     let columns = width.div_ceil(block_width);
     let mut pixels = vec![MAGENTA; block_width * block_height];
     for (i, bytes) in data.chunks_exact(BLOCK).enumerate() {
@@ -430,7 +433,6 @@ pub fn decode(data: &[u8], width: usize, height: usize, (block_width, block_heig
             out[to..to + shown * 4].copy_from_slice(line[..shown].as_flattened());
         }
     }
-    out
 }
 
 #[cfg(test)]

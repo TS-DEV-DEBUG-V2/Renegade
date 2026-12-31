@@ -89,6 +89,11 @@ impl Macros {
         self.call.is_some()
     }
 
+    /// How many parameters the call has so far.
+    pub fn parameters(&self) -> usize {
+        self.call.as_ref().map_or(0, |c| c.1.len())
+    }
+
     /// Takes back the room for parameters.
     pub fn done(&mut self, parameters: Vec<u32>) {
         self.spare = parameters;

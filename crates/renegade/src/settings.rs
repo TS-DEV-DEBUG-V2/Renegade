@@ -29,7 +29,7 @@
 
 //! What the user chose, and how much was played.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::Accounts;
 use crate::data;
 use crate::input::Bindings;
+use crate::own::{self, Own};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +107,24 @@ impl Smoothing {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NewShaders {
+    Wait,
+    Smart,
+    Skip,
+}
+
+impl NewShaders {
+    fn choice(self) -> renegaderender::NewShaders {
+        match self {
+            NewShaders::Wait => renegaderender::NewShaders::Wait,
+            NewShaders::Smart => renegaderender::NewShaders::Smart,
+            NewShaders::Skip => renegaderender::NewShaders::Skip,
+        }
+    }
+}
+
 /// What happens to games that are too slow.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,8 +175,11 @@ pub struct Settings {
     pub card: Option<String>,
     /// How many samples textures get at an angle, or 0 for what programs want.
     pub anisotropy: u32,
-    /// Whether things are left out until their shaders are compiled.
-    pub skips_shaders: bool,
+    /// What happens to things whose shaders are still being compiled.
+    pub new_shaders: NewShaders,
+    /// What is shown of how pictures are made.
+    #[serde(with = "crate::views")]
+    pub view: renegaderender::View,
     pub vsync: bool,
     /// Whether the picture covers the whole window, whatever its shape is.
     pub fills: bool,
@@ -204,7 +226,8 @@ impl Settings {
     pub fn apply(&self) {
         renegaderender::set_resolution(self.resolution);
         renegaderender::set_anisotropy(self.anisotropy);
-        renegaderender::set_skips(self.skips_shaders);
+        renegaderender::set_new_shaders(self.new_shaders.choice());
+        renegaderender::set_view(self.view);
         renegadekernel::set_slow(self.behind.slow());
         renegadekernel::set_language(&self.language);
         renegadekernel::set_region(self.region);
@@ -222,7 +245,8 @@ impl Default for Settings {
             api: Default::default(),
             card: None,
             anisotropy: 0,
-            skips_shaders: false,
+            new_shaders: NewShaders::Smart,
+            view: Default::default(),
             vsync: true,
             fills: false,
             brightness: 100,
@@ -265,6 +289,12 @@ pub struct Played {
 pub struct Saved {
     pub settings: Settings,
     pub played: HashMap<PathBuf, Played>,
+    pub favorites: BTreeSet<PathBuf>,
+    /// Games with their own settings.
+    pub games: HashMap<String, Own>,
+    /// The game with its own settings that runs, and the usual ones.
+    #[serde(skip)]
+    running: Option<(String, Settings)>,
     /// The settings without and with what was given on the command line, which only counts this time.
     #[serde(skip)]
     given: Option<(Settings, Settings)>,
@@ -298,8 +328,55 @@ impl Saved {
         self.given = Some((before, self.settings.clone()));
     }
 
+    /// Uses the settings of a game from now on, if it has some.
+    pub fn enter(&mut self, game: String) {
+        self.leave();
+        let Some(mut own) = self.games.get(&game).cloned() else { return };
+        if let Some((before, given)) = &self.given {
+            // What was asked for on the command line counts more.
+            let (before, given) = (own::of(before), own::of(given));
+            own.retain(|name, _| before.get(name) == given.get(name));
+        }
+        let usual = self.settings.clone();
+        self.settings = own::with(&usual, &own);
+        self.running = Some((game, usual));
+    }
+
+    /// Uses the usual settings again.
+    pub fn leave(&mut self) {
+        self.games = self.games_now();
+        self.settings = self.usual();
+        self.running = None;
+    }
+
+    /// What was changed while a game with its own settings runs belongs to it, or to all games if it has none for that.
+    fn usual(&self) -> Settings {
+        match &self.running {
+            Some((_, usual)) => own::with(&self.settings, &own::of(usual)),
+            None => self.settings.clone(),
+        }
+    }
+
+    fn games_now(&self) -> HashMap<String, Own> {
+        let mut games = self.games.clone();
+        if let Some((game, _)) = &self.running {
+            let mut own = own::of(&self.settings);
+            if let (Some((_, given)), Some(old)) = (&self.given, games.get(game)) {
+                // What was only given for this time does not become the game's.
+                let given = own::of(given);
+                for (name, value) in old {
+                    if own.get(name) == given.get(name) {
+                        own.insert(name.clone(), value.clone());
+                    }
+                }
+            }
+            games.insert(game.clone(), own);
+        }
+        games
+    }
+
     fn lasting(&self) -> Settings {
-        let mut now = self.settings.clone();
+        let mut now = self.usual();
         if let Some((before, given)) = &self.given {
             now.resolution = if now.resolution == given.resolution { before.resolution } else { now.resolution };
             now.volume = if now.volume == given.volume { before.volume } else { now.volume };
@@ -312,7 +389,7 @@ impl Saved {
     }
 
     pub fn save(&self) {
-        let lasting = Saved { settings: self.lasting(), played: self.played.clone(), given: None };
+        let lasting = Saved { settings: self.lasting(), played: self.played.clone(), games: self.games_now(), favorites: self.favorites.clone(), running: None, given: None };
         let write = || {
             fs::create_dir_all(data::folder())?;
             // First to another file, so that the old one survives if this goes wrong.
@@ -342,6 +419,27 @@ mod tests {
         saved.give(|s| (s.volume, s.log) = (10, Detail::All));
         saved.settings.log = Detail::Quiet;
         assert_eq!((saved.lasting().volume, saved.lasting().log), (100, Detail::Quiet));
+    }
+
+    #[test]
+    fn settings_of_a_game_only_count_while_it_runs() {
+        let mut saved = Saved::default();
+        saved.games.insert("1".into(), own::of(&Settings { resolution: 200, ..Settings::default() }));
+        saved.enter("2".into());
+        assert_eq!(saved.settings.resolution, 100);
+        saved.enter("1".into());
+        assert_eq!((saved.settings.resolution, saved.lasting().resolution), (200, 100));
+        // One that games can have for themselves, and one that they cannot.
+        (saved.settings.volume, saved.settings.pauses_away) = (30, true);
+        assert_eq!((saved.lasting().volume, saved.lasting().pauses_away), (100, true));
+        saved.leave();
+        assert_eq!((saved.settings.volume, saved.settings.resolution), (100, 100));
+        assert_eq!(own::with(&saved.settings, &saved.games["1"]).volume, 30);
+        saved.give(|s| s.resolution = 50);
+        saved.enter("1".into());
+        assert_eq!(saved.settings.resolution, 50, "the command line counts more");
+        saved.leave();
+        assert_eq!(own::with(&saved.settings, &saved.games["1"]).resolution, 200);
     }
 
     #[test]

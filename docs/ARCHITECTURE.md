@@ -105,6 +105,21 @@ has a translator: the shaders themselves are read from the user's own file while
 A finished picture is copied to a texture of its own, so that the game can already draw on the original again. It never goes
 through the memory of the CPU, except for screenshots.
 
+## Films: `renegadevideo`
+
+The console has a part that decodes films (NVDEC) and one that converts pictures (VIC). Programs give them lists of commands, which
+write registers, and a structure in memory for each picture. `services/films.rs` in the kernel runs them on a thread of their own,
+and increments syncpoints when a picture is in memory. The GPU waits there if a program tells it to.
+
+- The hardware gets the slices of a film as they are, but the headers before them only as values. H.264 and H.265 want them, so
+  they are written again. For VP9, the driver of the program works out all probabilities, and they go straight to the decoder
+- The decoders are crates in Rust. Three have small additions, for what a console says and a file does not, such as which
+  references are still there. They are in `vendor`
+- The converter makes bands of a picture on several threads, with AVX2 where there is any. It works on the CPU, not in a shader,
+  as its results have to be in guest memory
+- The tests take small films apart as the driver of a console does, hand them over, and compare every picture with what the
+  decoder makes of the same film directly
+
 ## Loading: `renegadeloader`
 
 NRO, NSO and NPDM, and the packages NSP, XCI and NCA. Game data stays on disk and is read when it is asked for. All input is

@@ -31,15 +31,16 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Groups of draws in one pass that can be counted. The host allows no more.
+/// Groups of draws that can be counted before the results are fetched. The host allows no more.
 const MOST: usize = 4096;
 /// Bytes of a result.
 const SIZE: u64 = 8;
 
-/// The counts of a pass, or groups that ended without one.
+/// The counts of some passes, or groups that ended without one.
 struct Pass {
     /// The group of each count.
     groups: Vec<u64>,
@@ -47,93 +48,111 @@ struct Pass {
     ended: Vec<u64>,
 }
 
+/// Counts whose results are not on their way yet.
+#[derive(Default)]
+struct Open {
+    groups: Vec<u64>,
+    ended: Vec<u64>,
+}
+
 #[derive(Default)]
 pub(super) struct Counts {
+    /// Where the host counts, and a buffer that it can write the results to. All passes share them, as the host has the
+    /// results of the ones before by the time that it starts over.
+    place: Option<(wgpu::QuerySet, wgpu::Buffer)>,
+    open: Open,
     waiting: VecDeque<Pass>,
+    /// When the host was asked for news.
+    asked: Option<Instant>,
     /// Groups that were seen, but may have more draws.
     seen: HashSet<u64>,
     /// Whether finished groups could be seen.
     known: HashMap<u64, bool>,
 }
 
-/// What is needed to count in a pass.
-pub(super) struct Counting {
-    pub set: wgpu::QuerySet,
-    groups: Vec<u64>,
-}
-
-impl Counting {
-    /// The number of the count for each draw, if it is one that is counted.
-    pub fn new(device: &wgpu::Device, groups: impl Iterator<Item = u64>) -> Option<(Counting, Vec<Option<u32>>)> {
-        let mut known: Vec<u64> = Vec::new();
-        let mut last = 0;
-        let mut numbers = Vec::new();
-        for group in groups {
-            if group != 0 && group != last && known.len() < MOST {
-                known.push(group);
-            }
-            last = group;
-            numbers.push((group != 0 && known.last() == Some(&group)).then(|| known.len() as u32 - 1));
+/// The number of the count for each draw, if it is one that is counted, from `first` on. New groups are added to `known`.
+fn number(groups: impl Iterator<Item = u64>, known: &mut Vec<u64>) -> Vec<Option<u32>> {
+    let start = known.len();
+    let mut last = 0;
+    let mut numbers = Vec::new();
+    for group in groups {
+        if group != 0 && group != last && known.len() < MOST {
+            known.push(group);
         }
-        if known.is_empty() {
-            return None;
-        }
-        let set = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("counts"),
-            ty: wgpu::QueryType::Occlusion,
-            count: known.len() as u32,
-        });
-        Some((Counting { set, groups: known }, numbers))
+        last = group;
+        let is_counted = group != 0 && known.len() > start && known.last() == Some(&group);
+        numbers.push(is_counted.then(|| known.len() as u32 - 1));
     }
+    numbers
 }
 
 impl GpuRenderer {
-    /// A buffer that results can be read from.
-    pub(super) fn count_buffer(&self, counting: &Counting) -> wgpu::Buffer {
-        self.count_buffer_for(counting, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST)
+    /// What a pass needs to count its draws. `None` if none of them are counted.
+    pub(super) fn count(&mut self, draws: &[Waiting]) -> Option<(wgpu::QuerySet, Vec<Option<u32>>)> {
+        let wanted = draws.iter().filter(|d| d.group != 0).count();
+        if wanted == 0 {
+            return None;
+        }
+        if self.counts.open.groups.len() + wanted > MOST {
+            self.fetch_counts();
+        }
+        let device = &self.device;
+        let (set, _) = self.counts.place.get_or_insert_with(|| {
+            let kind = wgpu::QueryType::Occlusion;
+            let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("counts"), ty: kind, count: MOST as u32 });
+            (set, count_buffer(device, MOST, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC))
+        });
+        Some((set.clone(), number(draws.iter().map(|d| d.group), &mut self.counts.open.groups)))
     }
 
-    fn count_buffer_for(&self, counting: &Counting, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        let size = counting.groups.len() as u64 * SIZE;
-        self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("counts"), size, usage, mapped_at_creation: false })
-    }
-
-    /// What makes the results of a pass ready to be read there, as the last part of its commands.
-    pub(super) fn resolve(&self, counting: &Counting, outside: wgpu::Buffer) -> impl FnOnce(&mut wgpu::CommandEncoder) + Send + use<> {
-        let inside = self.count_buffer_for(counting, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
-        let (set, count) = (counting.set.clone(), counting.groups.len() as u32);
-        move |encoder| {
-            encoder.resolve_query_set(&set, 0..count, &inside, 0);
-            encoder.copy_buffer_to_buffer(&inside, 0, &outside, 0, outside.size());
+    /// Sends the results of all counts so far on their way, after the passes that they are of.
+    pub(super) fn fetch_counts(&mut self) {
+        let Open { groups, ended } = std::mem::take(&mut self.counts.open);
+        let mut results = None;
+        if let Some((set, inside)) = self.counts.place.clone().filter(|_| !groups.is_empty()) {
+            let count = groups.len() as u32;
+            let outside = count_buffer(&self.device, groups.len(), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+            let to = outside.clone();
+            self.step(1, move |encoder| {
+                encoder.resolve_query_set(&set, 0..count, &inside, 0);
+                encoder.copy_buffer_to_buffer(&inside, 0, &to, 0, to.size());
+            });
+            let is_there = Arc::new(AtomicBool::new(false));
+            let (done, mapped) = (is_there.clone(), outside.clone());
+            self.after(move || mapped.slice(..).map_async(wgpu::MapMode::Read, move |_| done.store(true, Ordering::Release)));
+            results = Some((outside, is_there));
+        }
+        if results.is_some() || !ended.is_empty() {
+            self.counts.waiting.push_back(Pass { groups, results, ended });
         }
     }
 
-    /// Remembers a pass that is about to be sent. Draws that the host did not take have to count as seen.
-    pub(super) fn sent(&mut self, counting: Option<(Counting, wgpu::Buffer)>, ended: Vec<u64>, left_out: Vec<u64>) {
+    /// Remembers groups that have no more draws. Draws that the host did not take have to count as seen.
+    pub(super) fn ended(&mut self, ended: Vec<u64>, left_out: Vec<u64>) {
         self.counts.seen.extend(left_out);
-        if counting.is_none() && ended.is_empty() {
-            return;
+        if !self.counts.open.groups.is_empty() {
+            self.counts.open.ended.extend(ended);
+        } else if !ended.is_empty() {
+            self.counts.waiting.push_back(Pass { groups: Vec::new(), results: None, ended });
         }
-        let (groups, results) = match counting {
-            None => (Vec::new(), None),
-            Some((counting, buffer)) => {
-                let is_there = Arc::new(AtomicBool::new(false));
-                let done = is_there.clone();
-                let mapped = buffer.clone();
-                self.after(move || mapped.slice(..).map_async(wgpu::MapMode::Read, move |_| done.store(true, Ordering::Release)));
-                (counting.groups, Some((buffer, is_there)))
-            }
-        };
-        self.counts.waiting.push_back(Pass { groups, results, ended });
     }
 
     /// Takes the results that came since the last time.
     pub(crate) fn collect_counts(&mut self) -> Vec<(u64, bool)> {
         if self.batch.draws.is_empty() && !self.batch.ended.is_empty() {
             let ended = std::mem::take(&mut self.batch.ended);
-            self.sent(None, ended, Vec::new());
+            self.ended(ended, Vec::new());
         }
-        if self.counts.waiting.iter().any(|p| p.results.is_some()) {
+        // Results go with the picture, unless somebody waits for them before.
+        const PATIENCE: Duration = Duration::from_millis(4);
+        if !self.counts.open.groups.is_empty() && self.sending.sent.elapsed() >= PATIENCE {
+            self.send();
+        }
+        // It also tells them whenever it gets work, and asking takes a while.
+        const PAUSE: Duration = Duration::from_millis(3);
+        let is_due = self.counts.asked.is_none_or(|a| a.elapsed() >= PAUSE);
+        if is_due && self.counts.waiting.iter().any(|p| p.results.is_some()) {
+            self.counts.asked = Some(Instant::now());
             self.device.poll(wgpu::Maintain::Poll);
         }
         let mut out = Vec::new();
@@ -160,4 +179,20 @@ impl GpuRenderer {
         self.counts.known.extend(new);
         self.counts.known.remove(&group)
     }
+}
+
+/// A buffer for results.
+fn count_buffer(device: &wgpu::Device, count: usize, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some("counts"), size: count as u64 * SIZE, usage, mapped_at_creation: false })
+}
+
+#[test]
+fn groups_get_numbers_across_passes() {
+    let mut known = Vec::new();
+    assert_eq!(number([0, 5, 5, 0, 6].into_iter(), &mut known), [None, Some(0), Some(0), None, Some(1)]);
+    // The same group in another pass has to be counted anew.
+    assert_eq!(number([6, 0, 5].into_iter(), &mut known), [Some(2), None, Some(3)]);
+    assert_eq!(known, [5, 6, 6, 5]);
+    let mut full = vec![1; MOST];
+    assert_eq!(number([1, 2].into_iter(), &mut full), [None, None]);
 }

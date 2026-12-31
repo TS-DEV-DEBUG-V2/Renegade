@@ -61,7 +61,9 @@ impl ThreeD {
         let is_simple = key.layers == 1 && key.levels == 1 && !key.is_volume;
         let renderer = host.renderer()?;
         if is_simple {
-            if renderer.surface(key.at) != entry.surface {
+            // Something else may be drawn there by now that looks the same to shaders.
+            let fits = entry.surface.is_none() || renderer.can_be(key.at, [key.width, key.height], key.format);
+            if !fits || renderer.surface(key.at) != entry.surface {
                 return None;
             }
             if entry.surface.is_some() {

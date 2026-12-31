@@ -58,7 +58,7 @@ fn program(result: &str, format: Option<Format>) -> Arc<Program> {
 @fragment fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {{ return {result}; }}"
     );
     let bindings = format.map(|_| Binding::Texture { shape: Shape::Flat, sampler: None }).into_iter().collect();
-    Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 1 })
+    Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 1, origin: None })
 }
 
 fn draw(program: &Arc<Program>, target: Target, from: Option<(u64, Format)>, depth: bool, area: Area) -> Draw {
@@ -95,6 +95,7 @@ fn draw(program: &Arc<Program>, target: Target, from: Option<(u64, Format)>, dep
         instanced: 0,
         rows: Vec::new(),
         instances: 1,
+        counted: None,
         vertices: Default::default(),
         indices: numbers(&[0, 1, 2]),
         group: 0,

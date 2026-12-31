@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.95.0-x86_64-pc-windows-gnu --profile minimal && rustup default 1.95.0-x86_64-pc-windows-gnu
       - run: sh tools/release.sh
+      - name: Add the DirectX shader compiler
+        run: sh tools/dxc.sh "target/dist/renegade-${GITHUB_REF_NAME#v}-windows-x86_64"
       - name: Pack
         run: |
           version=${GITHUB_REF_NAME#v}
@@ -31,4 +33,4 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           gh release create "$GITHUB_REF_NAME" target/dist/renegade-$version-windows-x86_64.zip* \
-            --title "Renegade $version" --notes-file "docs/releases/$GITHUB_REF_NAME.md" --verify-tag --prerelease
+            --title "Renegade $version" --notes-file "docs/releases/$GITHUB_REF_NAME.md" --verify-tag --latest

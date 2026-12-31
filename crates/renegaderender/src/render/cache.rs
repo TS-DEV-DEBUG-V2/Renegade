@@ -52,6 +52,9 @@ enum Line<'a> {
     Pipeline(u64, std::borrow::Cow<'a, Recipe>),
 }
 
+/// Older translators that made exactly the same as the current one. This has to be empty again when it changes what it makes.
+const SAME: &[&str] = &["732552ed3f8cc415"];
+
 pub(super) struct Cache(Mutex<Writer>);
 
 struct Writer {
@@ -82,7 +85,7 @@ impl Cache {
         for text in data.split_inclusive(|&b| b == b'\n') {
             let line = text.strip_suffix(b"\n").and_then(|t| serde_json::from_slice::<Line>(t).ok());
             match line {
-                Some(Line::Translator(name)) if good == 0 && name == translator => {}
+                Some(Line::Translator(name)) if good == 0 && (name == translator || SAME.contains(&&*name)) => {}
                 Some(Line::Program(program)) if good != 0 => {
                     programs.insert(hash(&program), Arc::new(program.into_owned()));
                 }
@@ -132,7 +135,7 @@ mod tests {
     #[test]
     fn keeps_what_is_whole() {
         let path = std::env::temp_dir().join(format!("renegade-cache-{}", std::process::id()));
-        let program = |wgsl: &str| Program { wgsl: wgsl.into(), bindings: Vec::new(), attributes: vec![2], colors: 1 };
+        let program = |wgsl: &str| Program { wgsl: wgsl.into(), bindings: Vec::new(), attributes: vec![2], colors: 1, origin: None };
         let open = |translator| {
             let (cache, known) = Cache::try_open(&path, translator).unwrap();
             (cache.unwrap(), known.into_iter().map(|(p, _)| p.wgsl.clone()).collect::<Vec<_>>())

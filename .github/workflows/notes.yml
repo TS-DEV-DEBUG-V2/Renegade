@@ -1,6 +1,6 @@
 name: release notes
 
-# Brings published releases in line with docs/releases. All of them are prereleases for now.
+# Brings published releases in line with docs/releases. Those before 1.0 are prereleases.
 on:
   push:
     branches: [main]
@@ -20,6 +20,7 @@ jobs:
           for file in docs/releases/v*.md; do
             tag=$(basename "$file" .md)
             if gh release view "$tag" > /dev/null 2>&1; then
-              gh release edit "$tag" --prerelease --notes-file "$file"
+              case "$tag" in v0.*) early=true ;; *) early=false ;; esac
+              gh release edit "$tag" --prerelease=$early --notes-file "$file"
             fi
           done

@@ -30,13 +30,16 @@
 //! Attributes that a shader wrote. Their buffers are still with the renderer, so vertex programs read them there, which
 //! is far quicker than waiting for them and handing them back.
 
+use serde::{Deserialize, Serialize};
+
 /// An attribute that comes from a storage buffer.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Point {
     pub attribute: u32,
     /// Words from one vertex to the next.
     pub stride: u32,
     /// Bits of the components, and the number that formats of attributes have for what is in them.
+    #[serde(with = "super::origin::bits")]
     pub bits: &'static [u32],
     pub kind: u32,
     /// Whether the first and the third component change places.

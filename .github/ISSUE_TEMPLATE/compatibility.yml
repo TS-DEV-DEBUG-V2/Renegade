@@ -3,20 +3,25 @@ description: Tell how far a game or homebrew gets
 labels: [compatibility]
 body:
   - type: input
+    id: game
     attributes: { label: "Game or program and its version" }
     validations: { required: true }
   - type: dropdown
+    id: state
     attributes:
       label: How far it gets
       options: [Playable, Reaches its menu, Shows something, Does not start]
     validations: { required: true }
   - type: input
-    attributes: { label: "Version of Renegade", placeholder: 0.5.0 }
+    id: renegade
+    attributes: { label: "Version of Renegade", placeholder: 1.0.0 }
     validations: { required: true }
   - type: input
+    id: computer
     attributes: { label: "Computer", placeholder: "Windows 11, Ryzen 5 5600, GeForce GTX 1660" }
     validations: { required: true }
   - type: textarea
+    id: notes
     attributes: { label: "Notes", description: "Speed, problems, screenshots, and the log if it stops." }
   - type: checkboxes
     attributes:

@@ -45,6 +45,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 use crate::awake;
+use crate::imports;
 use crate::input::{Control, Pads};
 use crate::rumble::{Quiet, STRENGTH};
 use crate::launch::{describe, fetch, report, Launcher, Monitor, Speed};
@@ -63,7 +64,7 @@ use crate::ui::shaders;
 use crate::ui::shell::{Action, Page, Shell};
 use crate::ui::steer::Steer;
 use crate::ui::Gui;
-use crate::{data, png};
+use crate::{data, extras, mods, png};
 
 /// How often the console looks at the controller and hands over frames.
 const SLICE: Duration = Duration::from_millis(4);
@@ -93,6 +94,10 @@ enum Event {
     Found(Vec<Program>),
     Quit,
     Folder(PathBuf),
+    /// A save for this program was chosen.
+    Save(u64, PathBuf),
+    /// Something that took a while is done.
+    SaveIsDone(String),
     /// The user's own frame generation is ready, or does not work.
     Lossless,
     /// A picture for the account with this number.
@@ -452,6 +457,7 @@ impl App {
         self.games += 1;
         let number = self.games;
         let title = library::name_of(&path);
+        self.saved.enter(crate::own::key(&path));
         let settings = &self.saved.settings;
         VOLUME.store(settings.volume, Ordering::Relaxed);
         STRENGTH.store(settings.rumble, Ordering::Relaxed);
@@ -473,6 +479,7 @@ impl App {
         match started {
             Ok(console) => self.console = Some(console),
             Err(error) => {
+                self.saved.leave();
                 renegadelog::error!(App, "The game cannot start: {error}");
                 return;
             }
@@ -492,7 +499,9 @@ impl App {
         let Some(game) = self.game.take() else { return };
         renegadekernel::set_speed(100);
         self.saved.add_time(game.path, game.start.elapsed());
+        self.saved.leave();
         self.saved.save();
+        self.saved.settings.apply();
         let problem = match end {
             Ok((End::Exited, _)) => None,
             Ok((_, text)) | Err(text) => Some(text),
@@ -545,6 +554,51 @@ impl App {
                     }
                 });
             }
+            Action::BringSave(program, from) => {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || drop(proxy.send_event(Event::SaveIsDone(imports::told(program, &from)))));
+            }
+            Action::ChooseSave(program, is_folder) => {
+                let (proxy, dialog) = (self.proxy.clone(), rfd::FileDialog::new().set_parent(&screen.window));
+                std::thread::spawn(move || {
+                    let dialog = dialog.set_title("The save for this game");
+                    if let Some(from) = if is_folder { dialog.pick_folder() } else { dialog.pick_file() } {
+                        let _ = proxy.send_event(Event::Save(program, from));
+                    }
+                });
+            }
+            Action::ExportSave(program) => {
+                let (proxy, dialog) = (self.proxy.clone(), rfd::FileDialog::new().set_parent(&screen.window));
+                let dialog = dialog.add_filter("ZIP", &["zip"]).set_file_name(format!("{program:016x}.zip"));
+                std::thread::spawn(move || {
+                    let Some(to) = dialog.set_title("Where your save goes").save_file() else { return };
+                    let text = match imports::pack(&imports::place(program), &to) {
+                        Ok(()) => format!("Your save is in {}", to.display()),
+                        Err(error) => format!("The save cannot be exported: {error}"),
+                    };
+                    let _ = proxy.send_event(Event::SaveIsDone(text));
+                });
+            }
+            Action::ChooseExtra(program, is_folder) => {
+                let (proxy, dialog) = (self.proxy.clone(), rfd::FileDialog::new().set_parent(&screen.window));
+                std::thread::spawn(move || {
+                    let dialog = dialog.set_title("An update or add-on for this game").add_filter("Updates and add-ons", &["nsp", "xci", "nca"]);
+                    let all = if is_folder { dialog.pick_folder().map(|f| vec![f]) } else { dialog.pick_files() };
+                    if let Some(all) = all {
+                        let text: Vec<_> = all.iter().map(|from| extras::told(program, from)).collect();
+                        let _ = proxy.send_event(Event::SaveIsDone(text.join(" ")));
+                    }
+                });
+            }
+            Action::ChooseMod(program, is_folder) => {
+                let (proxy, dialog) = (self.proxy.clone(), rfd::FileDialog::new().set_parent(&screen.window));
+                std::thread::spawn(move || {
+                    let dialog = dialog.set_title("A mod for this game").add_filter("ZIP", &["zip"]);
+                    if let Some(from) = if is_folder { dialog.pick_folder() } else { dialog.pick_file() } {
+                        let _ = proxy.send_event(Event::SaveIsDone(mods::bring::told(program, &from)));
+                    }
+                });
+            }
             Action::Quit => {
                 let _ = self.proxy.send_event(Event::Quit);
             }
@@ -557,6 +611,11 @@ impl App {
             }
             Action::ShowPage => {
                 if let Err(error) = github::open() {
+                    screen.message.tell(format!("The browser cannot be opened: {error}"));
+                }
+            }
+            Action::ShowAddress(address) => {
+                if let Err(error) = github::open_page(&address) {
                     screen.message.tell(format!("The browser cannot be opened: {error}"));
                 }
             }
@@ -1122,6 +1181,14 @@ impl ApplicationHandler<Event> for App {
                     self.saved.save();
                 }
                 self.scan();
+                self.redraw();
+            }
+            Event::Save(program, from) => self.act(Action::BringSave(program, from)),
+            Event::SaveIsDone(text) => {
+                if let Some(screen) = &mut self.screen {
+                    screen.shell.look_again();
+                    screen.message.tell(text);
+                }
                 self.redraw();
             }
             Event::Picture(id, file) => {

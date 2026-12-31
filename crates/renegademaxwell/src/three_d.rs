@@ -46,10 +46,12 @@ use code::Code;
 mod code;
 mod compute;
 mod constants;
+mod counted;
 mod geometry;
 mod later;
 mod merge;
 mod meshes;
+mod origins;
 mod mixed;
 pub mod repeat;
 mod packed;
@@ -97,6 +99,7 @@ pub struct ThreeD {
     /// what they make of patches.
     programs: HashMap<([usize; 4], u32, Option<shader::Grid>, Purpose), Arc<Program>>,
     compute_programs: HashMap<(usize, Purpose, shader::Group), Arc<Program>>,
+    origins: origins::Origins,
     storage: storage::Buffers,
     meshes: meshes::Meshes,
     inputs: recorded::Inputs,
@@ -109,6 +112,7 @@ pub struct ThreeD {
     /// Which instance of a draw this is.
     instance: u32,
     repeating: Option<repeat::Repeating>,
+    counted: counted::Counted,
     looked: looked::Looked,
     left_out: left_out::LeftOut,
     reported: HashSet<String>,
@@ -255,6 +259,9 @@ impl ThreeD {
             return Ok(());
         }
 
+        if (has_middle || feedback::is_on(r)) && self.counted.cannot() {
+            return Ok(());
+        }
         let vertex = self.vertex_shader(r, host)?;
         let fragment = self.shader(r, host, Stage::Fragment, 0x850)?;
         let middle = self.middle(r, host)?;
@@ -326,18 +333,25 @@ impl ThreeD {
         let ([one, two], grid) = middle.numbers();
         let program = self.programs.entry(([vertex.0, one, two, fragment.0], corners, grid, purpose));
         let link = |key: &(_, _, _, Purpose)| {
-            Arc::new(shader::link_all(&vertex.1, middle.for_link(corners), &fragment.1, &key.3))
+            let program = shader::link_all(&vertex.1, middle.for_link(corners), &fragment.1, &key.3);
+            let codes = self.origins.of(&[&[(Stage::Vertex, vertex.0)][..], &middle.shaders(), &[(Stage::Fragment, fragment.0)]].concat());
+            origins::known(program, shader::Origin::draw(codes, corners, grid, key.3.clone()))
         };
         let program = program.or_insert_with_key(link).clone();
 
         let instance = [self.instance, r[0x50e]];
-        let ids = [numbers.start, self.instance.wrapping_add(r[0x50e])];
+        // The first instance is only for attributes. Programs that want it in this number add it themselves.
+        let ids = [numbers.start, self.instance];
         let attributes = points.others(shader::attributes(&vertex.1));
         let is_instanced = |&attribute: &u32| {
             let a = r[0x458 + attribute as usize];
             a >> 6 & 1 == 0 && r[0x620 + (a & 0x1f) as usize] & 1 != 0
         };
         let (once, each): (Vec<u32>, Vec<u32>) = attributes.iter().partition(|a| middle.is_none() && is_instanced(a));
+        // Nobody knows how many rows it would take.
+        if !once.is_empty() && self.counted.cannot() {
+            return Ok(());
+        }
         let instanced = (0..).zip(&program.attributes).filter(|(_, a)| once.contains(a)).map(|(i, _)| 1 << i).sum();
         let kept = if known.is_some() { Some(self.vertices(r, host, &each, numbers.clone(), instance)?) } else { None };
         let mut vertices = if kept.is_none() { fetch(r, host, &each, numbers, instance)? } else { Vec::new() };
@@ -433,6 +447,7 @@ impl ThreeD {
                 instanced,
                 rows: rows.clone(),
                 instances: 1,
+                counted: self.counted.take(),
                 indices: indices.clone(),
                 group: self.counters.group(),
             };
@@ -493,8 +508,9 @@ impl ThreeD {
             Ok(shader) => {
                 code.truncate(shader.size - missing);
                 self.translated += 1;
+                self.origins.add(self.translated, &[&whole[..shader.size.min(whole.len())]]);
                 renegadelog::counts::SHADERS.add(1);
-                renegadelog::info!(Shader, "Translated shader {}, {stage:?}, {} bytes", self.translated, shader.size);
+                renegadelog::debug!(Shader, "Translated shader {}, {stage:?}, {} bytes", self.translated, shader.size);
                 Some((self.translated, Rc::new(shader)))
             }
             Err(error) => {
@@ -693,9 +709,10 @@ impl ThreeD {
             let empty = self.empty(host, is_volume);
             return Ok(if is_drawn { found(TextureKey { levels: 1, ..key }, Kind::Uint) } else { Found { sampler, ..empty } });
         }
+        let is_it = |kind: &Kind| *kind != Kind::Depth || format.can_be_depth();
         if let Some(renderer) = host.renderer().filter(|_| !is_volume || format != Format::Depth) {
             if key.layers == 1 && key.levels == 1 && !is_volume {
-                if let Some(kind) = renderer.surface(key.at) {
+                if let Some(kind) = renderer.surface(key.at).filter(is_it).filter(|_| renderer.can_be(key.at, [key.width, key.height], format)) {
                     self.remember(description, found(key, kind), start, at, raw, Some(kind));
                     return Ok(found(key, kind));
                 }
@@ -713,7 +730,8 @@ impl ThreeD {
                             None => layer as usize * stride,
                         };
                         let at = at + (inside + offset(level)) as u64;
-                        if let Some(kind) = renderer.surface(at) {
+                        let is_new = !renderer.can_be_part(at, [size(width, level), size(height, level)], format);
+                        if let Some(kind) = renderer.surface(at).filter(is_it).filter(|_| !is_new) {
                             drawn = drawn.or(Some(kind));
                             parts.push(Part { at, level: level - first, layer });
                         }

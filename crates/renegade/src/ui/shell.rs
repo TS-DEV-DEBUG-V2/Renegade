@@ -29,8 +29,14 @@
 
 //! The launcher: the start animation, the library, and the pages for controls and settings.
 
+mod extras;
+mod favorites;
 mod home;
 mod options;
+mod own;
+mod report;
+mod saves;
+mod storage;
 
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -74,9 +80,20 @@ pub enum Action {
     /// For the account with this number.
     ChoosePicture(String),
     ShowFolder(PathBuf),
+    /// Use a save for this program.
+    BringSave(u64, PathBuf),
+    /// Choose one, which is a folder or a file.
+    ChooseSave(u64, bool),
+    ExportSave(u64),
+    /// Choose an update or add-on for this program, which is a folder or a file.
+    ChooseExtra(u64, bool),
+    /// The same for a mod.
+    ChooseMod(u64, bool),
     Quit,
     /// The project on GitHub, in the browser.
     ShowPage,
+    /// A page with this address.
+    ShowAddress(String),
     Fullscreen,
     /// Light in another color.
     Light([f32; 3]),
@@ -202,7 +219,8 @@ impl Shell {
     pub fn sort(&mut self, saved: &Saved) {
         let last = |e: &Entry| saved.played.get(&e.program.path).map_or(0, |p| p.last);
         self.entries.sort_by_cached_key(|e| {
-            (e.program.problem.is_some(), std::cmp::Reverse(last(e)), e.program.name.to_lowercase())
+            let is_other = !saved.favorites.contains(&e.program.path);
+            (e.program.problem.is_some(), is_other, std::cmp::Reverse(last(e)), e.program.name.to_lowercase())
         });
     }
 
@@ -775,6 +793,8 @@ fn show_settings(
                 actions.push(Action::ShowFolder(data::folder()));
             }
         });
+        theme::heading(ui, "Debug");
+        changed |= crate::ui::debug::show(ui, settings);
         theme::heading(ui, "About");
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());

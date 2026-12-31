@@ -36,22 +36,29 @@ mod banner;
 mod cheats;
 mod clock;
 mod data;
+mod extras;
 mod filters;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod heap;
+mod imports;
 mod input;
 mod launch;
 mod library;
 mod lossless;
 mod mods;
+mod notes;
+mod own;
 mod png;
+mod processor;
 mod remote;
 mod rumble;
 mod sensors;
 mod settings;
 mod sound;
+mod standstill;
 mod states;
 mod ui;
+mod views;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[global_allocator]

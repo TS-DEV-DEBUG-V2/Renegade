@@ -53,6 +53,9 @@ pub struct Kept {
     parts: Vec<Shared>,
     /// How often it came again.
     uses: AtomicU32,
+    /// The last picture that it was in, and in how many it was before.
+    picture: AtomicU32,
+    pictures: AtomicU32,
     /// What the renderer made of it. Goes away together with this.
     host: OnceLock<Box<dyn Any + Send + Sync>>,
 }
@@ -69,6 +72,14 @@ impl Kept {
     /// Says that this is used once more.
     pub fn again(&self) {
         self.uses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Notes that this is in a picture. Returns whether it was in at least so many others. Only for one thread.
+    pub fn lasts(&self, picture: u32, least: u32) -> bool {
+        if self.picture.swap(picture, Ordering::Relaxed) != picture {
+            self.pictures.fetch_add(1, Ordering::Relaxed);
+        }
+        self.pictures.load(Ordering::Relaxed) > least
     }
 
     /// What the renderer has for this. `None` if it is not worth it yet, as it did not come again this often.

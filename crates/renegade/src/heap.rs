@@ -129,6 +129,11 @@ impl Common {
         let mut tries = 0u32;
         while self.is_locked.swap(true, Ordering::Acquire) {
             tries += 1;
+            // When the program ends, Windows stops all other threads wherever they are, and nobody opens the lock any more.
+            // SAFETY: it only answers.
+            if tries % 64 == 0 && unsafe { RtlDllShutdownInProgress() } != 0 {
+                break;
+            }
             if tries % 64 == 0 { std::thread::yield_now() } else { std::hint::spin_loop() }
         }
         // SAFETY: nobody else is here.
@@ -206,6 +211,11 @@ fn put_away(own: &mut Own, kind: usize) {
 
 type Done = unsafe extern "system" fn(*mut Stock);
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlDllShutdownInProgress() -> u8;
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn TlsAlloc() -> u32;
@@ -278,7 +288,9 @@ fn new_stock(mut slot: u32) -> *mut Stock {
 
 /// Gives what a thread had to the others. Piles that are not full are lost, which is not much.
 unsafe extern "system" fn thread_ends(own: *mut Stock) {
-    if own.is_null() {
+    // Nobody needs it when the whole program ends.
+    // SAFETY: it only answers.
+    if own.is_null() || unsafe { RtlDllShutdownInProgress() } != 0 {
         return;
     }
     // SAFETY: the thread is still this one, and its stock is not used any more after this.

@@ -62,8 +62,13 @@ fn presses(ui: &Ui, response: &Response, key: Key) -> i32 {
 
 /// Paints a row and its name. Returns the place for the value.
 fn row(ui: &mut Ui, name: &str, note: &str) -> (Response, Rect) {
+    row_with(ui, name, note, VALUE)
+}
+
+/// The same with less or more room for the value, which leaves the rest to the note.
+fn row_with(ui: &mut Ui, name: &str, note: &str, value: f32) -> (Response, Rect) {
     let width = ui.available_width();
-    let value = VALUE.min(width * 0.45);
+    let value = value.min(width * 0.45);
     let text = |size: f32, text: &str, color| ui.painter().layout(text.into(), theme::text(size), color, width - value - 40.0);
     let has_note = !note.is_empty();
     let (title, note) = (text(17.0, name, TEXT), text(13.0, note, DIM));
@@ -91,9 +96,9 @@ fn row(ui: &mut Ui, name: &str, note: &str) -> (Response, Rect) {
 
 /// Something that is done when it is chosen. `true` if it was.
 pub fn action(ui: &mut Ui, name: &str, note: &str, label: &str) -> bool {
-    let (response, place) = row(ui, name, note);
     let text = ui.painter().layout_no_wrap(label.into(), theme::text(15.0), TEXT);
     let size = text.size() + vec2(30.0, 14.0);
+    let (response, place) = row_with(ui, name, note, size.x + 14.0);
     let rect = Rect::from_min_size(pos2(place.right() - size.x, place.center().y - size.y / 2.0), size);
     let color = if response.hovered() || response.has_focus() { RED } else { LINE };
     ui.painter().rect_filled(rect, 9, color);
@@ -104,7 +109,7 @@ pub fn action(ui: &mut Ui, name: &str, note: &str, label: &str) -> bool {
 
 /// Something that is on or off. `true` if it was changed.
 pub fn switch(ui: &mut Ui, name: &str, note: &str, on: &mut bool) -> bool {
-    let (response, place) = row(ui, name, note);
+    let (response, place) = row_with(ui, name, note, 110.0);
     let (left, right) = (presses(ui, &response, Key::ArrowLeft) != 0, presses(ui, &response, Key::ArrowRight) != 0);
     let to = if response.clicked() { !*on } else { (*on || right) && !left };
     let changed = to != *on;

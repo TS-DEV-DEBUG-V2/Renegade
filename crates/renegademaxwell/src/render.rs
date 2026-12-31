@@ -77,6 +77,15 @@ pub trait Renderer {
     fn has_target(&self, at: u64) -> bool;
     /// What was drawn on the surface at this address, which may also be a depth buffer.
     fn surface(&self, at: u64) -> Option<Kind>;
+    /// Whether the surface at an address can be a texture of this size and format. Programs use memory again, and then what
+    /// was drawn there before has nothing to do with it.
+    fn can_be(&self, _at: u64, _size: [u32; 2], _format: Format) -> bool {
+        true
+    }
+    /// The same for one size or layer of a texture, which programs draw on exactly as large as it is.
+    fn can_be_part(&self, _at: u64, _size: [u32; 2], _format: Format) -> bool {
+        true
+    }
     /// Whether any surface in a range was drawn on.
     fn has_surfaces(&self, at: u64, size: u64) -> bool;
     /// Puts surfaces that were drawn on into a texture that has them as parts.
@@ -94,7 +103,7 @@ pub trait Renderer {
 }
 
 /// What shaders get out of a texture, or put into a target.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Float,
     Depth,
@@ -201,6 +210,11 @@ impl Format {
             _ if self.block() == 4 => 16,
             _ => 4,
         }
+    }
+
+    /// Whether pixels like these can be what is in a depth buffer. Others come from memory that was a depth buffer before.
+    pub fn can_be_depth(self) -> bool {
+        self.block() == 1 && matches!(self.bytes(), 2 | 4)
     }
 
     /// Pixels on a side of a block.
@@ -449,6 +463,8 @@ pub struct Draw {
     /// The same for those, for each instance.
     pub rows: Vec<u8>,
     pub instances: u32,
+    /// The buffer that has their number instead, and the byte where it is.
+    pub counted: Option<(Storage, u64)>,
     /// 1 word for each.
     pub indices: Arc<Kept>,
     /// Draws that are counted together, or 0 if nobody asks.

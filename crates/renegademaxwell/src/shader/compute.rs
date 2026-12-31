@@ -32,7 +32,7 @@
 use super::*;
 
 /// The sizes that a job is launched with, which shaders do not know themselves.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug, Serialize, Deserialize)]
 pub struct Group {
     pub size: [u32; 3],
     /// Bytes that the group shares.
@@ -56,5 +56,5 @@ pub fn link_compute(shader: &Shader, purpose: &Purpose, group: Group) -> Program
     shader.locals(&mut w);
     w += &shader.body.replace(EXIT, "return;");
     w += "}\n";
-    Program { wgsl: w, bindings: declared.bindings, attributes: Vec::new(), colors: 0 }
+    Program { wgsl: w, bindings: declared.bindings, attributes: Vec::new(), colors: 0, origin: None }
 }

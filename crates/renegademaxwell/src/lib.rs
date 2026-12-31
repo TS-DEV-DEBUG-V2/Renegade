@@ -58,6 +58,9 @@ pub trait Host {
     fn read(&self, at: u64, out: &mut [u8]) -> bool;
     fn write(&mut self, at: u64, data: &[u8]) -> bool;
     fn increment_syncpoint(&mut self, id: u32);
+
+    /// Waits until a syncpoint has a value. Only those that others increment can be late.
+    fn wait_for_syncpoint(&mut self, _id: u32, _value: u32) {}
     /// The GPU's clock.
     fn time(&self) -> u64;
     /// The guest address behind a GPU address, which names surfaces.
@@ -164,6 +167,8 @@ pub struct Channel {
     engines: Vec<Engine>,
     /// The engine that may have a draw that waits for more instances.
     holder: Option<usize>,
+    /// Where the number of instances of the next draw is, if that is not known.
+    count: Option<u64>,
     /// Reads for `run`.
     reader: Reader,
 }
@@ -178,7 +183,7 @@ impl Default for Channel {
                 three_d: Default::default(),
             })
             .collect();
-        Channel { host: [0; 0x40], engines, holder: None, reader: Reader::default() }
+        Channel { host: [0; 0x40], engines, holder: None, count: None, reader: Reader::default() }
     }
 }
 
@@ -200,7 +205,7 @@ impl Channel {
             return;
         }
         let mut orders = Orders::default();
-        self.reader.read(&data, &mut orders);
+        self.reader.read(entry.at, &data, &mut orders);
         self.follow(host, &orders);
     }
 
@@ -228,6 +233,7 @@ impl Channel {
                         renegadelog::warn!(Gpu, "Constants for {at:#x}, which is not mapped");
                     }
                 }
+                Order::Count(at) => self.count = Some(at),
                 Order::End => {
                     self.release(host);
                     self.engines.iter_mut().for_each(|e| e.three_d.counters.correct(host));
@@ -309,10 +315,10 @@ impl Channel {
             // Draws look for themselves.
             Class::ThreeD => match method {
                 // How much was recorded is known without looking at it, and programs ask after each draw.
-                0x6c3 => !three_d::is_feedback_report(value) && counters::signal(registers, value).is_none(),
+                0x6c3 => !three_d::is_feedback_report(value) && counters::has_to_wait(registers, value),
                 _ => false,
             },
-            Class::Compute | Class::Inline => method == 0x6c3 && counters::signal(registers, value).is_none(),
+            Class::Compute | Class::Inline => method == 0x6c3 && counters::has_to_wait(registers, value),
             Class::Copy => method == copy::LAUNCH,
             Class::TwoD => method == two_d::LAUNCH && two_d::places(&self.engines[subchannel].registers).is_none(),
             _ => false,
@@ -388,7 +394,10 @@ impl Channel {
             }
             // The number of vertices or indices comes last.
             (Class::ThreeD, 0x35e | 0x5f8) => {
-                engine.three_d.draw(r, host, method == 0x5f8);
+                match self.count.take() {
+                    Some(at) => engine.three_d.draw_counted(r, host, method == 0x5f8, at),
+                    None => engine.three_d.draw(r, host, method == 0x5f8),
+                }
                 self.holder = engine.three_d.is_holding().then_some(subchannel);
                 Some(())
             }
@@ -426,6 +435,7 @@ impl Channel {
                 let (at, payload) = (address(&self.host, 4), self.host[6] as u64);
                 self.signal(host, |host| release(host, at, payload, value >> 24 & 1 != 0));
             }
+            0x1d if value & 1 == 0 => host.wait_for_syncpoint(value >> 8 & 0xfff, self.host[0x1c]),
             0x1d if value & 1 != 0 => self.signal(host, |host| host.increment_syncpoint(value >> 8 & 0xfff)),
             _ => {}
         }

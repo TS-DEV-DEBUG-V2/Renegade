@@ -32,7 +32,7 @@
 use std::sync::{Arc, OnceLock};
 
 use super::*;
-use crate::render::{Border, ColorState, Compare, Contents, Depth, Draw, Format, Kind, Sampler, Shape, State, Target, TextureKey, Topology, Wrap};
+use crate::render::{Border, ColorState, Compare, Contents, Depth, Draw, Format, Kind, Renderer, Sampler, Shape, State, Target, TextureKey, Topology, Wrap};
 use crate::shader::{Binding, Program};
 use crate::three_d::target;
 
@@ -60,7 +60,7 @@ fn exact(kind: Kind) -> Arc<Program> {
 "
             );
             let bindings = vec![Binding::Texture { shape: Shape::Flat, sampler: None }];
-            Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 1 })
+            Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 1, origin: None })
         })
     });
     programs[match kind {
@@ -77,14 +77,14 @@ fn smooth() -> Arc<Program> {
     let make = || {
         let wgsl = format!(
             "{PLACES}@group(0) @binding(1) var source: texture_2d<f32>;
-@group(0) @binding(2) var mixes: sampler;
+@group(1) @binding(0) var mixes: sampler;
 @fragment fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {{
     return textureSampleLevel(source, mixes, place(at) / vec2f(textureDimensions(source)), 0.0);
 }}
 "
         );
         let bindings = vec![Binding::Texture { shape: Shape::Flat, sampler: Some(false) }];
-        Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 1 })
+        Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 1, origin: None })
     };
     PROGRAM.get_or_init(make).clone()
 }
@@ -102,7 +102,7 @@ fn depth() -> Arc<Program> {
 "
         );
         let bindings = vec![Binding::Texture { shape: Shape::Flat, sampler: None }];
-        Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 0 })
+        Arc::new(Program { wgsl, bindings, attributes: Vec::new(), colors: 0, origin: None })
     };
     PROGRAM.get_or_init(make).clone()
 }
@@ -142,7 +142,9 @@ pub(crate) fn contents(host: &mut dyn Host, at: u64) -> Option<Contents> {
 pub(super) fn copy(r: &Registers, host: &mut dyn Host) -> bool {
     let (Some(from), Some(to)) = (described(r, SOURCE, host), described(r, TARGET, host)) else { return false };
     let kind = from.format.kind();
-    let drawn = host.renderer().and_then(|renderer| renderer.surface(from.at));
+    // Something else may have been drawn there since, as programs use memory again.
+    let is_it = |r: &&mut dyn Renderer| r.can_be(from.at, [from.width, from.height], from.format);
+    let drawn = host.renderer().filter(is_it).and_then(|renderer| renderer.surface(from.at));
     // Programs copy depth as if it was colors.
     let is_depth = drawn == Some(Kind::Depth);
     if !is_depth && (drawn != Some(kind) || to.format.kind() != kind) || from.at == to.at {
@@ -212,6 +214,7 @@ pub(super) fn copy(r: &Registers, host: &mut dyn Host) -> bool {
         instanced: 0,
         rows: Vec::new(),
         instances: 1,
+        counted: None,
         indices: crate::render::numbers(&[0, 1, 2]),
         group: 0,
     });

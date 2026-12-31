@@ -44,7 +44,8 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
     match request.command {
         0 => reply.u32(p.system.users.all().len() as u32),
         1 => reply.u8(p.system.users.find(request.data.get(..16)).is_some() as u8),
-        2 | 3 => {
+        // All, those who can be chosen, and those who may use this program.
+        2 | 3 | 141 => {
             let (at, size) = request.output(0);
             let mut list = vec![0; size.min(MOST as u64 * 16) as usize];
             for (to, user) in list.chunks_exact_mut(16).zip(p.system.users.all()) {
@@ -55,7 +56,7 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
         4 | 6 | 51 => reply.bytes(&p.system.users.playing().id),
         5 => reply.service(Profile { user: p.system.users.find(request.data.get(..16)).ok_or(NO_USER)?.clone() }),
         // Users of whom the program kept something open.
-        60 | 131 | 141 => {
+        60 | 131 => {
             let (at, size) = request.output(0);
             p.mem.write_bytes(at, &vec![0; size.min(MOST as u64 * 16) as usize]).map_err(|_| result::INVALID_ADDRESS)?;
         }

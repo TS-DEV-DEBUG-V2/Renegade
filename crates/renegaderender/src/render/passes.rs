@@ -48,6 +48,8 @@ pub(super) struct Pass {
     pub groups: Vec<groups::Bound>,
     pub vertices: sending::Place,
     pub indices: sending::Place,
+    /// How many instances some draws have, and the place of each draw in there.
+    pub counted: Option<(wgpu::Buffer, Vec<u64>)>,
     /// Where draws are counted, and the number of the count for each.
     pub counts: Option<(wgpu::QuerySet, Vec<Option<u32>>)>,
     pub ratio: f32,
@@ -163,8 +165,11 @@ impl Pass {
                 let Some(Built::Draw(pipeline, _)) = self.builder.get(&draw.pipeline) else { continue };
                 pass.set_pipeline(pipeline);
             }
-            if !before.is_some_and(|(_, before)| before == group) {
+            if !before.is_some_and(|(_, before)| before.group == group.group && before.offsets == group.offsets) {
                 pass.set_bind_group(0, &group.group, &group.offsets);
+            }
+            if let Some(samplers) = group.samplers.as_ref().filter(|s| !before.is_some_and(|(_, b)| b.samplers.as_ref() == Some(s))) {
+                pass.set_bind_group(1, samplers, &[]);
             }
             if is_new(|a, b| a.area == b.area) {
                 let [x, y, w, h] = scaled::real_area(draw.area, self.ratio, self.real);
@@ -185,16 +190,17 @@ impl Pass {
                 pass.set_vertex_buffer(draw.vertices.is_some() as u32, self.vertices.from(draw.rows));
             }
             // Indices of the batch are all in one buffer.
-            let (source, first) = match &draw.indices {
-                Mesh::Here(at) => (Mesh::Here(0), (at / 4) as u32),
-                kept => (kept.clone(), 0),
-            };
+            let first = counted::first_index(&draw.indices);
+            let source = if let Mesh::Here(_) = &draw.indices { Mesh::Here(0) } else { draw.indices.clone() };
             if last.as_ref() != Some(&source) {
                 let data = if let Mesh::Kept(buffer) = &source { buffer.slice(..) } else { self.indices.from(0) };
                 pass.set_index_buffer(data, wgpu::IndexFormat::Uint32);
                 last = Some(source);
             }
-            pass.draw_indexed(first..first + draw.count, 0, 0..draw.instances);
+            match self.counted.as_ref().filter(|_| draw.counted.is_some()) {
+                Some((counts, places)) => pass.draw_indexed_indirect(counts, places[i]),
+                None => pass.draw_indexed(first..first + draw.count, 0, 0..draw.instances),
+            }
         }
         if counted.is_some() {
             pass.end_occlusion_query();

@@ -45,6 +45,7 @@ mod geometry;
 mod halves;
 mod images;
 mod memory;
+mod origin;
 mod pair;
 mod points;
 mod quiet;
@@ -54,6 +55,8 @@ mod switches;
 mod tessellation;
 mod video;
 #[cfg(test)]
+mod layer_tests;
+#[cfg(test)]
 mod more_tests;
 #[cfg(test)]
 mod tests;
@@ -62,6 +65,7 @@ pub use compute::{link_compute, Group};
 pub use feedback::{link_feedback, Recorded, GROUP as FEEDBACK_GROUP, HEADER as FEEDBACK_HEADER};
 pub use geometry::{attributes, corners, Geometry};
 pub use images::{is_image, Image};
+pub use origin::{Origin, VERSION as ORIGINS};
 pub use pair::translate_pair;
 pub use points::Point;
 pub use tessellation::{Grid, Tessellation, HEAD};
@@ -1715,7 +1719,8 @@ impl Translator<'_> {
             4 => (Flat, vec![a, a + 1], None, None, Some(b)),
             5 => (Flat, vec![a, a + 1], None, Some(b), None),
             7 => (Volume, vec![a, a + 1, b], None, None, None),
-            8 => (Layers, vec![a + 1, b], Some(a), None, None),
+            // Unlike when sampling, the whole place is in the second registers.
+            8 => (Layers, vec![b, b + 1], Some(a), None, None),
             12 => (Flat, vec![a, a + 1], None, Some(b), Some(b + 1)),
             _ => return None,
         };
@@ -1926,7 +1931,7 @@ pub enum Binding {
 }
 
 /// What a program is made for, apart from its shaders.
-#[derive(Clone, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Default, Debug, Serialize, Deserialize)]
 pub struct Purpose {
     /// What the textures of both shaders have in them, in order.
     pub textures: Vec<Kind>,
@@ -1955,6 +1960,9 @@ pub struct Program {
     pub attributes: Vec<u32>,
     /// How many colors come out.
     pub colors: usize,
+    /// What it was made from, unless it is one of Renegade's own.
+    #[serde(skip)]
+    pub origin: Option<std::sync::Arc<Origin>>,
 }
 
 const HELPERS: &str = "
@@ -2167,6 +2175,8 @@ fn declare(stages: &[(Stage, &Shader, char)], purpose: &Purpose) -> Declared {
     // Buffers cannot be changed in one place and only read in another at the same time.
     let writes = stages.iter().any(|s| s.1.global.writes());
     let mut at = 1;
+    // They are in a group of their own, as many draws use the same ones.
+    let mut samplers = 0;
     for &(stage, shader, p) in stages {
         // The host leaves out bindings that nothing uses, and then no longer takes what is bound there.
         let mut keep = String::from("_ = u.ids.x;\n");
@@ -2201,8 +2211,8 @@ fn declare(stages: &[(Stage, &Shader, char)], purpose: &Purpose) -> Declared {
             let sampler = has_sampler(texture, kind).then_some(texture.sampling == Sampling::Compare);
             if let Some(compares) = sampler {
                 let host = if compares { "sampler_comparison" } else { "sampler" };
-                writeln!(globals, "@group(0) @binding({at}) var {p}s{i}: {host};").unwrap();
-                at += 1;
+                writeln!(globals, "@group(1) @binding({samplers}) var {p}s{i}: {host};").unwrap();
+                samplers += 1;
             }
             bindings.push(Binding::Texture { shape: texture.shape, sampler });
             writeln!(keep, "_ = textureDimensions({p}t{i});").unwrap();
@@ -2366,7 +2376,7 @@ pub fn link_all(vertex: &Shader, between: Between, fragment: &Shader, purpose: &
     exit += "return q; }";
     w += &fragment.body.replace(EXIT, &exit);
     w += "}\n";
-    Program { wgsl: w, bindings, attributes, colors }
+    Program { wgsl: w, bindings, attributes, colors, origin: None }
 }
 
 /// The vertex stage of a program without a geometry stage.

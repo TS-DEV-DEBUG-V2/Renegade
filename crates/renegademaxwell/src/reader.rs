@@ -49,6 +49,8 @@ pub(super) enum Order<'a> {
     Call(usize, usize, u32),
     /// Constants for an address, for the 3D engine of a subchannel.
     Constants(usize, u64, &'a [u32]),
+    /// Where the number of instances of the next draw is.
+    Count(u64),
     /// The end of a list.
     End,
 }
@@ -57,6 +59,8 @@ const SET: u32 = 0;
 const CALL: u32 = 1;
 const CONSTANTS: u32 = 2;
 const END: u32 = 3;
+/// In the rest of an end, for something else that only comes here because there is no other number left.
+const COUNT: usize = 1;
 const KIND: u32 = 30;
 const SUBCHANNEL: u32 = 27;
 const MOST_WORDS: usize = 1 << 20;
@@ -91,6 +95,12 @@ impl Orders {
         self.words.push(Orders::head(END, 0, 0));
     }
 
+    /// The next draw has as many instances as a word at an address says.
+    fn count(&mut self, at: u64) {
+        self.constants = None;
+        self.words.extend_from_slice(&[Orders::head(END, 0, COUNT), at as u32, (at >> 32) as u32]);
+    }
+
     /// Goes on with the last block if it fits.
     fn constants(&mut self, subchannel: usize, at: u64, data: impl ExactSizeIterator<Item = u32>) {
         let count = data.len();
@@ -120,6 +130,7 @@ impl Orders {
                     let at = *after.first()? as u64 | (*after.get(1)? as u64) << 32;
                     (Order::Constants(subchannel, at, after.get(2..2 + count)?), 2 + count)
                 }
+                _ if method == COUNT => (Order::Count(*after.first()? as u64 | (*after.get(1)? as u64) << 32), 2),
                 _ => (Order::End, 0),
             };
             rest = &after[size..];
@@ -155,6 +166,11 @@ struct Engine {
 pub struct Reader {
     engines: Vec<Engine>,
     pending: Pending,
+    /// Where the parameters of a macro after the first one come from, if a list has them and nothing else. That is how
+    /// programs draw what a shader decides.
+    outside: Option<u64>,
+    /// Where the number of instances is that the macro's draw gets.
+    count: Option<u64>,
     /// Macros that were reported missing already.
     missing: HashSet<usize>,
 }
@@ -168,7 +184,7 @@ impl Default for Reader {
             macros: Macros::default(),
             selected: [0; 3],
         };
-        Reader { engines: (0..8).map(engine).collect(), pending: Pending::default(), missing: HashSet::new() }
+        Reader { engines: (0..8).map(engine).collect(), pending: Pending::default(), outside: None, count: None, missing: HashSet::new() }
     }
 }
 
@@ -204,9 +220,10 @@ const MACRO: u8 = 2;
 const SPECIAL: u8 = 3;
 
 impl Reader {
-    /// Reads a list from its start to its end.
-    pub fn read(&mut self, list: &[u8], out: &mut Orders) {
+    /// Reads a list from its start to its end, which is at an address. The end may be in the middle of a command.
+    pub fn read(&mut self, at: u64, list: &[u8], out: &mut Orders) {
         let mut data = list;
+        self.outside = self.is_only_draw(list.len() / 4).then_some(at);
         while let Some((word, rest)) = data.split_first_chunk() {
             data = rest;
             self.word(out, u32::from_le_bytes(*word));
@@ -215,8 +232,22 @@ impl Reader {
                 data = &data[done..];
             }
         }
-        (0..self.engines.len()).for_each(|i| self.finish_macro(out, i));
+        for i in 0..self.engines.len() {
+            // The rest of the parameters may be in the next list.
+            if self.pending.left == 0 || self.pending.subchannel != i {
+                self.finish_macro(out, i);
+            }
+        }
+        self.outside = None;
         out.end();
+    }
+
+    /// Whether a list of some words is exactly what a macro that draws still needs: how many vertices or indices, how many
+    /// instances, and where they start.
+    fn is_only_draw(&self, words: usize) -> bool {
+        let Pending { subchannel, method, left, .. } = self.pending;
+        let engine = &self.engines[subchannel];
+        (words == 4 || words == 5) && left as usize == words && engine.class == Class::ThreeD && KINDS[method] == MACRO && engine.macros.parameters() == 1
     }
 
     #[inline]
@@ -273,7 +304,12 @@ impl Reader {
 
     /// Runs the macro that has all of its parameters now, if there is one.
     fn finish_macro(&mut self, out: &mut Orders, subchannel: usize) {
-        let Some((index, parameters)) = self.engines[subchannel].macros.take_call() else { return };
+        let Some((index, mut parameters)) = self.engines[subchannel].macros.take_call() else { return };
+        // Shaders may not have written the number of instances yet, so it is one here, and the draw looks for the real one.
+        if let (Some(at), Some(instances)) = (self.outside.take(), parameters.get_mut(2)) {
+            *instances = 1;
+            self.count = Some(at + 4);
+        }
         // Out of the way, as the macro uses the rest of the engine.
         let macros = std::mem::take(&mut self.engines[subchannel].macros);
         let mut registers = std::mem::take(&mut self.engines[subchannel].registers);
@@ -286,6 +322,7 @@ impl Reader {
         self.engines[subchannel].registers = registers;
         self.engines[subchannel].macros = macros;
         self.engines[subchannel].macros.done(parameters);
+        self.count = None;
         if done.is_none() && self.missing.insert(index) {
             renegadelog::warn!(Gpu, "Macro {index} of the GPU's 3D engine is missing or bad");
         }
@@ -337,6 +374,9 @@ impl Reader {
                         }
                     }
                 }
+                if method == 0x35e || method == 0x5f8 {
+                    self.count.take().into_iter().for_each(|at| out.count(at));
+                }
                 out.call(subchannel, method, value);
             }
             _ => match method {
@@ -364,11 +404,39 @@ fn only_what_changes_is_handed_on() {
         one(0x458, 5), one(0x458, 5), one(0x458, 6), one(0x8e2, 0x100), one(0x8e3, 8), one(0x8e4, 1), one(0x8e4, 2), one(0x8e3, 16),
         one(0x8e4, 3), one(0x8e3, 0), one(0x8e4, 4), one(0x904, 1), one(0x904, 1),
     ];
-    reader.read(&list(all.as_flattened()), &mut out);
+    reader.read(0, &list(all.as_flattened()), &mut out);
     let orders: Vec<_> = out.iter().collect();
     let right = [
         Order::Set(0, 0x458, 5), Order::Set(0, 0x458, 6), Order::Constants(0, 0x108, &[1, 2, 3]), Order::Constants(0, 0x100, &[4]),
         Order::Set(0, 0x8e2, 0x100), Order::Call(0, 0x904, 1), Order::Call(0, 0x904, 1), Order::End,
     ];
+    assert_eq!(orders, right);
+}
+
+#[test]
+fn a_macro_gets_its_parameters_from_another_list() {
+    let mut reader = Reader::default();
+    let mut out = Orders::default();
+    let list = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    let one = |method: u32, value: u32| 4 << 29 | value << 16 | method;
+    // The method, then as many indices as the second parameter says, for each instance that the third one counts.
+    let code = [
+        1 | 1 << 8 | 2 << 4 | 0x5f8 << 14,
+        2 << 8,
+        3 << 8,
+        // Skips the draw if there is no instance.
+        7 | 1 << 5 | 3 << 11 | 2 << 14,
+        1 | 4 << 4 | 2 << 11 | 1 << 7,
+        1 | 1 << 4 | 1 << 7,
+        1 | 1 << 4,
+    ];
+    let mut start = vec![one(0x45, 0)];
+    code.iter().for_each(|&c| start.extend([1 << 29 | 1 << 16 | 0x46, c]));
+    start.extend([one(0x47, 0), one(0x48, 0), 5 << 29 | 6 << 16 | 0xe00, 4]);
+    reader.read(0x1000, &list(&start), &mut out);
+    reader.read(0x2000, &list(&[36, 0, 0, 0, 0]), &mut out);
+    reader.read(0x3000, &list(&[one(0x5f8, 3)]), &mut out);
+    let orders: Vec<_> = out.iter().collect();
+    let right = [Order::End, Order::Count(0x2004), Order::Call(0, 0x5f8, 36), Order::End, Order::Call(0, 0x5f8, 3), Order::End];
     assert_eq!(orders, right);
 }

@@ -41,6 +41,8 @@ only then Wonder.
 - **Pokémon Violet** starts, plays its story and its films, and lets you walk around, at up to 40 frames per second
 - Internal resolution and frame generation, both changed while a game runs
 - **The open world of Pokémon Violet** at 25 to 30 frames per second
+- Films for the console's video chip: H.264, H.265, VP9 and VP8, and the converter for their colors
+- Super Mario Bros. Wonder in its first level, and DirectX 12 as a second choice for all graphics
 - Saved moments, AMD FSR, a choice of the graphics interface, cheats and mods, and two more kinds of frame generation
 
 ## Next
@@ -49,9 +51,8 @@ only then Wonder.
    Saved moments that outlast the program are not possible yet, as services would have to be written to disk.
 2. **Speed of drawing with the CPU**: vector registers kept in host registers. hbmenu draws this way, and gets about 27
    frames per second.
-3. **Films**: decoding what the console's video chip does. Such films stay dark now. Films that
-   games decode themselves work.
-4. **Shaders**: video instructions, and the limits of tessellation above. Check: Wonder's first frames.
+3. **Films**: a game that uses the console's video chip, as only test films were checked. Then JPEG pictures and old codecs.
+4. **Shaders**: video instructions, and the limits of tessellation above.
 5. **Services**: sound on Linux, and what else Wonder asks for.
 6. **Real games**: updates, add-ons and all that was only checked with small tests so far.
 

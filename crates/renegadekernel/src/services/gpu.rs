@@ -33,9 +33,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use renegadecpu::mem::Memory;
 use renegademaxwell::render::{Image, Renderer};
@@ -76,6 +76,8 @@ pub(super) enum Job {
     /// The same once it was read, maybe only a part of it. `end` is there for the last one.
     Follow { channel: usize, space: Arc<Space>, orders: Orders, end: Option<Option<u32>> },
     Close(usize),
+    /// Goes on when a syncpoint has a value.
+    Wait(u32, u32),
     /// Gives a copy of what the GPU knows. The first thread adds its part.
     Keep(Option<HashMap<usize, Reader>>, SyncSender<Stand>),
     /// Goes back to it, and tells when that is done.
@@ -95,6 +97,10 @@ pub(super) struct Progress {
     alarm: Arc<Alarm>,
     pictures: Mutex<HashMap<u64, Finished>>,
     unfinished: AtomicUsize,
+    /// Syncpoints of films, which the GPU can wait for because others increment them.
+    films: [AtomicBool; SYNCPOINTS],
+    /// Rings when a film has a new picture.
+    film_done: (Mutex<()>, Condvar),
     pub quit: AtomicBool,
 }
 
@@ -103,6 +109,36 @@ impl Progress {
         if let Some(v) = self.syncpoints.get(id as usize) {
             v.fetch_add(1, Ordering::AcqRel);
             self.tell();
+        }
+    }
+
+    /// Says that work for a film is done, after its results are in memory.
+    pub fn finish_film(&self, points: &[(u32, u32)]) {
+        let lock = self.film_done.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for &(id, times) in points {
+            if let Some(v) = self.syncpoints.get(id as usize) {
+                v.fetch_add(times, Ordering::AcqRel);
+            }
+        }
+        drop(lock);
+        self.film_done.1.notify_all();
+        self.tell();
+    }
+
+    /// Waits for the picture of a film. Nothing else is ever late.
+    fn wait_for_film(&self, id: u32, value: u32) {
+        /// Programs that wait for what nobody sent go on after this.
+        const MOST: Duration = Duration::from_millis(500);
+        const LOOK: Duration = Duration::from_millis(20);
+        let Some(point) = self.syncpoints.get(id as usize) else { return };
+        if !self.films[id as usize].load(Ordering::Relaxed) {
+            return;
+        }
+        let is_late = || (point.load(Ordering::Acquire).wrapping_sub(value) as i32) < 0;
+        let start = Instant::now();
+        let mut lock = self.film_done.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while is_late() && start.elapsed() < MOST && !self.quit.load(Ordering::Relaxed) {
+            lock = self.film_done.1.wait_timeout(lock, LOOK).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
@@ -133,6 +169,8 @@ impl Gpu {
             alarm,
             pictures: Mutex::default(),
             unfinished: AtomicUsize::new(0),
+            films: [const { AtomicBool::new(false) }; SYNCPOINTS],
+            film_done: Default::default(),
             quit: AtomicBool::new(false),
         };
         Gpu { progress: Arc::new(progress), clock: Clock::default(), memory, renderer: None, worker: None, tickets: 0 }
@@ -177,6 +215,25 @@ impl Gpu {
 
     pub fn submit(&mut self, channel: usize, space: Arc<Space>, entries: Vec<u64>, increment: Option<u32>) {
         self.send(Job::Run { channel, space, entries, increment });
+    }
+
+    /// Has everything after this wait for a film's picture.
+    pub fn wait(&mut self, id: u32, value: u32) {
+        let is_film = self.progress.films.get(id as usize).is_some_and(|f| f.load(Ordering::Relaxed));
+        if is_film && !self.reached(id, value) {
+            self.send(Job::Wait(id, value));
+        }
+    }
+
+    pub(super) fn set_film(&self, id: u32, is_film: bool) {
+        if let Some(film) = self.progress.films.get(id as usize) {
+            film.store(is_film, Ordering::Relaxed);
+        }
+    }
+
+    /// What others need to work on guest memory and to tell that they did.
+    pub(super) fn share(&mut self) -> (Arc<Memory>, Arc<Progress>) {
+        (self.memory.get_or_insert_with(Default::default).clone(), self.progress.clone())
     }
 
     pub fn close(&mut self, channel: usize) {
@@ -302,6 +359,7 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
                 memory.wake(from, to - from);
                 let _ = done.send(());
             }
+            Job::Wait(id, value) => progress.wait_for_film(id, value),
             Job::Close(channel) => {
                 if let Some((channel, space)) = channels.get_mut(&channel) {
                     channel.finish(&mut Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() });
@@ -427,6 +485,10 @@ impl Host for Bus<'_> {
 
     fn increment_syncpoint(&mut self, id: u32) {
         self.progress.increment(id);
+    }
+
+    fn wait_for_syncpoint(&mut self, id: u32, value: u32) {
+        self.progress.wait_for_film(id, value);
     }
 
     fn time(&self) -> u64 {

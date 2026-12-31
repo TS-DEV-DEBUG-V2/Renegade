@@ -36,16 +36,16 @@ use rustc_hash::FxHasher;
 use super::groups::Part;
 use super::*;
 
-/// A number for a group. Others can have the same one, though that hardly happens.
+/// A number for a group, which has everything but samplers. Others can have the same one, though that hardly happens.
 pub(super) fn number(layout: &wgpu::BindGroupLayout, resources: &[Resource], uniforms: &sending::Place) -> u64 {
     let mut hasher = FxHasher::default();
     layout.hash(&mut hasher);
-    for resource in resources {
+    for resource in resources.iter().filter(|r| !matches!(r, Resource::Sampler(_))) {
         match resource {
             Resource::Uniform(_, size) => (0u8, &uniforms.buffer, size).hash(&mut hasher),
             Resource::Constants(buffer, size) => (0u8, buffer, size).hash(&mut hasher),
             Resource::Texture(view) => (1u8, view).hash(&mut hasher),
-            Resource::Sampler(sampler) => (2u8, sampler).hash(&mut hasher),
+            Resource::Sampler(_) => {}
             Resource::Storage(buffer) => (3u8, buffer).hash(&mut hasher),
         }
     }
@@ -58,11 +58,11 @@ pub(super) fn is_same(parts: &[Part], resources: &[Resource], uniforms: &sending
         (Part::Uniform(buffer, size), Resource::Uniform(_, other)) => size == other && *buffer == uniforms.buffer,
         (Part::Uniform(buffer, size), Resource::Constants(own, other)) => size == other && buffer == own,
         (Part::Texture(a), Resource::Texture(b)) => a == b,
-        (Part::Sampler(a), Resource::Sampler(b)) => a == b,
         (Part::Storage(a), Resource::Storage(b)) => a == b,
         _ => false,
     };
-    parts.len() == resources.len() && parts.iter().zip(resources).all(is_same)
+    let mut others = resources.iter().filter(|r| !matches!(r, Resource::Sampler(_)));
+    parts.iter().all(|part| others.next().is_some_and(|other| is_same((part, other)))) && others.next().is_none()
 }
 
 /// Where each draw has its constants.

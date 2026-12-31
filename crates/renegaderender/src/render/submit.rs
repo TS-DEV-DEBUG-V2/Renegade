@@ -45,6 +45,8 @@ pub(super) struct Package {
     pub data: Vec<(wgpu::Buffer, Vec<u8>)>,
     pub pieces: Vec<Piece>,
     pub after: Vec<After>,
+    /// Hands on a finished picture.
+    pub picture: Option<After>,
 }
 
 struct Order {
@@ -55,29 +57,37 @@ struct Order {
 
 pub(super) struct Submitter {
     orders: Option<Sender<Order>>,
-    /// Buffers that can be filled again, as the host has everything that was in them.
-    free: Receiver<(wgpu::Buffer, Vec<u8>)>,
+    /// Memory that can be used again, as the host has everything that was in it.
+    free: Receiver<Vec<u8>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Submitter {
-    pub fn new(queue: wgpu::Queue) -> Submitter {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Submitter {
         let (orders, incoming) = channel::<Order>();
         let (empty, free) = channel();
         let work = move || {
             let mut last = None;
+            let mut last_picture = None;
             for Order { package, done } in incoming {
                 // Threads that record are asked first, as what the buffers get only counts from the next commands on.
                 let commands: Vec<_> = package.pieces.into_iter().filter_map(Piece::get).collect();
                 for (buffer, mut data) in package.data {
                     queue.write_buffer(&buffer, 0, &data);
                     data.clear();
-                    let _ = empty.send((buffer, data));
+                    let _ = empty.send(data);
                 }
                 if !commands.is_empty() {
                     last = Some(queue.submit(commands));
                 }
                 package.after.into_iter().for_each(|then| then());
+                if let Some(hand_on) = package.picture {
+                    // Stays no more than a picture ahead of the GPU.
+                    if let Some(before) = std::mem::replace(&mut last_picture, last.clone()) {
+                        device.poll(wgpu::Maintain::WaitForSubmissionIndex(before));
+                    }
+                    hand_on();
+                }
                 if let Some(done) = done {
                     let _ = done.send(last.clone());
                 }
@@ -104,8 +114,8 @@ impl Submitter {
         number.recv().ok().flatten()
     }
 
-    /// Buffers that are free again, with the memory that their data was in.
-    pub fn free(&self) -> impl Iterator<Item = (wgpu::Buffer, Vec<u8>)> + '_ {
+    /// Memory that is free again.
+    pub fn free(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
         self.free.try_iter()
     }
 }

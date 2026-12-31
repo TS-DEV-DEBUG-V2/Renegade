@@ -106,18 +106,10 @@ pub fn backends() -> wgpu::Backends {
 
 fn instance(backends: wgpu::Backends) -> wgpu::Instance {
     let mut options = wgpu::BackendOptions::default();
-    if let Some([compiler, signer]) = newer_compiler() {
+    if let Some([compiler, signer]) = crate::compilers::find().filter(|_| backends.contains(wgpu::Backends::DX12)) {
         options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc { dxc_path: compiler, dxil_path: signer };
     }
     wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, backend_options: options, ..Default::default() })
-}
-
-/// The compiler for DirectX 12 that Windows has gives up on some large shaders. Microsoft's newer one takes them, and is
-/// used if somebody puts its two files next to Renegade.
-fn newer_compiler() -> Option<[String; 2]> {
-    let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let files = ["dxcompiler.dll", "dxil.dll"].map(|name| folder.join(name));
-    files.iter().all(|file| file.is_file()).then(|| files.map(|file| file.to_string_lossy().into_owned()))
 }
 
 /// Programs keep whole buffers in storage and write to it from anywhere, which old interfaces cannot do.
@@ -126,8 +118,26 @@ fn is_enough(adapter: &wgpu::Adapter) -> bool {
     is_real && adapter.limits().max_storage_buffers_per_shader_stage >= 8
 }
 
-/// The instance and the card to use. What the user chose may be gone, as after a new card, and then anything will do.
+/// Keeps the driver of a card in memory for good. Drivers have threads of their own, and one that is still at work when the
+/// last user of its driver goes away takes the whole program down.
+fn keep(adapter: &wgpu::Adapter) {
+    static KEPT: Mutex<Vec<(wgpu::Backend, usize, wgpu::Adapter)>> = Mutex::new(Vec::new());
+    let info = adapter.get_info();
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    if kept.iter().all(|k| (k.0, k.1) != (info.backend, info.device as usize)) {
+        kept.push((info.backend, info.device as usize, adapter.clone()));
+    }
+}
+
+/// The instance and the card to use, whose driver stays.
 pub(crate) async fn open() -> Option<(wgpu::Instance, wgpu::Adapter)> {
+    let found = choose_card().await?;
+    keep(&found.1);
+    Some(found)
+}
+
+/// What the user chose may be gone, as after a new card, and then anything will do.
+async fn choose_card() -> Option<(wgpu::Instance, wgpu::Adapter)> {
     let wanted = WANTED.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let options = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
     let first = instance(backends());
@@ -156,6 +166,7 @@ pub fn available() -> &'static [(Api, Vec<String>)] {
     static ALL: LazyLock<Vec<(Api, Vec<String>)>> = LazyLock::new(|| {
         let mut all: Vec<(Api, Vec<String>)> = Vec::new();
         for adapter in instance(wgpu::Backends::all()).enumerate_adapters(wgpu::Backends::all()).iter().filter(|a| is_enough(a)) {
+            keep(adapter);
             let info = adapter.get_info();
             let api = Api::from(info.backend);
             match all.iter_mut().find(|a| a.0 == api) {

@@ -94,7 +94,11 @@ impl ThreeD {
             ..Default::default()
         };
         let program = self.compute_programs.entry((shader.0, purpose, group));
-        let program = program.or_insert_with_key(|key| Arc::new(shader::link_compute(&shader.1, &key.1, group))).clone();
+        let program = program.or_insert_with_key(|key| {
+            let origin = shader::Origin::draw(self.origins.of(&[(Stage::Compute, shader.0)]), 0, None, key.1.clone());
+            origins::known(shader::link_compute(&shader.1, &key.1, group), shader::Origin { group: Some(group), ..origin })
+        });
+        let program = program.clone();
 
         let mut own = vec![0; 48];
         let constants = self.constants_for(host, &program);

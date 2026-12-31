@@ -298,7 +298,27 @@ struct Piece {
         change = max(change, length(a - textureSampleLevel(after, mixes, place, 0.0).rgb));
     }
     let rests = 1.0 - smoothstep(0.002, 0.01, change);
-    return vec4f(mix(sum.rgb / sum.w, still_after, rests), 1.0);
+    let made = mix(sum.rgb / sum.w, select(still_before, still_after, u.time > 0.5), news(in.uv));
+    return vec4f(mix(made, still_after, rests), 1.0);
+}
+
+// How much of what is around a place is only in one of the pictures. Next to something that moves that is a narrow strip, but a
+// window that opens has it everywhere. It did not come from somewhere, so moving it would only tear it apart.
+fn news(at: vec2f) -> f32 {
+    let size = vec2f(textureDimensions(ways));
+    var lost = 0.0;
+    for (var i = 0; i < 20; i++) {
+        let angle = f32(i) * 2.399963;
+        let place = at + vec2f(cos(angle), sin(angle)) * sqrt(f32(i) + 0.5) * 9.0 / size;
+        let way = load(vec2i(place * size));
+        let start = place - way.xy * u.time;
+        let to = place + way.xy * (1.0 - u.time);
+        if (!is_inside(start) || !is_inside(to)) { continue; }
+        let earlier = textureSampleLevel(before, mixes, start, 0.0).rgb;
+        let later = textureSampleLevel(after, mixes, to, 0.0).rgb;
+        lost += select(smoothstep(0.12, 0.35, length(earlier - later)), 1.0, way.w < 1.5);
+    }
+    return smoothstep(0.22, 0.42, lost / 20.0);
 }
 
 // The color of something on its way.

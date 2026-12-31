@@ -30,6 +30,8 @@
 //! What goes to the host together. Handing over work takes the host a while, whether it is much or little, so the passes
 //! of a whole picture go at once. So does what they read: it is collected in a few large buffers that are used again.
 
+use std::time::Instant;
+
 use super::*;
 
 /// How large the buffers are, unless something needs more.
@@ -45,8 +47,15 @@ struct Chunk {
     buffer: wgpu::Buffer,
     /// What will be in it once the commands run.
     data: Vec<u8>,
-    size: usize,
 }
+
+/// What is in a buffer. Constants are apart, as groups are made for the buffers that they are in.
+#[derive(Clone, Copy)]
+pub(super) enum Use {
+    Constants,
+    Meshes,
+}
+const USES: usize = 2;
 
 /// Where data is that was put away.
 #[derive(Clone)]
@@ -74,26 +83,35 @@ pub(super) struct Sending {
     recorders: passes::Recorders,
     submitter: submit::Submitter,
     passes: usize,
-    /// The last one is the one that is being filled.
-    chunks: Vec<Chunk>,
-    /// Those that the host has everything of. What is written to them next comes after all that was sent before.
-    free: Vec<Chunk>,
+    /// When something was handed over the last time.
+    pub(super) sent: Instant,
+    /// For each use. The last one is the one that is being filled.
+    chunks: [Vec<Chunk>; USES],
+    /// The buffers that they get, always in the same order, so that groups of the picture before fit again. That works
+    /// although the host may still draw with them: what is written to them comes after all that was sent before.
+    buffers: [Vec<wgpu::Buffer>; USES],
+    /// Memory for the data.
+    free: Vec<Vec<u8>>,
     after: Vec<submit::After>,
+    pub(super) picture: Option<submit::After>,
 }
 
 impl Sending {
-    pub fn new(queue: wgpu::Queue) -> Sending {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Sending {
         Sending {
             commands: None,
             steps: Vec::new(),
             work: 0,
             pieces: Vec::new(),
             recorders: Default::default(),
-            submitter: submit::Submitter::new(queue),
+            submitter: submit::Submitter::new(device, queue),
             passes: 0,
-            chunks: Vec::new(),
+            sent: Instant::now(),
+            chunks: Default::default(),
+            buffers: Default::default(),
             free: Vec::new(),
             after: Vec::new(),
+            picture: None,
         }
     }
 
@@ -110,26 +128,27 @@ impl Sending {
 
 impl GpuRenderer {
     /// Puts data for the next commands where they can read it.
-    pub(super) fn put(&mut self, data: &[u8]) -> Place {
+    pub(super) fn put(&mut self, how: Use, data: &[u8]) -> Place {
         // Nothing that is empty can be bound.
         let data = if data.is_empty() { &[0; 16] } else { data };
         let s = &mut self.sending;
-        if s.chunks.last().is_none_or(|c| c.data.len() + data.len() > c.size) {
-            let chunk = s.free.iter().position(|c| c.size >= data.len()).map(|i| s.free.swap_remove(i));
-            let chunk = chunk.unwrap_or_else(|| {
-                let size = data.len().next_multiple_of(ALIGNMENT).max(CHUNK);
+        let (chunks, buffers) = (&mut s.chunks[how as usize], &mut s.buffers[how as usize]);
+        if chunks.last().is_none_or(|c| (c.data.len() + data.len()) as u64 > c.buffer.size()) {
+            let number = chunks.len();
+            if buffers.get(number).is_none_or(|b| b.size() < data.len() as u64) {
                 use wgpu::BufferUsages as Usage;
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("data"),
-                    size: size as u64,
+                    size: data.len().next_multiple_of(ALIGNMENT).max(CHUNK) as u64,
                     usage: Usage::UNIFORM | Usage::VERTEX | Usage::INDEX | Usage::COPY_DST,
                     mapped_at_creation: false,
                 });
-                Chunk { buffer, data: Vec::with_capacity(size), size }
-            });
-            s.chunks.push(chunk);
+                buffers.truncate(number);
+                buffers.push(buffer);
+            }
+            chunks.push(Chunk { buffer: buffers[number].clone(), data: s.free.pop().unwrap_or_default() });
         }
-        let chunk = s.chunks.last_mut().unwrap();
+        let chunk = chunks.last_mut().unwrap();
         let at = chunk.data.len();
         chunk.data.extend_from_slice(data);
         chunk.data.resize(chunk.data.len().next_multiple_of(ALIGNMENT), 0);
@@ -168,16 +187,8 @@ impl GpuRenderer {
         self.sending.after.push(Box::new(then));
     }
 
-    /// Adds a pass, with the counts and the buffer that they go to.
-    pub(super) fn pass(&mut self, pass: passes::Pass, counting: Option<(counts::Counting, wgpu::Buffer)>) -> Option<(counts::Counting, wgpu::Buffer)> {
-        let resolve = counting.as_ref().map(|(counting, buffer)| self.resolve(counting, buffer.clone()));
-        self.step(pass.draws.len(), move |encoder| {
-            pass.record(encoder);
-            if let Some(resolve) = resolve {
-                resolve(encoder);
-            }
-        });
-        counting
+    pub(super) fn pass(&mut self, pass: passes::Pass) {
+        self.step(pass.draws.len(), move |encoder| pass.record(encoder));
     }
 
     /// Counts a pass, and does not let too many wait.
@@ -191,21 +202,18 @@ impl GpuRenderer {
     /// Hands over everything so far. The host may get it a little later, see `catch_up`.
     pub(super) fn send(&mut self) {
         self.record_jobs();
+        self.fetch_counts();
         let s = &mut self.sending;
         s.passes = 0;
+        s.sent = Instant::now();
         s.cut(&self.device);
-        for (buffer, data) in s.submitter.free() {
-            // Unusually large ones are not worth keeping.
-            let size = buffer.size() as usize;
-            if size <= CHUNK {
-                s.free.push(Chunk { buffer, data, size });
-            }
-        }
-        if s.pieces.is_empty() && s.after.is_empty() {
+        // Unusually large ones are not worth keeping.
+        s.free.extend(s.submitter.free().filter(|data| data.capacity() <= 2 * CHUNK));
+        if s.pieces.is_empty() && s.after.is_empty() && s.picture.is_none() {
             return;
         }
-        let data = s.chunks.drain(..).map(|c| (c.buffer, c.data)).collect();
-        s.submitter.send(submit::Package { data, pieces: std::mem::take(&mut s.pieces), after: std::mem::take(&mut s.after) });
+        let data = s.chunks.iter_mut().flat_map(|c| c.drain(..)).map(|c| (c.buffer, c.data)).collect();
+        s.submitter.send(submit::Package { data, pieces: std::mem::take(&mut s.pieces), after: std::mem::take(&mut s.after), picture: s.picture.take() });
     }
 
     /// Waits until the host has everything that was sent.

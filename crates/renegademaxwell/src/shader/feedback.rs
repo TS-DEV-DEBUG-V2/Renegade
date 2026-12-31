@@ -35,7 +35,7 @@
 use super::*;
 
 /// What one buffer gets of each point.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Recorded {
     /// Words from one point to the next.
     pub stride: u32,
@@ -87,5 +87,5 @@ pub fn link_feedback(vertex: &Shader, purpose: &Purpose, buffers: &[Recorded]) -
     let vector = |i: usize| (0..4).map(|c| format!("pulled[at + {}u]", i * 4 + c)).collect::<Vec<_>>().join(", ");
     let values: String = (0..attributes.len()).map(|i| format!(", vec4u({})", vector(i))).collect();
     writeln!(w, "run_vertex(id.x, number, 0u{values});\n}}").unwrap();
-    Program { wgsl: w, bindings, attributes: Vec::new(), colors: 0 }
+    Program { wgsl: w, bindings, attributes: Vec::new(), colors: 0, origin: None }
 }

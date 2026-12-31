@@ -29,6 +29,8 @@
 
 //! The mods that someone has for a game. Those that cannot be used are left out, and the game starts without them.
 
+pub mod bring;
+
 use renegadeloader::mods::{self, Patches};
 use renegadeloader::package::Package;
 use renegadeloader::Module;

@@ -35,7 +35,9 @@ use egui::{pos2, vec2, Align2, Color32, Key, Rect, RichText, Sense, Stroke, Stro
 
 use renegadeloader::mods::{self, Mod};
 
-use super::{details, show_cover, Action, Shell};
+use super::saves::Saves;
+use super::storage::Storage;
+use super::{details, extras, favorites, own, report, show_cover, Action, Shell};
 use crate::settings::Saved;
 use crate::ui::rows;
 use crate::ui::theme::{self, ease_out, DIM, LINE, PANEL, TEXT};
@@ -47,6 +49,9 @@ pub struct Options {
     id: Option<u64>,
     mods: Vec<Mod>,
     cheats: Vec<cheats::Listed>,
+    saves: Option<Saves>,
+    extras: Option<extras::Page>,
+    storage: Storage,
 }
 
 impl Shell {
@@ -61,12 +66,23 @@ impl Shell {
         let folder = id.map(data::mods);
         let mods = folder.as_ref().map(|f| mods::find(f)).unwrap_or_default();
         let cheats = folder.map(|f| cheats::list(&f)).unwrap_or_default();
-        self.options = Some(Options { path, id, mods, cheats });
+        let extras = id.map(|id| extras::Page::of(id, &path));
+        let storage = Storage::of(&path);
+        self.options = Some(Options { path, id, mods, cheats, saves: id.map(Saves::of), extras, storage });
         self.is_new = true;
     }
 
+    /// Saves, mods or updates were brought, so there are others now.
+    pub fn look_again(&mut self) {
+        if let Some(options) = &mut self.options {
+            options.saves = options.id.map(Saves::of);
+            options.extras = options.id.map(|id| extras::Page::of(id, &options.path));
+            options.mods = options.id.map(|id| mods::find(&data::mods(id))).unwrap_or_default();
+        }
+    }
+
     /// On top of the page, at its right.
-    pub(super) fn options(&mut self, ui: &mut Ui, saved: &Saved, actions: &mut Vec<Action>) {
+    pub(super) fn options(&mut self, ui: &mut Ui, saved: &mut Saved, actions: &mut Vec<Action>) {
         const WIDTH: f32 = 520.0;
         let Some(options) = &mut self.options else { return };
         let Some(entry) = self.entries.iter().find(|e| e.program.path == options.path) else {
@@ -97,7 +113,7 @@ impl Shell {
         let note = ui.painter().layout(note, theme::text(13.5), DIM, room);
         ui.painter().galley(pos2(picture.right() + 18.0, picture.top() + 36.0), note, DIM);
 
-        let (mut plays, mut closes) = (false, outside.clicked() || ui.input(|i| i.key_pressed(Key::Escape)));
+        let (mut plays, mut is_moved, mut closes) = (false, false, outside.clicked() || ui.input(|i| i.key_pressed(Key::Escape)));
         let below = Rect::from_min_max(pos2(inside.left(), picture.bottom() + 12.0), inside.max);
         ui.scope_builder(UiBuilder::new().max_rect(below), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(panel));
@@ -111,13 +127,32 @@ impl Shell {
                 if play.clicked() {
                     (plays, closes) = (can_run, true);
                 }
+                if favorites::show(ui, &options.path, saved) {
+                    is_moved = true;
+                    actions.push(Action::Save);
+                }
+                if let Some(saves) = &mut options.saves {
+                    saves.show(ui, actions);
+                }
+                if own::show(ui, &options.path, saved) {
+                    actions.push(Action::Save);
+                }
+                options.storage.show(ui);
+                theme::heading(ui, "Compatibility");
+                let note = "Opens a form on GitHub. You can change it before you send it.";
+                if rows::action(ui, "Tell others how it runs", note, "Open") {
+                    actions.push(Action::ShowAddress(report::page(&entry.program)));
+                }
                 let Some(id) = options.id else {
                     theme::keep_focus_visible(ui);
                     return;
                 };
+                if let Some(extras) = &mut options.extras {
+                    extras.show(ui, actions);
+                }
                 theme::heading(ui, "Mods");
                 if options.mods.is_empty() {
-                    let text = "Put each mod into a folder of its own, with romfs or exefs inside, as for a console.";
+                    let text = "Mods for consoles work here as well. They have a folder named romfs or exefs inside.";
                     ui.label(RichText::new(text).color(DIM));
                 }
                 let mut changed = None;
@@ -135,6 +170,12 @@ impl Shell {
                     if let Err(error) = mods::set(&data::mods(id), &name, is_on) {
                         renegadelog::error!(Files, "The mod \"{name}\" cannot be turned on or off: {error}");
                     }
+                }
+                if rows::action(ui, "Add a ZIP file", "It is unpacked into the folder with your mods.", "Choose a file") {
+                    actions.push(Action::ChooseMod(id, false));
+                }
+                if rows::action(ui, "Add a folder", "It is copied there, and the old one stays.", "Choose a folder") {
+                    actions.push(Action::ChooseMod(id, true));
                 }
                 if !options.cheats.is_empty() {
                     theme::heading(ui, "Cheats");
@@ -167,6 +208,9 @@ impl Shell {
         ui.painter().text(key, Align2::RIGHT_CENTER, "B or Esc: back", theme::text(13.5), DIM);
         if closes {
             self.options = None;
+        }
+        if is_moved {
+            self.sort(saved);
         }
         if plays {
             self.play(actions);

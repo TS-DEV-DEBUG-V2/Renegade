@@ -130,9 +130,14 @@ impl ThreeD {
             ..Default::default()
         };
         let program = self.feedback.programs.entry((vertex.0, purpose, shapes.clone()));
-        let program = program.or_insert_with_key(|key| Arc::new(shader::link_feedback(&vertex.1, &key.1, &key.2))).clone();
+        let program = program.or_insert_with_key(|key| {
+            let origin = shader::Origin::draw(self.origins.of(&[(Stage::Vertex, vertex.0)]), 0, None, key.1.clone());
+            origins::known(shader::link_feedback(&vertex.1, &key.1, &key.2), shader::Origin { recorded: Some(key.2.clone()), ..origin })
+        });
+        let program = program.clone();
 
-        let ids = [numbers.start, self.instance.wrapping_add(r[0x50e])];
+        // The first instance is only for attributes. Programs that want it in this number add it themselves.
+        let ids = [numbers.start, self.instance];
         let attributes = points.others(shader::attributes(&vertex.1));
         let instance = [self.instance, r[0x50e]];
         // Those that are the same for all points depend on the instance.

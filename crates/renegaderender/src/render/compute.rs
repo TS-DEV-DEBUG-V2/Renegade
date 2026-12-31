@@ -281,7 +281,7 @@ impl GpuRenderer {
                 Binding::Constants { .. } => {
                     let Some(data) = constants.next() else { return };
                     if data.parts().is_empty() {
-                        resources.push(own_constants(&self.device, data).unwrap_or_else(|| add(data)));
+                        resources.push(own_constants(&self.device, data, self.patience.picture()).unwrap_or_else(|| add(data)));
                         continue;
                     }
                     let own = add(data);
@@ -315,15 +315,9 @@ impl GpuRenderer {
                 }
             }
         }
-        let uniforms = self.put(&uniforms);
+        let uniforms = self.put(sending::Use::Constants, &uniforms);
         self.copy_parts(shared, &uniforms);
-        let bound = match &layout {
-            Some(layout) => self.groups.bind(&self.device, layout, &resources, &uniforms),
-            None => {
-                let group = self.group(&pipeline.get_bind_group_layout(0), &resources, &uniforms);
-                groups::Bound { group, offsets: Vec::new() }
-            }
-        };
+        let bound = self.bind(layout.as_ref(), &resources, &uniforms, |i| pipeline.get_bind_group_layout(i));
         self.jobs.waiting.push((pipeline, bound, job.groups));
         // The host should start early, as the program often waits for the last one.
         const MOST: usize = 40;
@@ -343,6 +337,9 @@ impl GpuRenderer {
             for (pipeline, bound, [x, y, z]) in &jobs {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &bound.group, &bound.offsets);
+                if let Some(samplers) = &bound.samplers {
+                    pass.set_bind_group(1, samplers, &[]);
+                }
                 pass.dispatch_workgroups(*x, *y, *z);
             }
         });

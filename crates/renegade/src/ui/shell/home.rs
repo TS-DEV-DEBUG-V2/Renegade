@@ -57,6 +57,8 @@ const BUTTONS: [(Icon, &str); 7] = [
 pub struct Home {
     /// The round button that arrows and gamepads are at. Otherwise they are in the row.
     button: Option<usize>,
+    /// Whether they are at the tile after the last game, which only opens all games when it is pressed.
+    at_more: bool,
     /// Instead of the row, all games are shown, with the search.
     pub shows_all: bool,
 }
@@ -138,7 +140,8 @@ impl Shell {
         // The chosen one is always whole, with a piece of the next one.
         let most = (all - area.width() + 8.0).max(0.0);
         let first = ui.data_mut(|d| *d.get_temp_mut_or_default::<f32>(ui.id().with("first")));
-        let place = at as f32 * step;
+        let at_more = self.home.at_more && has_more;
+        let place = if at_more { count } else { at } as f32 * step;
         let mut to = first.min(place - step * 0.45).max(place + step * 1.45 - area.width()).clamp(0.0, most);
         if ui.rect_contains_pointer(area.expand(20.0)) {
             to = (to - ui.input(|i| i.smooth_scroll_delta.x + i.smooth_scroll_delta.y)).clamp(0.0, most);
@@ -150,7 +153,7 @@ impl Shell {
         let screen = ui.ctx().screen_rect();
         let visible = Rect::from_min_max(pos2(screen.left(), area.top() - 60.0), pos2(screen.right(), area.bottom() + 50.0));
         let painter = ui.painter().with_clip_rect(visible);
-        let is_here = self.home.button.is_none();
+        let is_here = self.home.button.is_none() && !at_more;
         for i in 0..count {
             let rect = Rect::from_min_size(pos2(area.left() + 4.0 + i as f32 * step - shift, area.top()), vec2(area.height(), area.height()));
             if !rect.intersects(visible) {
@@ -192,7 +195,7 @@ impl Shell {
             tile.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, i == at, &self.entries[i].program.name));
             if tile.clicked() || tile.secondary_clicked() {
                 let was_chosen = i == at;
-                self.home.button = None;
+                (self.home.button, self.home.at_more) = (None, false);
                 self.choose(i, actions);
                 if tile.secondary_clicked() {
                     self.open_options();
@@ -207,6 +210,14 @@ impl Shell {
             let more = ui.interact(rect, ui.id().with("more"), Sense::CLICK);
             painter.rect_filled(rect, 6, if more.hovered() { LINE } else { RAISED });
             icons::paint(&painter, Icon::All, Rect::from_center_size(rect.center(), vec2(64.0, 64.0)), TEXT);
+            if at_more {
+                let color = if self.home.button.is_none() { glow(ui) } else { LINE };
+                painter.rect_stroke(rect.expand(4.0), 10, Stroke::new(4.0, color), StrokeKind::Outside);
+            }
+            if at_more || more.hovered() {
+                painter.text(pos2(rect.center().x, rect.bottom() + 28.0), Align2::CENTER_CENTER, "All games", theme::text(15.0), TEXT);
+            }
+            more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "All games"));
             if more.clicked() {
                 self.home.shows_all = true;
             }
@@ -298,19 +309,37 @@ impl Shell {
             Some(at) => *at = at.saturating_add_signed(by).min(BUTTONS.len() - 1),
             None if by != 0 && games != 0 => {
                 let at = self.entries.iter().position(|e| Some(&e.program.path) == self.chosen.as_ref()).unwrap_or(0);
-                let to = at.saturating_add_signed(by);
-                if to == games && self.entries.len() > games {
-                    self.home.shows_all = true;
-                }
-                self.choose(to.min(games - 1), actions);
+                let (to, at_more) = moved(at, self.home.at_more, by, games, self.entries.len() > games);
+                self.home.at_more = at_more;
+                self.choose(to, actions);
             }
             None => {}
         }
         if count(Key::Enter) != 0 {
             match self.home.button {
                 Some(at) => self.press(BUTTONS[at].0, actions),
+                None if self.home.at_more => self.home.shows_all = true,
                 None => self.play(actions),
             }
         }
     }
+}
+
+/// Where arrows go in the row: the game, and whether the tile after all games is chosen instead.
+fn moved(at: usize, at_more: bool, by: isize, games: usize, has_more: bool) -> (usize, bool) {
+    let from = if at_more { games } else { at };
+    let to = from.saturating_add_signed(by).min(games - 1 + has_more as usize);
+    (to.min(games - 1), to == games)
+}
+
+#[cfg(test)]
+#[test]
+fn the_end_of_the_row_is_a_place_of_its_own() {
+    assert_eq!(moved(11, false, 1, 12, true), (11, true));
+    // More of the same key stays there, and the other way is the last game again.
+    assert_eq!(moved(11, true, 3, 12, true), (11, true));
+    assert_eq!(moved(11, true, -1, 12, true), (11, false));
+    // Without more games, the row ends with the last one.
+    assert_eq!(moved(2, false, 1, 3, false), (2, false));
+    assert_eq!(moved(0, false, -1, 3, false), (0, false));
 }
