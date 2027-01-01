@@ -866,7 +866,7 @@ Written with the help of Claude. The full list is in [CREDITS.md](CREDITS.md).
 ## Since you've come this far you deserve a joke or 2 !
 
 <div>
-  <img src="docs/media/compiling.png" height="300" align="left">
-  <img src="docs/media/dep.png" height="300" align="right">
+  <img src="docs/media/compiling.png" width="300" align="left">
+  <img src="docs/media/dep_scaled.png" width="300" align="right">
   <br clear="all">
 </div>
