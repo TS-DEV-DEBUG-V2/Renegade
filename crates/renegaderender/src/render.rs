@@ -844,6 +844,11 @@ fn channels(format: Format) -> u32 {
 /// A buffer only for some constants, if they come often enough.
 fn own_constants(device: &wgpu::Device, data: &Kept, picture: u32) -> Option<Resource> {
     const PICTURES: u32 = 4;
+    // Few bytes are copied in no time, but each set of buffers needs a group, and that takes as long as dozens of kilobytes.
+    const LEAST: usize = 8 << 10;
+    if data.len() < LEAST {
+        return None;
+    }
     let usage = wgpu::BufferUsages::UNIFORM;
     let make = |contents: &[u8]| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("constants"), contents, usage })
