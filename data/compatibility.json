@@ -26,10 +26,18 @@
   {
     "game": "Super Mario Odyssey",
     "state": "Playable",
-    "renegade": "1.0.1",
+    "renegade": "1.0.2",
     "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
     "date": "2027-01-01",
-    "notes": "Title, films, and the start of the Cap Kingdom, at about 50 FPS in an open field. The mode for two players works. What comes later is not tested"
+    "notes": "Title, films, and the start of the Cap Kingdom, at 48 to 59 FPS. The mode for two players works. What comes later is not tested"
+  },
+  {
+    "game": "New Super Mario Bros. U Deluxe",
+    "state": "Reaches its menu",
+    "renegade": "1.0.2",
+    "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
+    "date": "2027-01-01",
+    "notes": "Since 1.0.2. Menus and the story at the start, at 60 FPS. The first commercial game with 32-bit code. Levels are not tested yet"
   },
   {
     "game": "FlappyBirdNX",
