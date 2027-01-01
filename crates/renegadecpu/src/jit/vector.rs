@@ -143,25 +143,13 @@ impl Block {
 
     // Moving values. None of these change the host flags.
 
-    pub(super) fn load_vec(&mut self, xmm: u8, guest: u8, full: bool) {
-        if full {
-            self.a.sse_mem(NONE, false, &[0x0f, 0x10], xmm, RBX, v(guest));
-        } else {
-            self.a.sse_mem(PF3, false, &[0x0f, 0x7e], xmm, RBX, v(guest));
-        }
-    }
-
     /// Writes XMM0, or only its low half with zeros above.
     pub(super) fn store_vec(&mut self, guest: u8, full: bool) {
         if !full {
             self.a.sse(PF3, false, &[0x0f, 0x7e], 0, 0);
         }
         self.a.sse_mem(NONE, false, &[0x0f, 0x11], 0, RBX, v(guest));
-    }
-
-    /// Loads a scalar with zeros above.
-    fn load_scalar(&mut self, xmm: u8, guest: u8, double: bool) {
-        self.a.sse_mem(scalar(double), false, &[0x0f, 0x10], xmm, RBX, v(guest));
+        self.keep(guest, 0, if full { 128 } else { 64 });
     }
 
     pub(super) fn zero(&mut self, xmm: u8) {
@@ -211,6 +199,7 @@ impl Block {
     fn finish_scalar(&mut self, w: u32, pc: u64, double: bool, mut jumps: Vec<Jump>) -> bool {
         jumps.push(self.check_scalar_nan(double));
         self.store_vec(reg(w, 0), true);
+        self.only_scalar(reg(w, 0), double);
         self.cold_path(jumps, w, pc);
         true
     }
@@ -248,7 +237,7 @@ impl Block {
                 };
                 let mut jumps = Vec::new();
                 self.load_scalar(0, rn, double);
-                self.a.sse_mem(scalar(double), false, &[0x0f, op], 0, RBX, v(rm));
+                self.with_guest(scalar(double), op, 0, rm);
                 if negate {
                     jumps.push(self.check_scalar_nan(double));
                     self.flip_sign(double);
@@ -279,7 +268,7 @@ impl Block {
                     self.zero(1);
                     self.a.sse(packed(double), false, &[0x0f, 0x2e], 0, 1);
                 } else {
-                    self.a.sse_mem(packed(double), false, &[0x0f, 0x2e], 0, RBX, v(rm));
+                    self.with_guest(packed(double), 0x2e, 0, rm);
                 }
                 jumps.push(self.a.jump_if(cc::P));
                 for (cond, at) in [(cc::B, FLAG_N), (cc::E, FLAG_Z), (cc::AE, FLAG_C)] {
@@ -331,7 +320,7 @@ impl Block {
                 let jumps = Vec::new();
                 self.zero(0);
                 let code = if op == 3 { 0x51 } else { 0x5a };
-                self.a.sse_mem(scalar(double), false, &[0x0f, code], 0, RBX, v(rn));
+                self.with_guest(scalar(double), code, 0, rn);
                 self.finish_scalar(w, pc, op == 5 || double && op == 3, jumps)
             }
             op => {

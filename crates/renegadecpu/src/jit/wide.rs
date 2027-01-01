@@ -89,7 +89,7 @@ impl Block {
         self.store_const(EXCLUSIVE_BYTES, 0);
         self.mark_dirty(rs);
         let (resume, reload) = (self.a.here(), self.cached(false));
-        self.cold.push(Cold { jumps, sites: Vec::new(), save, reload, word, pc, resume });
+        self.cold.push(Cold { jumps, sites: Vec::new(), save, reload, word, pc, resume, warm: self.warm.all() });
         self.flags = HostFlags::Unknown;
         true
     }

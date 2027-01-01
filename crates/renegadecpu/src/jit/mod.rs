@@ -59,6 +59,7 @@ mod small;
 mod structures;
 mod sums;
 mod vector;
+mod warm;
 mod wide;
 
 use std::collections::HashMap;

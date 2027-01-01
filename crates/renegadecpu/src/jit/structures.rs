@@ -155,7 +155,7 @@ impl Block {
             self.a.rx(false, &[0x0f, 0x11], 0, (base, index, 0, i * 16));
         }
         let (resume, reload) = (self.a.here(), self.cached(false));
-        self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });
+        self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume, warm: self.warm.all() });
         self.flags = HostFlags::Unknown;
         true
     }
@@ -197,7 +197,7 @@ impl Block {
             self.mark_dirty(rn);
         }
         let (resume, reload) = (self.a.here(), self.cached(false));
-        self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });
+        self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume, warm: self.warm.all() });
         self.flags = HostFlags::Unknown;
     }
 }

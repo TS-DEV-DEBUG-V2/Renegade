@@ -31,7 +31,7 @@
 //! smaller or larger one of two numbers.
 
 use super::asm::{cc, RBX};
-use super::emit::{v, Block, HostFlags, FLAG_C, FLAG_N, FLAG_V, FLAG_Z};
+use super::emit::{Block, HostFlags, FLAG_C, FLAG_N, FLAG_V, FLAG_Z};
 use super::vector::{bit, bits, packed, reg, scalar, NONE};
 
 impl Block {
@@ -52,8 +52,8 @@ impl Block {
     fn compare_if(&mut self, w: u32, pc: u64) {
         let (double, nzcv) = (bit(w, 22), bits(w, 0, 4) as u8);
         let skip = self.condition(bits(w, 12, 4) as u8).map(|cond| self.a.jump_if(cond ^ 1));
-        self.a.sse_mem(scalar(double), false, &[0x0f, 0x10], 0, RBX, v(reg(w, 5)));
-        self.a.sse_mem(packed(double), false, &[0x0f, 0x2e], 0, RBX, v(reg(w, 16)));
+        self.load_scalar(0, reg(w, 5), double);
+        self.with_guest(packed(double), 0x2e, 0, reg(w, 16));
         let jump = self.a.jump_if(cc::P);
         for (cond, at) in [(cc::B, FLAG_N), (cc::E, FLAG_Z), (cc::AE, FLAG_C)] {
             self.a.rm(false, &[0x0f, 0x90 | cond], 0, RBX, at);
@@ -81,7 +81,7 @@ impl Block {
         let (double, is_smaller) = (bit(w, 22), bit(w, 12));
         let op = if is_smaller { 0x5d } else { 0x5f };
         for (xmm, guest) in [(0, reg(w, 5)), (1, reg(w, 16))] {
-            self.a.sse_mem(scalar(double), false, &[0x0f, 0x10], xmm, RBX, v(guest));
+            self.load_scalar(xmm, guest, double);
         }
         self.a.sse(packed(double), false, &[0x0f, 0x2e], 0, 1);
         let jump = self.a.jump_if(cc::P);
@@ -90,6 +90,7 @@ impl Block {
         self.a.sse(scalar(double), false, &[0x0f, op], 1, 2);
         self.a.sse(NONE, false, &[0x0f, if is_smaller { 0x56 } else { 0x54 }], 0, 1);
         self.store_vec(reg(w, 0), true);
+        self.only_scalar(reg(w, 0), double);
         self.cold_path(vec![jump], w, pc);
     }
 }

@@ -32,7 +32,7 @@
 use std::mem::offset_of;
 
 use super::asm::{cc, Alu, Asm, Jump, R12, R13, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
-use super::vector::Features;
+use super::vector::{scalar, Features};
 use super::small::Source;
 use super::{Blocks, Common, JumpEntry, SlowPath, JUMP_CACHE_LEN, NO_GUEST};
 use crate::host::GUARD;
@@ -160,6 +160,8 @@ pub(super) struct Cold {
     pub(super) word: u32,
     pub(super) pc: u64,
     pub(super) resume: u64,
+    /// Vector registers that are expected in the host's.
+    pub(super) warm: super::warm::Places,
 }
 
 /// Where a block is left in the middle, placed after it like slow paths.
@@ -177,6 +179,7 @@ struct SideExit {
 pub(super) struct Block {
     pub(super) a: Asm,
     slots: [Slot; POOL.len()],
+    pub(super) warm: super::warm::Warm,
     /// Number of the current instruction, from 1. Registers it uses are not evicted.
     pub(super) now: usize,
     used: Used,
@@ -225,6 +228,7 @@ fn pass(
     let mut b = Block {
         a: Asm::new(at),
         slots: Default::default(),
+        warm: Default::default(),
         now: 0,
         used: Used::default(),
         pauses: Vec::new(),
@@ -388,6 +392,7 @@ fn pass(
                     }
                     _ => true,
                 };
+                b.warm.start();
                 let fast = match *inst {
                     Inst::Float(w) => b.vector(w, here),
                     Inst::ZeroCacheLine { rt } => b.clear_line(rt, word, here),
@@ -395,6 +400,9 @@ fn pass(
                 };
                 if !fast {
                     b.fallback(word, here);
+                }
+                if let Inst::Float(w) = *inst {
+                    b.warm.done(w);
                 }
                 continue;
             }
@@ -665,6 +673,7 @@ impl Block {
         self.a.mov_imm(RDX, word as u64);
         self.a.mov_imm(RCX, pc);
         self.a.call(self.common.interpret);
+        self.warm.cool_all();
     }
 
     fn fallback(&mut self, word: u32, pc: u64) {
@@ -690,7 +699,7 @@ impl Block {
     pub(super) fn cold_path_saving(&mut self, jumps: Vec<Jump>, save: Cached, word: u32, pc: u64) {
         if !jumps.is_empty() {
             let (resume, reload) = (self.a.here(), self.cached(false));
-            self.cold.push(Cold { jumps, sites: Vec::new(), save, reload, word, pc, resume });
+            self.cold.push(Cold { jumps, sites: Vec::new(), save, reload, word, pc, resume, warm: self.warm.all() });
         }
     }
 
@@ -725,12 +734,16 @@ impl Block {
             let number = self.common.slow_paths + self.slow_paths.len();
             self.a.call(self.common.slow);
             self.a.code.extend_from_slice(&(number as u32).to_le_bytes());
+            let resume = if cold.warm.is_empty() { cold.resume } else { self.a.here() };
+            if !cold.warm.is_empty() {
+                self.warm_up(cold.warm, cold.resume);
+            }
             self.slow_paths.push(SlowPath {
                 save: cold.save,
                 reload: cold.reload,
                 word: cold.word,
                 pc: cold.pc,
-                resume: cold.resume,
+                resume,
             });
         }
     }
@@ -1320,6 +1333,8 @@ impl Block {
                 sites.push(self.a.here());
                 if vector && size == 4 {
                     self.a.rx(false, &[0x0f, 0x10], i as u8, at(i));
+                } else if vector && size >= 2 {
+                    self.a.sse_index(scalar(size == 3), &[0x0f, 0x10], i as u8, at(i));
                 } else {
                     // Loads to the zero register still have to touch memory, as they can fault.
                     let dst = if pair { SCRATCH[i] } else { host.unwrap_or(RAX) };
@@ -1328,9 +1343,11 @@ impl Block {
                 }
             }
             for (i, (&guest, &host)) in regs.iter().zip(&hosts).enumerate() {
-                if vector && size == 4 {
+                if vector && size >= 2 {
                     self.a.rm(false, &[0x0f, 0x11], i as u8, RBX, v(guest));
+                    self.keep(guest, i as u8, 8 << size);
                 } else if vector {
+                    self.warm.written(guest);
                     self.a.store(RBX, v(guest), SCRATCH[i]);
                     self.a.mov_imm(RDX, 0);
                     self.a.store(RBX, v(guest) + 8, RDX);
@@ -1343,6 +1360,14 @@ impl Block {
             }
         } else {
             for (i, (&guest, &host)) in regs.iter().zip(&hosts).enumerate() {
+                if let Some((xmm, _)) = self.find(guest).filter(|_| vector && size >= 2) {
+                    sites.push(self.a.here());
+                    match size {
+                        4 => self.a.rx(false, &[0x0f, 0x11], xmm, at(i)),
+                        _ => self.a.sse_index(scalar(size == 3), &[0x0f, 0x11], xmm, at(i)),
+                    }
+                    continue;
+                }
                 if vector && size == 4 {
                     self.a.rm(false, &[0x0f, 0x10], 0, RBX, v(guest));
                     sites.push(self.a.here());
@@ -1368,7 +1393,7 @@ impl Block {
             self.near[rn as usize] = near.saturating_add(offset.abs());
         }
         let (resume, reload) = (self.a.here(), self.cached(false));
-        self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });
+        self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume, warm: self.warm.all() });
         self.flags = HostFlags::Unknown;
         true
     }
@@ -1398,7 +1423,7 @@ impl Block {
                     self.mark_dirty(rt);
                 }
                 let (resume, reload) = (self.a.here(), self.cached(false));
-                self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });
+                self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume, warm: self.warm.all() });
             }
             Inst::LoadExclusive { size: 3, pair: true, rt, rt2, rn } if rt != rt2 => {
                 // Two steps are enough, as storing compares both.
@@ -1422,7 +1447,7 @@ impl Block {
                     }
                 }
                 let (resume, reload) = (self.a.here(), self.cached(false));
-                self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });
+                self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume, warm: self.warm.all() });
             }
             Inst::StoreExclusive { size, pair: false, rs, rt, rn, .. } if rs != rt && rs != rn && rs != 31 => {
                 let base = self.host(rn, true);
@@ -1454,7 +1479,7 @@ impl Block {
                 self.store_const(EXCLUSIVE_BYTES, 0);
                 self.mark_dirty(rs);
                 let (resume, reload) = (self.a.here(), self.cached(false));
-                self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume });
+                self.cold.push(Cold { jumps, sites, save, reload, word, pc, resume, warm: self.warm.all() });
             }
             _ => return false,
         }

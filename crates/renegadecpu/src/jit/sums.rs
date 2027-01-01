@@ -30,8 +30,8 @@
 //! Fast paths that open worlds turned out to need: comparisons of numbers with zero, sums of neighbors and of all lanes,
 //! distances, and numbers with a fixed point.
 
-use super::asm::{RAX, RBX};
-use super::emit::{v, Block, HostFlags};
+use super::asm::RAX;
+use super::emit::{Block, HostFlags};
 use super::vector::{bit, bits, packed, reg, scalar, NONE, P66, PF3};
 
 const LESS: u8 = 1;
@@ -121,7 +121,7 @@ impl Block {
     fn distance(&mut self, w: u32, pc: u64) -> bool {
         let double = bit(w, 22);
         for (xmm, guest) in [(0, reg(w, 5)), (1, reg(w, 16))] {
-            self.a.sse_mem(scalar(double), false, &[0x0f, 0x10], xmm, RBX, v(guest));
+            self.load_scalar(xmm, guest, double);
         }
         self.a.sse(scalar(double), false, &[0x0f, 0x5c], 0, 1);
         self.without_signs(0, double);
