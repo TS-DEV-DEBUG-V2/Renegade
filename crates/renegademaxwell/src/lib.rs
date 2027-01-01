@@ -247,6 +247,7 @@ impl Channel {
                     self.engines[subchannel].registers[method] = value;
                 }
                 Order::Call(subchannel, method, value) => self.method(host, subchannel, method, value),
+                Order::Again(again) => self.again(host, again),
                 Order::Constants(subchannel, at, data) => {
                     if self.holder.is_some() {
                         self.release(host);
@@ -265,6 +266,18 @@ impl Channel {
                     self.start(host);
                 }
             }
+        }
+    }
+
+    /// Draws the next instances of the last draw.
+    fn again(&mut self, host: &mut dyn Host, again: reader::again::Again) {
+        let mut left = again.times;
+        if self.holder == Some(again.subchannel) && self.count.is_none() {
+            let engine = &mut self.engines[again.subchannel];
+            left -= engine.three_d.repeat_many(&engine.registers, host, again.indexed, left);
+        }
+        for _ in 0..left {
+            again.calls().into_iter().for_each(|(method, value)| self.method(host, again.subchannel, method, value));
         }
     }
 

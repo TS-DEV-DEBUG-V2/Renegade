@@ -30,6 +30,8 @@
 //! Reads lists of commands. This runs the macros and keeps the registers that decide what they do, and hands on only what
 //! changes something. Nothing here looks at what the GPU did, so it can be far ahead of the rest, on another thread.
 
+pub(super) mod again;
+
 use super::macros::Macros;
 use super::*;
 
@@ -39,6 +41,7 @@ pub struct Orders {
     words: Vec<u32>,
     /// Where the last block of constants starts, and where its next word would go.
     constants: Option<(usize, u64)>,
+    last: again::Last,
 }
 
 /// One of them.
@@ -47,6 +50,7 @@ pub(super) enum Order<'a> {
     /// A register that only keeps its value, by subchannel.
     Set(usize, usize, u32),
     Call(usize, usize, u32),
+    Again(again::Again),
     /// Constants for an address, for the 3D engine of a subchannel.
     Constants(usize, u64, &'a [u32]),
     /// Where the number of instances of the next draw is.
@@ -61,6 +65,7 @@ const CONSTANTS: u32 = 2;
 const END: u32 = 3;
 /// In the rest of an end, for something else that only comes here because there is no other number left.
 const COUNT: usize = 1;
+const AGAIN: usize = 2;
 const KIND: u32 = 30;
 const SUBCHANNEL: u32 = 27;
 const MOST_WORDS: usize = 1 << 20;
@@ -88,6 +93,7 @@ impl Orders {
     fn call(&mut self, subchannel: usize, method: usize, value: u32) {
         self.constants = None;
         self.words.extend_from_slice(&[Orders::head(CALL, subchannel, method), value]);
+        self.fold(method);
     }
 
     fn end(&mut self) {
@@ -131,6 +137,7 @@ impl Orders {
                     (Order::Constants(subchannel, at, after.get(2..2 + count)?), 2 + count)
                 }
                 _ if method == COUNT => (Order::Count(*after.first()? as u64 | (*after.get(1)? as u64) << 32), 2),
+                _ if method == AGAIN => (Order::Again(again::Again::read(subchannel, after)?), again::Again::WORDS),
                 _ => (Order::End, 0),
             };
             rest = &after[size..];

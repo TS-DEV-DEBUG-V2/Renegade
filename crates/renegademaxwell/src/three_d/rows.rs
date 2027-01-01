@@ -57,6 +57,37 @@ pub(super) fn row(r: &Registers, host: &dyn Host, attributes: &[u32], [instance,
     Ok(out)
 }
 
+/// The same for several instances, one after the other.
+pub(super) fn rows(r: &Registers, host: &dyn Host, attributes: &[u32], numbers: Range<u32>, first: u32) -> Result<Vec<u8>, String> {
+    let (count, width) = (numbers.len(), attributes.len() * 16);
+    let mut out = vec![0; count * width];
+    let mut bytes = Vec::new();
+    for (slot, &attribute) in attributes.iter().enumerate() {
+        let a = r[0x458 + attribute as usize];
+        let (buffer, offset) = ((a & 0x1f) as usize, (a >> 7 & 0x3fff) as u64);
+        let array = &r[0x700 + buffer * 4..];
+        let (stride, size) = ((array[0] & 0xfff) as usize, VertexFormat::new(a >> 21 & 0x3f, a >> 27 & 7).map(|l| l.size()));
+        let start = address(array, 1) + first.wrapping_add(numbers.start) as u64 * stride as u64 + offset;
+        let end = address(r, 0x7c0 + buffer * 2) + 1;
+        // All are there, one after the other, and as the host wants them.
+        let is_simple = array[0] >> 12 & 1 != 0 && a >> 6 & 1 == 0 && a >> 31 == 0 && array[3] == 1 && a >> 21 & 0x3f == 1;
+        let size = size.filter(|_| is_simple && count != 0 && a >> 27 & 7 == 7 && first.checked_add(numbers.end).is_some());
+        if let Some(size) = size {
+            bytes.resize(stride * (count - 1) + size, 0);
+            if start + bytes.len() as u64 <= end && host.read(start, &mut bytes) {
+                for (i, out) in out.chunks_exact_mut(width).enumerate() {
+                    out[slot * 16..][..size].copy_from_slice(&bytes[i * stride..][..size]);
+                }
+                continue;
+            }
+        }
+        for (number, out) in numbers.clone().zip(out.chunks_exact_mut(width)) {
+            out[slot * 16..][..16].copy_from_slice(&row(r, host, &[attribute], [number, first])?);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +129,13 @@ mod tests {
                 let (one, all) = (row(&r, &host, &attributes, numbers), fetch(&r, &host, &attributes, 0..1, numbers));
                 assert_eq!(one.unwrap(), all.unwrap(), "{numbers:?}");
             }
+        }
+        // Also if they are four whole numbers, and up to where there are no more.
+        r[0x45c] = 2 | 1 << 21 | 7 << 27;
+        (r[0x708], r[0x70a], r[0x70b], r[0x622], r[0x7c5]) = (1 << 12 | 20, 0x1000, 1, 1, 0x1000 + 90);
+        for range in [0..3, 1..4, 2..8, 5..5] {
+            let one_by_one: Vec<u8> = range.clone().flat_map(|i| row(&r, &host, &attributes, [i, 1]).unwrap()).collect();
+            assert_eq!(rows(&r, &host, &attributes, range.clone(), 1).unwrap(), one_by_one, "{range:?}");
         }
     }
 }

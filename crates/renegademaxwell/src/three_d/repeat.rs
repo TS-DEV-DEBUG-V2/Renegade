@@ -37,13 +37,37 @@ pub(super) struct Repeating {
     /// One for each step of it, such as the layers of the target.
     draws: Vec<Draw>,
     /// The attributes that are new for each instance, and the number of the last instance.
-    attributes: Vec<u32>,
+    pub(super) attributes: Vec<u32>,
     instance: u32,
     /// Vertices or indices: the first one and how many.
     range: [u32; 2],
     indexed: bool,
     /// How many instances there can be.
     most: u32,
+}
+
+impl Repeating {
+    const MOST: u32 = 1 << 16;
+
+    /// Whether what the registers say now is the instance after this one.
+    pub(super) fn goes_on(&self, r: &Registers, instance: u32, indexed: bool) -> bool {
+        instance == self.instance && indexed == self.indexed && range(r, indexed) == self.range
+    }
+
+    /// How many more instances there can be.
+    pub(super) fn room(&self) -> u32 {
+        let most = self.draws.iter().map(|d| d.instances).max().unwrap_or(0);
+        Repeating::MOST.min(self.most).saturating_sub(most)
+    }
+
+    /// Adds instances with what is new for each of them.
+    pub(super) fn add(&mut self, rows: &[u8], times: u32) {
+        for draw in &mut self.draws {
+            draw.rows.extend_from_slice(rows);
+            draw.instances += times;
+        }
+        self.instance = self.instance.wrapping_add(times);
+    }
 }
 
 /// Where a draw starts and how long it is.
@@ -87,10 +111,9 @@ impl ThreeD {
 
     /// Adds an instance to the draw that waits. `false` if that is not what this is.
     pub(super) fn repeat(&mut self, r: &Registers, host: &mut dyn Host, indexed: bool) -> bool {
-        const MOST: u32 = 1 << 16;
         let Some(last) = &mut self.repeating else { return false };
         let is_next = self.instance == last.instance.wrapping_add(1);
-        let is_full = last.draws.iter().any(|d| d.instances >= MOST.min(last.most));
+        let is_full = last.draws.iter().any(|d| d.instances >= Repeating::MOST.min(last.most));
         if !is_next || indexed != last.indexed || range(r, indexed) != last.range || is_full {
             return false;
         }
@@ -104,6 +127,7 @@ impl ThreeD {
             self.settle_streams(r, host, &attributes);
         }
         let Some(last) = &mut self.repeating else { return false };
+        renegadelog::count!("instances one by one");
         let Ok(row) = rows::row(r, host, &last.attributes, [self.instance, r[0x50e]]) else { return false };
         for draw in &mut last.draws {
             draw.rows.extend_from_slice(&row);
