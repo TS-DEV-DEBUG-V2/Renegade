@@ -34,8 +34,9 @@ use std::time::Instant;
 
 use super::*;
 
-/// How large the buffers are, unless something needs more.
-const CHUNK: usize = 4 << 20;
+/// How large the buffers are, unless something needs more. All constants of a picture should fit into one: draws that come now
+/// before and now after the end of one would need new groups each time.
+const CHUNK: usize = 16 << 20;
 /// Passes after which the host gets something to do, even though the picture is not finished.
 const MOST_PASSES: usize = 48;
 /// How much a thread gets to record at once, in draws. A step is as much work as a few of them.
