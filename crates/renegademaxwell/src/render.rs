@@ -88,6 +88,14 @@ pub trait Renderer {
     }
     /// Whether any surface in a range was drawn on.
     fn has_surfaces(&self, at: u64, size: u64) -> bool;
+    /// A number that goes up with everything that is drawn.
+    fn time(&self) -> u64 {
+        0
+    }
+    /// Whether certainly nothing was drawn in a range after a time, and no surface came or went there.
+    fn is_still(&self, _at: u64, _size: u64, _time: u64) -> bool {
+        false
+    }
     /// Puts surfaces that were drawn on into a texture that has them as parts.
     fn compose(&mut self, texture: TextureKey, parts: &[Part]);
     /// Guest memory was written by something other than draws.

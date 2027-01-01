@@ -45,6 +45,8 @@ struct Entry {
     raw: usize,
     /// What was drawn there. Only asked for textures that can be a surface.
     surface: Option<Kind>,
+    /// When it was put together from surfaces, if it was.
+    composed: Option<u64>,
 }
 
 #[derive(Default)]
@@ -60,6 +62,9 @@ impl ThreeD {
         let key = entry.found.key;
         let is_simple = key.layers == 1 && key.levels == 1 && !key.is_volume;
         let renderer = host.renderer()?;
+        if let Some(time) = entry.composed {
+            return renderer.is_still(entry.place, entry.raw.max(1) as u64, time).then_some(entry.found);
+        }
         if is_simple {
             // Something else may be drawn there by now that looks the same to shaders.
             let fits = entry.surface.is_none() || renderer.can_be(key.at, [key.width, key.height], key.format);
@@ -87,11 +92,20 @@ impl ThreeD {
         Some(entry.found)
     }
 
+    /// The same for a texture that only has what was drawn, and was put together just now.
+    pub(super) fn remember_composed(&mut self, host: &mut dyn Host, description: Description, found: Found, start: u64, place: u64, raw: usize) {
+        let time = host.renderer().map(|r| r.time());
+        self.remember(description, found, start, place, raw, None);
+        if let Some(entry) = self.looked.0.get_mut(&description) {
+            entry.composed = time;
+        }
+    }
+
     pub(super) fn remember(&mut self, description: Description, found: Found, start: u64, place: u64, raw: usize, surface: Option<Kind>) {
         const MOST: usize = 1 << 14;
         if self.looked.0.len() >= MOST {
             self.looked.0.clear();
         }
-        self.looked.0.insert(description, Entry { found, start, place, raw, surface });
+        self.looked.0.insert(description, Entry { found, start, place, raw, surface, composed: None });
     }
 }

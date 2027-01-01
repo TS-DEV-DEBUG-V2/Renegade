@@ -775,7 +775,11 @@ impl ThreeD {
                     if let Some(renderer) = host.renderer() {
                         renderer.compose(key, &parts);
                     }
-                    return Ok(found(key, key.format.kind()));
+                    let found = found(key, key.format.kind());
+                    if is_whole || key.format == Format::Depth {
+                        self.remember_composed(host, description, found, start, at, raw);
+                    }
+                    return Ok(found);
                 }
             }
         }

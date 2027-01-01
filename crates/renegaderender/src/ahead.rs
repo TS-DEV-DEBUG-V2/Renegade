@@ -29,6 +29,8 @@
 
 //! A renderer on a thread of its own, so that the guest goes on while its last picture is still being drawn.
 
+mod moves;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
@@ -115,6 +117,7 @@ pub struct AheadRenderer {
     /// When it was asked which groups were seen.
     asked_counts: Instant,
     announcer: Announcer,
+    moves: moves::Moves,
 }
 
 impl AheadRenderer {
@@ -143,6 +146,7 @@ impl AheadRenderer {
             asked: Instant::now(),
             asked_counts: Instant::now(),
             announcer: Announcer::new(builder),
+            moves: moves::Moves::default(),
         })
     }
 
@@ -205,8 +209,10 @@ impl AheadRenderer {
         for target in targets {
             self.depths.remove(&target.at);
             self.targets.insert(target.at, target);
+            self.moves.touch(target.at);
         }
         if let Some(at) = depth {
+            self.moves.touch(at);
             self.targets.remove(&at);
             self.depths.insert(at);
         }
@@ -230,6 +236,7 @@ impl Renderer for AheadRenderer {
         // Flat images become surfaces.
         for i in job.images.iter().filter(|i| i.layers == 1 && !i.is_volume) {
             self.depths.remove(&i.at);
+            self.moves.touch(i.at);
             self.targets.insert(i.at, Target { at: i.at, width: i.width, height: i.height, format: i.format });
         }
         self.announcer.job(&job);
@@ -307,12 +314,22 @@ impl Renderer for AheadRenderer {
         self.targets.range(at..at.saturating_add(size)).next().is_some() || self.depths.range(at..at.saturating_add(size)).next().is_some()
     }
 
+    fn time(&self) -> u64 {
+        self.moves.now()
+    }
+
+    fn is_still(&self, at: u64, size: u64, time: u64) -> bool {
+        self.moves.is_still(at, size, time)
+    }
+
     fn compose(&mut self, texture: TextureKey, parts: &[Part]) {
         self.send(Job::Compose(texture, parts.to_vec()));
     }
 
     fn written(&mut self, at: u64, size: u64) {
         if self.has_surfaces(at, size) {
+            let gone = self.targets.range(at..at + size).map(|t| *t.0).chain(self.depths.range(at..at + size).copied());
+            gone.for_each(|at| self.moves.touch(at));
             self.targets.retain(|t, _| !(at..at + size).contains(t));
             self.depths.retain(|t| !(at..at + size).contains(t));
             self.send(Job::Written(at, size));
