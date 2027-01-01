@@ -1,10 +1,17 @@
 <div align="center">
+  <img src="docs/media/banner.png" alt="Renegade" width="100%">
+</div>
 
-<img src="docs/media/banner.png" alt="Renegade" width="100%">
-
-<img src="https://cdn.simpleicons.org/webgpu" width="200" align="right">
-
-# Renegade
+<table width="100%">
+  <tr>
+    <td width="100%" align="left">
+      <h2>Renegade</h2>
+    </td>
+    <td align="right">
+      <img src="https://cdn.simpleicons.org/webgpu" width="200">
+    </td>
+  </tr>
+</table>
 
 **A Nintendo Switch emulator written from scratch in Rust. Everything is high-level emulated, guest code is compiled while it
 runs, and all graphics go through WebGPU.**
