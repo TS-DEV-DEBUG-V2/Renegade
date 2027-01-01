@@ -2,13 +2,19 @@
   <img src="docs/media/banner.png" alt="Renegade" width="100%">
 </div>
 
-<h1 align="left">
-  <img src="docs/media/wgpu.png" width="200" align="right" alt="WebGPU">
-  Renegade
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="docs/media/githubcat.png" width="200" align="middle" alt="GitHub Cat">
-  <br clear="all">
-</h1>
+<table width="100%">
+  <tr>
+    <td width="280" align="left" valign="middle">
+      <h1>Renegade</h1>
+    </td>
+    <td width="280" align="center" valign="middle">
+      <img src="docs/media/githubcat.png" width="200">
+    </td>
+    <td width="280" align="right" valign="middle">
+      <img src="docs/media/wgpu.png" width="200">
+    </td>
+  </tr>
+</table>
 
 <div align="center">
 
