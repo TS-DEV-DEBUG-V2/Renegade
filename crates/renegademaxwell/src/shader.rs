@@ -39,6 +39,7 @@ use crate::render::{Compare, Format, Kind, Shape};
 
 mod compute;
 mod doubles;
+mod endless;
 mod feedback;
 mod gather;
 mod geometry;
@@ -294,7 +295,7 @@ fn translate_once(
         t.emit(format_args!("var back: array<u32, {MOST_CALLS}>; var depth = 0u;"));
     }
     if flow.goes_back {
-        t.emit(format_args!("loop {{"));
+        t.start_loop();
     }
     let mut sources: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (&start, block) in &flow.blocks {
