@@ -423,7 +423,12 @@ impl GpuRenderer {
     }
 
     fn create_target(&mut self, target: Target) {
-        let [width, height] = self.real_size([target.width, target.height]);
+        let size = self.real_size([target.width, target.height]);
+        self.create_target_of(target, size);
+    }
+
+    /// With a size that it may not keep.
+    fn create_target_of(&mut self, target: Target, [width, height]: [u32; 2]) {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
             size: extent(width, height),
@@ -1092,6 +1097,20 @@ impl Renderer for GpuRenderer {
             renegadelog::debug!(Gpu, "New texture {count}, {width}x{height}, {:?}, {} levels", key.format, key.levels);
         }
         self.textures.insert(key, Loaded::new(texture));
+    }
+
+    fn start(&mut self, target: Target, pixels: Vec<u8>) {
+        // What waits still goes to the old one.
+        self.flush();
+        // It gets its real size when something is drawn on it.
+        self.create_target_of(target, [target.width, target.height]);
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(target.width * target.format.bytes()),
+            rows_per_image: Some(target.height),
+        };
+        let texture = &self.targets[&target.at].texture;
+        self.queue.write_texture(texture.as_image_copy(), &pixels, layout, extent(target.width, target.height));
     }
 
     fn has_target(&self, at: u64) -> bool {

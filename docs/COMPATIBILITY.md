@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested with Renegade 1.0.2 on Windows 10, with a GeForce GTX 1660.
+Tested with Renegade 1.0.3 on Windows 10, with a GeForce GTX 1660.
 
 🟢 playable or does its job · 🟡 starts, but is incomplete, slow or not tested further · 🔴 does not start · ⚪ not tried yet
 
@@ -12,7 +12,7 @@ Tested with Renegade 1.0.2 on Windows 10, with a GeForce GTX 1660.
 | Balatro | 🟡 | The first commercial game to boot. Loads in about 15 seconds. Intro and main menu are drawn correctly, mostly at 60 FPS. Ingame works, too |
 | Super Mario Bros. Wonder | 🟡 | Title, choosing a character, and the first level, at 60 FPS with short stops while it loads. What comes later is not tested |
 | Super Mario Odyssey | 🟡 | Since 1.0.1. Title, films, and the start of the Cap Kingdom, at 48 to 59 FPS. The mode for two players and the Action Guide work. What comes later is not tested |
-| New Super Mario Bros. U Deluxe | 🟡 | Since 1.0.2. Menus and the story at the start, at 60 FPS. The first commercial game with 32-bit code. Levels are not tested yet |
+| New Super Mario Bros. U Deluxe | 🟡 | Since 1.0.2. Menus, the story at the start, the map, and the beginning of the first level, at 60 FPS. The first commercial game with 32-bit code. In 1.0.2, question blocks vanish when hit, which 1.0.3 fixes. What comes later is not tested |
 
 ## Homebrew
 

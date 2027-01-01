@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.3 - 2027-01-01
+
+A hotfix for things that were not there
+
+### Fixed
+
+- Question blocks in New Super Mario Bros. U Deluxe vanished when they were hit. They turn brown now, as they should. The game loads a
+  sheet of tiles and then draws the moving ones on it, but Renegade started with an empty sheet. Everything that is drawn on now starts
+  with what the game loaded there, in all games
+- The coin counters in Super Mario Odyssey could turn into striped squares, or other things that a game draws only once could be
+  missing, when the computer was busy. Renegade then leaves out pictures to keep the full speed, and took such things for
+  something that comes again in the next picture, as games use the same memory for both
+
 ## 1.0.2 - 2027-01-01
 
 New Super Mario Bros. U Deluxe, a Mii creator, smoother Super Mario Odyssey, and games that keep their full speed

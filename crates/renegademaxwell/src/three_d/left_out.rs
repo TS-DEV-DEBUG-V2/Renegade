@@ -34,11 +34,20 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{address, Host, Registers};
 
-/// The first target, the depth buffer, and which targets are used.
-type Key = (u64, u64, u32);
+/// The first target, the depth buffer, and which targets are used. Programs use the same memory for several things in one
+/// picture, and only some of them come again, so the sizes and formats count too.
+type Key = ([u64; 2], [u32; 7]);
 
 fn key(r: &Registers) -> Key {
-    (address(r, 0x200), address(r, 0x3f8), r[0x487])
+    ([address(r, 0x200), address(r, 0x3f8)], [r[0x487], r[0x202], r[0x203], r[0x204], r[0x3fa], r[0x48a], r[0x48b]])
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    /// How many pictures there had been when it was drawn on last.
+    last: u64,
+    /// How many times it was drawn on again soon after.
+    row: u32,
 }
 
 #[derive(Default)]
@@ -46,8 +55,8 @@ pub struct LeftOut {
     /// The number of the last picture that was drawn, and how many were.
     drawn: u64,
     count: u64,
-    /// How many there had been when each of them was drawn on last. Pictures often take turns with several.
-    known: FxHashMap<Key, u64>,
+    /// What was drawn on. Pictures often take turns with several.
+    known: FxHashMap<Key, Seen>,
     /// The last one that was put there, as most draws are where the one before was.
     last: Option<(Key, u64)>,
     /// What draws do here is also needed elsewhere.
@@ -56,6 +65,9 @@ pub struct LeftOut {
 
 /// So many pictures can take turns.
 const TURNS: u64 = 4;
+/// Something has to come again so many times before it is sure to come once more. Numbers on the screen are drawn when they
+/// change, which may happen a few times in a row.
+const SURE: u32 = 8;
 const MOST_KNOWN: usize = 4096;
 
 impl LeftOut {
@@ -64,7 +76,7 @@ impl LeftOut {
         let (picture, is_left_out) = host.picture();
         let key = key(r);
         if is_left_out {
-            return self.known.get(&key).is_some_and(|&last| self.count < last + TURNS) && !self.kept.contains(&key);
+            return self.known.get(&key).is_some_and(|s| s.row >= SURE && self.count < s.last + TURNS) && !self.kept.contains(&key);
         }
         if self.drawn != picture {
             (self.drawn, self.count) = (picture, self.count + 1);
@@ -75,7 +87,13 @@ impl LeftOut {
         }
         if self.last != Some((key, self.count)) {
             self.last = Some((key, self.count));
-            self.known.insert(key, self.count);
+            let seen = self.known.entry(key).or_insert(Seen { last: self.count, row: 0 });
+            let row = match self.count - seen.last {
+                0 => seen.row,
+                1..=TURNS => seen.row.saturating_add(1),
+                _ => 0,
+            };
+            *seen = Seen { last: self.count, row };
         }
         false
     }
@@ -107,24 +125,59 @@ mod tests {
         }
     }
 
+    fn on(target: u32) -> Vec<u32> {
+        let mut r = vec![0; 0x2000];
+        r[0x201] = target;
+        r
+    }
+
+    /// Draws on these in some pictures, and gives the number of the next one.
+    fn draw(all: &mut LeftOut, targets: &[Vec<u32>], pictures: std::ops::Range<u64>) -> u64 {
+        for picture in pictures.clone() {
+            for target in targets {
+                assert!(!all.leaves_out(target, &At(picture, false)));
+            }
+        }
+        pictures.end
+    }
+
     #[test]
     fn only_what_is_drawn_again_and_again_is_left_out() {
         let mut all = LeftOut::default();
-        let on = |target| {
-            let mut r = vec![0; 0x2000];
-            r[0x201] = target;
+        let next = draw(&mut all, &[on(1), on(2)], 1..12);
+        assert!(all.leaves_out(&on(1), &At(next, true)));
+        assert!(!all.leaves_out(&on(3), &At(next, true)), "new");
+        all.keep(&on(2));
+        assert!(!all.leaves_out(&on(2), &At(next, true)));
+        let next = draw(&mut all, &[on(4)], next + 1..next + 12);
+        assert!(!all.leaves_out(&on(1), &At(next, true)), "a long time ago");
+        assert!(all.leaves_out(&on(4), &At(next, true)));
+    }
+
+    #[test]
+    fn what_changes_now_and_then_is_drawn() {
+        let mut all = LeftOut::default();
+        let next = draw(&mut all, &[on(1)], 1..3);
+        assert!(!all.leaves_out(&on(1), &At(next, true)), "twice is not always");
+        // Pictures that take turns with three targets.
+        for picture in 10..40 {
+            assert!(!all.leaves_out(&on(10 + picture as u32 % 3), &At(picture, false)));
+        }
+        assert!((10..13).all(|target| all.leaves_out(&on(target), &At(40, true))));
+    }
+
+    #[test]
+    fn memory_that_is_used_for_something_else_is_drawn_on() {
+        let mut all = LeftOut::default();
+        let sized = |width, height, format| {
+            let mut r = on(1);
+            (r[0x202], r[0x203], r[0x204]) = (width, height, format);
             r
         };
-        assert!(!all.leaves_out(&on(1), &At(1, false)));
-        assert!(!all.leaves_out(&on(2), &At(1, false)));
-        assert!(all.leaves_out(&on(1), &At(2, true)));
-        assert!(!all.leaves_out(&on(3), &At(2, true)), "new");
-        all.keep(&on(2));
-        assert!(!all.leaves_out(&on(2), &At(2, true)));
-        for picture in 3..8 {
-            assert!(!all.leaves_out(&on(4), &At(picture, false)));
-        }
-        assert!(!all.leaves_out(&on(1), &At(8, true)), "a long time ago");
-        assert!(all.leaves_out(&on(4), &At(8, true)));
+        let usual = sized(1280, 720, 0xca);
+        let next = draw(&mut all, std::slice::from_ref(&usual), 1..12);
+        assert!(all.leaves_out(&usual, &At(next, true)));
+        assert!(!all.leaves_out(&sized(128, 128, 0xca), &At(next, true)));
+        assert!(!all.leaves_out(&sized(1280, 720, 0xd5), &At(next, true)));
     }
 }

@@ -73,6 +73,8 @@ pub trait Renderer {
     }
     /// Replaces what a texture holds.
     fn upload(&mut self, texture: TextureKey, data: &[u8]);
+    /// Makes a surface that starts with these pixels, which are in lines. Whatever was there is gone.
+    fn start(&mut self, _target: Target, _pixels: Vec<u8>) {}
     /// Whether something was drawn on the surface at this address.
     fn has_target(&self, at: u64) -> bool;
     /// What was drawn on the surface at this address, which may also be a depth buffer.

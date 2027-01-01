@@ -33,6 +33,8 @@ use renegaderender::{AheadRenderer, GpuRenderer};
 use renegademaxwell::render::Renderer;
 use renegademaxwell::{Channel, Entry, Host};
 
+#[path = "parts/begun.rs"]
+mod begun;
 #[path = "parts/copies.rs"]
 mod copies;
 #[path = "parts/counts.rs"]

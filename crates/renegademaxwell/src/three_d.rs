@@ -57,6 +57,7 @@ mod origins;
 mod mixed;
 mod patched;
 pub mod repeat;
+mod begun;
 mod packed;
 mod spread;
 mod sprites;
@@ -117,6 +118,7 @@ pub struct ThreeD {
     slots: slots::Slots,
     streams: streams::Streams,
     surfaces: surfaces::Surfaces,
+    begun: begun::Begun,
     feedback: feedback::Feedback,
     /// The list when textures were last looked at and the writes of the GPU until then, the hash of what they held, and what
     /// tells of writes since then.
@@ -206,6 +208,11 @@ impl ThreeD {
         };
         if area[2] == 0 || area[3] == 0 {
             return;
+        }
+        match target {
+            Some(target) if mask == 15 && area == [0, 0, size[0], size[1]] => self.start_empty(target),
+            Some(target) => self.start(r, host, index, layer, target),
+            None => {}
         }
         if let Some(renderer) = host.renderer() {
             renderer.clear(clear);
@@ -312,6 +319,13 @@ impl ThreeD {
         steps.retain(|s| area_of(s.size)[2..].iter().all(|&side| side != 0));
         if steps.is_empty() {
             return Ok(());
+        }
+        for step in &steps {
+            for (&index, target) in order.iter().zip(&step.targets) {
+                if let Some(target) = target {
+                    self.start(r, host, index, step.layer, *target);
+                }
+            }
         }
         let kinds: Vec<Option<Format>> = (0..steps[0].targets.len())
             .map(|i| steps.iter().find_map(|s| s.targets[i]).map(|t| t.format))

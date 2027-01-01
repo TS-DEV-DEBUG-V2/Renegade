@@ -59,7 +59,7 @@ only then Wonder.
 3. **Films**: a game that uses the console's video chip, as only test films were checked. Then JPEG pictures and old codecs.
 4. **Shaders**: video instructions, and the limits of tessellation above.
 5. **Services**: sound on Linux, and what else Wonder asks for.
-6. **Real games**: the levels of New Super Mario Bros. U Deluxe, updates, add-ons and all that was only checked with small tests so far.
+6. **Real games**: more of New Super Mario Bros. U Deluxe, updates, add-ons and all that was only checked with small tests so far.
 
 ## Other hosts
 

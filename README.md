@@ -137,9 +137,11 @@ Every game that newly starts in Renegade gets its place here.
 
 ### New Super Mario Bros. U Deluxe
 
-<img src="docs/media/mario-u.png" alt="An airship with a huge mechanical arm in front of the castle" width="85%">
+<sub>At 60 FPS. The first game with 32-bit code.</sub>
 
-<sub>The story at the start, at 60 FPS. The first game with 32-bit code.</sub>
+| The story at the start | The first level |
+| :---: | :---: |
+| <img src="docs/media/mario-u.png" alt="An airship with a huge mechanical arm in front of the castle"> | <img src="docs/media/mario-u-level.png" alt="Mario below two question blocks, one of them used"> |
 
 ### Balatro
 
@@ -273,7 +275,7 @@ Every game that newly starts in Renegade gets its place here.
 | **DevilutionX, ftpd-classic, ftpsrv** | 🟡 Starts | They show their first screen |
 | **Super Mario Bros. Wonder** | 🟡 In game | Title, choosing a character, and the first level, at 60 FPS. What comes later is not tested |
 | **Super Mario Odyssey** | 🟡 In game | Title, films, and the start of the Cap Kingdom, at 48 to 59 FPS. The Switch has 60. The mode for two players works. What comes later is not tested |
-| **New Super Mario Bros. U Deluxe** | 🟡 Starts | Menus and the story at the start, at 60 FPS. The first commercial game with 32-bit code. Levels are not tested yet |
+| **New Super Mario Bros. U Deluxe** | 🟡 In game | Menus, the story at the start, the map, and the beginning of the first level, at 60 FPS. The first commercial game with 32-bit code. What comes later is not tested |
 
 More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, also about things that do **not** run.
 
@@ -537,7 +539,7 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.2:
+Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.3:
 
 | | Speed |
 | --- | --- |
@@ -545,7 +547,7 @@ Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 
 | Pokémon Violet, open world near the start, 1,850 draws a frame | 28 to 30 FPS, with little room for more. Less for moments when something new appears |
 | Pokémon Violet, the same with DirectX 12 | 30 FPS in the village, 25 to 29 in the open world |
 | Super Mario Odyssey, walking through the Cap Kingdom | 48 FPS in the open field, up to 59 elsewhere. The Switch has 60 |
-| New Super Mario Bros. U Deluxe, story | 60 FPS |
+| New Super Mario Bros. U Deluxe, story and first level | 60 FPS |
 | Pokémon Violet, bedroom, 366 draws a frame | about 40 FPS, about 33 at 2x resolution. The Switch has 30 |
 | Super Mario Bros. Wonder, first level | 60 FPS, with short stops while it loads |
 | Pokémon Violet, films | 45 to 50 FPS |

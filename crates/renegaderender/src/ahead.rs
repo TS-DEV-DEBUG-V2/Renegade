@@ -70,6 +70,7 @@ enum Job {
     /// Hands over which groups of draws were seen.
     Counts,
     Upload(TextureKey, Vec<u8>),
+    Start(Target, Vec<u8>),
     Compose(TextureKey, Vec<Part>),
     Written(u64, u64),
     Image(u64, Promise),
@@ -186,6 +187,7 @@ fn run(mut renderer: GpuRenderer, jobs: Receiver<Vec<Job>>, counts: Sender<Vec<(
                 }
             }
             Job::Upload(key, data) => renderer.upload(key, &data),
+            Job::Start(target, pixels) => renderer.start(target, pixels),
             Job::Compose(key, parts) => renderer.compose(key, &parts),
             Job::Written(at, size) => renderer.written(at, size),
             Job::Image(at, promise) => {
@@ -290,6 +292,11 @@ impl Renderer for AheadRenderer {
 
     fn upload(&mut self, texture: TextureKey, data: &[u8]) {
         self.send(Job::Upload(texture, data.to_vec()));
+    }
+
+    fn start(&mut self, target: Target, pixels: Vec<u8>) {
+        self.drawn([target], None);
+        self.send(Job::Start(target, pixels));
     }
 
     fn has_target(&self, at: u64) -> bool {
