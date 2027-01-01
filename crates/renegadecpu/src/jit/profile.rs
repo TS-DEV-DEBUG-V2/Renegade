@@ -30,8 +30,9 @@
 //! Counts the instructions that compiled code hands to the interpreter, to find what needs a fast path.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub static BLOCKS: AtomicU64 = AtomicU64::new(0);
@@ -108,17 +109,25 @@ impl Drop for Timer {
     }
 }
 
+/// What all threads have counted so far, a few less than there were.
+static ALL: Mutex<BTreeMap<u32, (u64, u32)>> = Mutex::new(BTreeMap::new());
+
 fn count(word: u32) -> u64 {
+    const TOGETHER: u64 = 1024;
     COUNTS.with_borrow_mut(|c| {
         let entry = c.entry(operation(word)).or_insert((0, word));
         entry.0 += 1;
+        if entry.0 % TOGETHER == 0 {
+            ALL.lock().unwrap().entry(operation(word)).or_insert((0, word)).0 += TOGETHER;
+        }
         entry.0
     })
 }
 
 pub fn print(time: Duration) {
     print_hot();
-    COUNTS.with_borrow(|c| {
+    {
+        let c = ALL.lock().unwrap();
         let mut all: Vec<_> = c.values().copied().collect();
         all.sort_unstable_by(|a, b| b.cmp(a));
         let total: u64 = all.iter().map(|a| a.0).sum();
@@ -132,7 +141,7 @@ pub fn print(time: Duration) {
         for (count, word) in all.into_iter().take(45) {
             println!("{:5.1}%  {word:08x}", count as f64 * 100.0 / total as f64);
         }
-    });
+    }
 }
 
 /// Looks at where all threads of this program are, some hundred times a second.

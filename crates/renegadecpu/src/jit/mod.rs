@@ -55,7 +55,9 @@ mod ordered;
 mod shared;
 mod small;
 mod structures;
+mod sums;
 mod vector;
+mod wide;
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};

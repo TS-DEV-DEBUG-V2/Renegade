@@ -47,8 +47,8 @@ pub(super) struct Finished {
     file: Option<PathBuf>,
     /// Pipelines that are not in the file yet.
     new: AtomicUsize,
-    /// Only one thread writes.
-    writing: Mutex<()>,
+    /// The hash of what is in the file. Only one thread writes.
+    written: Mutex<Option<u64>>,
 }
 
 fn sum(data: &[u8]) -> u64 {
@@ -78,13 +78,14 @@ impl Finished {
     pub fn open(device: &wgpu::Device, programs: Option<&Path>) -> Finished {
         let file = programs.map(|p| PathBuf::from(format!("{}.{ENDING}", p.display())));
         let can = device.features().contains(wgpu::Features::PIPELINE_CACHE);
-        let cache = file.as_ref().filter(|_| can).map(|file| {
-            let data = read(file);
+        let data = file.as_ref().filter(|_| can).and_then(|file| read(file));
+        let written = Mutex::new(data.as_deref().map(sum));
+        let cache = file.as_ref().filter(|_| can).map(|_| {
             let label = Some("finished");
             // SAFETY: the sum shows that the data is what the driver gave before, and it is made anew if it does not fit.
             unsafe { device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label, data: data.as_deref(), fallback: true }) }
         });
-        Finished { cache, file, new: AtomicUsize::new(0), writing: Mutex::new(()) }
+        Finished { cache, file, new: AtomicUsize::new(0), written }
     }
 
     /// Counts a pipeline that was built.
@@ -95,14 +96,23 @@ impl Finished {
     /// Writes the file if at least `least` pipelines are new.
     pub fn keep(&self, least: usize) {
         let (Some(cache), Some(file)) = (&self.cache, &self.file) else { return };
-        let Ok(_writing) = self.writing.try_lock() else { return };
+        let Ok(mut written) = self.written.try_lock() else { return };
         if self.new.load(Ordering::Relaxed) < least.max(1) {
             return;
         }
         self.new.store(0, Ordering::Relaxed);
+        let start = std::time::Instant::now();
         let Some(data) = cache.get_data() else { return };
+        // Those that came out of the file count as new too.
+        let now = Some(sum(&data));
+        if *written == now {
+            return renegadelog::debug!(Gpu, "All finished pipelines are in the file already");
+        }
         match write(file, &data) {
-            Ok(()) => renegadelog::debug!(Gpu, "Kept {} KB of finished pipelines", data.len() / 1024),
+            Ok(()) => {
+                *written = now;
+                renegadelog::debug!(Gpu, "Kept {} KB of finished pipelines in {} ms", data.len() / 1024, start.elapsed().as_millis());
+            }
             Err(error) => renegadelog::warn!(Gpu, "Finished pipelines cannot be kept: {error}"),
         }
     }

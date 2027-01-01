@@ -198,3 +198,13 @@ fn memory_through_the_window() {
 fn memory_through_page_tables() {
     compare(&MEMORY, false);
 }
+
+#[test]
+fn sums_and_comparisons_with_zero() {
+    let mut groups = vec![(0xbfe0_fc00, 0x0e20_bc00), (0xffff_fc00, 0x4eb1_b800), (0xffa0_fc00, 0x7ea0_d400), (0xbf80_fc00, 0x0f00_fc00)];
+    for op in [0x0ea0_c800, 0x2ea0_c800, 0x0ea0_d800, 0x2ea0_d800, 0x0ea0_e800] {
+        groups.push((0xbfbf_fc00, op));
+    }
+    compare_with(&groups, true, real);
+    compare(&groups, true);
+}

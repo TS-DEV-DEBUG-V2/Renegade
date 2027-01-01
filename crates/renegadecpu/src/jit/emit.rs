@@ -56,9 +56,9 @@ pub(super) const FLAG_Z: i32 = (offset_of!(Cpu, flags) + offset_of!(Flags, z)) a
 pub(super) const FLAG_C: i32 = (offset_of!(Cpu, flags) + offset_of!(Flags, c)) as i32;
 pub(super) const FLAG_V: i32 = (offset_of!(Cpu, flags) + offset_of!(Flags, v)) as i32;
 
-const EXCLUSIVE_AT: i32 = (offset_of!(Cpu, exclusive) + offset_of!(Exclusive, at)) as i32;
-const EXCLUSIVE_BYTES: i32 = (offset_of!(Cpu, exclusive) + offset_of!(Exclusive, bytes)) as i32;
-const EXCLUSIVE_VALUE: i32 = (offset_of!(Cpu, exclusive) + offset_of!(Exclusive, value)) as i32;
+pub(super) const EXCLUSIVE_AT: i32 = (offset_of!(Cpu, exclusive) + offset_of!(Exclusive, at)) as i32;
+pub(super) const EXCLUSIVE_BYTES: i32 = (offset_of!(Cpu, exclusive) + offset_of!(Exclusive, bytes)) as i32;
+pub(super) const EXCLUSIVE_VALUE: i32 = (offset_of!(Cpu, exclusive) + offset_of!(Exclusive, value)) as i32;
 
 fn x(guest: u8) -> i32 {
     offset_of!(Cpu, x) as i32 + guest as i32 * 8
@@ -188,7 +188,7 @@ pub(super) struct Block {
     /// How far each guest register can be outside of the guest's addresses. `UNCHECKED` if nothing is known.
     pub(super) near: [i32; 32],
     pub(super) common: Common,
-    sites: Vec<(u64, u64)>,
+    pub(super) sites: Vec<(u64, u64)>,
     slow_paths: Vec<SlowPath>,
     pub(super) cold: Vec<Cold>,
     side_exits: Vec<SideExit>,
@@ -391,7 +391,7 @@ fn pass(
                 let fast = match *inst {
                     Inst::Float(w) => b.vector(w, here),
                     Inst::ZeroCacheLine { rt } => b.clear_line(rt, word, here),
-                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here) || b.ordered(inst, word, here) || b.swapped_parts(inst) || b.status(inst),
+                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here) || b.exclusive_pair(inst, word, here) || b.ordered(inst, word, here) || b.swapped_parts(inst) || b.status(inst),
                 };
                 if !fast {
                     b.fallback(word, here);
@@ -1462,7 +1462,7 @@ impl Block {
         true
     }
 
-    fn store_const(&mut self, at: i32, value: i32) {
+    pub(super) fn store_const(&mut self, at: i32, value: i32) {
         self.a.rm(true, &[0xc7], 0, RBX, at);
         self.a.code.extend_from_slice(&value.to_le_bytes());
     }

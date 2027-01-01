@@ -33,7 +33,7 @@ use super::asm::RSP;
 use super::emit::{Block, HostFlags};
 use crate::decode::{Addr, Inst};
 
-const LOCK: u8 = 0xf0;
+pub(super) const LOCK: u8 = 0xf0;
 
 impl Block {
     /// Barriers, and stores that are one. `false` if it is something else.

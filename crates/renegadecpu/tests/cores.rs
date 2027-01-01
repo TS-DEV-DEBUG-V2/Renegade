@@ -99,6 +99,30 @@ fn exclusive_stores_never_lose_anything() {
     }
 }
 
+/// Both halves change together, with the address and the values in different registers of the host.
+#[test]
+fn exclusive_pairs_never_lose_anything() {
+    const ROUNDS: u64 = 200_000;
+    for [base, one, two, status] in [[0, 1, 2, 4], [2, 0, 1, 4], [4, 2, 0, 1], [1, 4, 2, 0]] {
+        let code = [
+            0xc87f_8000 | two << 10 | base << 5 | one,               // ldaxp one, two, [base]
+            0x9100_0400 | one << 5 | one,                            // add one, one, #1
+            0x9100_0c00 | two << 5 | two,                            // add two, two, #3
+            0xc820_8000 | status << 16 | two << 10 | base << 5 | one, // stlxp status, one, two, [base]
+            0x35ff_ff80 | status,                                    // cbnz status, ldaxp
+            0xf100_0463,                                             // subs x3, x3, #1
+            0x54ff_ff41,                                             // b.ne ldaxp
+            0xd400_0001,                                             // svc #0
+        ];
+        for windowed in [true, false] {
+            let mem = memory(windowed, &code);
+            run(&mem, &vec![vec![(base as usize, DATA), (3, ROUNDS)]; 4]);
+            let halves = [DATA, DATA + 8].map(|at| u64::from_le_bytes(mem.read(at).unwrap()));
+            assert_eq!(halves, [4 * ROUNDS, 12 * ROUNDS], "window: {windowed}, {code:x?}");
+        }
+    }
+}
+
 /// Peterson's lock only works if each core sees the other's writes in time.
 #[test]
 fn ordered_accesses_are_in_order() {

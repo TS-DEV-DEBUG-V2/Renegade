@@ -230,7 +230,7 @@ impl Block {
         }
     }
 
-    fn without_signs(&mut self, xmm: u8, double: bool) {
+    pub(super) fn without_signs(&mut self, xmm: u8, double: bool) {
         for kind in [6, 2] {
             // Shifts one bit to the left and back.
             self.op(&[0x0f, if double { 0x73 } else { 0x72 }], kind, xmm);

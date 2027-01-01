@@ -135,7 +135,7 @@ impl Block {
             return true;
         }
         self.flags = before;
-        self.lanes(w) || self.more_vectors(w, pc) || self.convert(w, pc) || self.structures(w, pc) || self.interleaved(w, pc)
+        self.lanes(w) || self.more_vectors(w, pc) || self.convert(w, pc) || self.structures(w, pc) || self.interleaved(w, pc) || self.sums(w, pc)
     }
 
     // Moving values. None of these change the host flags.
