@@ -13,6 +13,8 @@
   </tr>
 </table>
 
+<div align="center">
+
 **A Nintendo Switch emulator written from scratch in Rust. Everything is high-level emulated, guest code is compiled while it
 runs, and all graphics go through WebGPU.**
 
