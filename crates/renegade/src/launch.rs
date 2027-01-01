@@ -69,6 +69,8 @@ pub struct Launcher {
     /// Who can play, the one who does first.
     pub users: Vec<User>,
     pub miis: Vec<renegadekernel::Mii>,
+    /// Gets them when a program changed some.
+    pub tell_miis: Option<renegadekernel::MiiListener>,
 }
 
 impl Launcher {
@@ -89,7 +91,7 @@ impl Launcher {
         let parts: Vec<_> = inside.iter().map(|p| p.to_string_lossy()).collect();
         let home = format!("{CARD}{}", parts.join("/"));
         let builder = gpu.as_ref().map(|g| Builder::open(g.device.clone(), &data::cache("shaders", &path)));
-        Ok(Launcher { engine, path, card, home, at_home: true, gpu, builder, sound, network, users: Accounts::default().users(), miis: Vec::new() })
+        Ok(Launcher { engine, path, card, home, at_home: true, gpu, builder, sound, network, users: Accounts::default().users(), miis: Vec::new(), tell_miis: None })
     }
 
     /// Makes ready what is known from earlier. Tells how many shaders of how many are done, and stops on `false`.
@@ -124,6 +126,7 @@ impl Launcher {
 
     /// The program to run once `p` has ended: the one it asked for, or the first one again after that.
     pub fn after(&mut self, p: &Process, end: &End) -> Result<Option<Process>> {
+        self.miis = p.miis().to_vec();
         if *end != End::Exited || self.is_game() {
             return Ok(None);
         }
@@ -166,6 +169,9 @@ impl Launcher {
         }
         process.set_users(self.users.clone());
         process.set_miis(self.miis.clone());
+        if let Some(tell) = self.tell_miis.clone() {
+            process.on_miis(tell);
+        }
         process.set_network(self.network);
         if let Some(sound) = &self.sound {
             process.set_speaker(sound.speaker());

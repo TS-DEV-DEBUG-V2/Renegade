@@ -35,7 +35,13 @@ use crate::ipc::{Reply, Request, UNKNOWN_COMMAND};
 use crate::svc::result;
 use crate::Process;
 
+mod changes;
+mod stored;
+
 type Answer = Result<(), u32>;
+
+const NOT_UPDATED: u32 = 126 | 3 << 9;
+const NOT_FOUND: u32 = 126 | 4 << 9;
 
 const SIZE: usize = 0x58;
 /// Where the looks start, after the number and the name.
@@ -87,8 +93,13 @@ pub struct Mii {
 }
 
 impl Mii {
-    /// One with usual looks.
-    pub fn new(id: [u8; 16], name: &str) -> Mii {
+    /// One with usual looks. Programs refuse those whose number is not marked as a UUID, and some then stop, so it gets
+    /// the marks if it has none.
+    pub fn new(mut id: [u8; 16], name: &str) -> Mii {
+        if id[8] >> 6 != 2 {
+            id[6] = id[6] & 0x0f | 0x40;
+            id[8] = id[8] & 0x3f | 0x80;
+        }
         Mii { id, name: name.into(), look: LIMITS.map(|l| l.1) }
     }
 
@@ -152,8 +163,6 @@ pub fn run(_: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
 }
 
 fn database(p: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
-    const NOT_UPDATED: u32 = 126 | 3 << 9;
-    const NOT_FOUND: u32 = 126 | 4 << 9;
     /// Of the places to look at: what the user made.
     const MADE: u32 = 1;
     let miis = &p.system.miis;
@@ -162,14 +171,15 @@ fn database(p: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
         0 | 20 => reply.u8(0),
         1 => reply.u8((miis.len() >= MOST) as u8),
         2 => reply.u32(if request.u32(0) & MADE != 0 { miis.len() as u32 } else { 0 }),
-        // All of them, with and without where they are from, which is 0.
-        3 | 4 => {
+        // All of them, with and without where they are from, which is 0. The last two have the system's own form.
+        3 | 4 | 8 | 9 => {
             let (at, room) = request.output(0);
-            let each = if request.command == 3 { SIZE + 4 } else { SIZE };
+            let is_stored = request.command > 4;
+            let each = if is_stored { stored::STORED } else { SIZE } + if matches!(request.command, 3 | 8) { 4 } else { 0 };
             let is_wanted = request.u32(0) & MADE != 0;
             let mut list = Vec::new();
             for mii in miis.iter().take(if is_wanted { room as usize / each } else { 0 }) {
-                list.extend_from_slice(&mii.bytes());
+                if is_stored { list.extend_from_slice(&mii.stored()) } else { list.extend_from_slice(&mii.bytes()) }
                 list.resize(list.len().next_multiple_of(each), 0);
             }
             p.mem.write_bytes(at, &list).map_err(|_| result::INVALID_ADDRESS)?;
@@ -185,15 +195,13 @@ fn database(p: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
             reply.bytes(&now);
         }
         6 | 7 => reply.bytes(&usual().bytes()),
-        // The same in forms that only the system itself uses.
-        8 | 9 => reply.u32(0),
         21 => {
             let id = request.data.get(..16).ok_or(NOT_FOUND)?;
             reply.u32(miis.iter().position(|m| m.id[..] == *id).ok_or(NOT_FOUND)? as u32);
         }
-        10 | 24 | 25 => return Err(NOT_FOUND),
-        11..=19 | 22 => {}
-        _ => return Err(UNKNOWN_COMMAND),
+        // Two that only damage it for tests, and the version that the program knows.
+        15 | 16 | 22 => {}
+        _ => return changes::run(p, request, reply),
     }
     Ok(())
 }
@@ -208,6 +216,14 @@ mod tests {
         assert!(wild.look.iter().zip(LIMITS).all(|(&v, l)| v == l.2));
         assert_eq!(Mii::new([1; 16], "x").with(&[]), Mii::new([1; 16], "x"));
         assert!(LIMITS.iter().all(|l| l.0 <= l.1 && l.1 <= l.2));
+    }
+
+    #[test]
+    fn numbers_are_ones_that_programs_accept() {
+        for id in [[0; 16], [255; 16], *b"Renegade Mii 001"] {
+            let bytes = Mii::new(id, "x").bytes();
+            assert_eq!((bytes[6] >> 4, bytes[8] >> 6), (4, 2));
+        }
     }
 
     #[test]

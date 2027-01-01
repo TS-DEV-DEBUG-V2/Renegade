@@ -242,7 +242,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
         if gpu.is_none() {
             renegadelog::error!(Gpu, "There is no usable GPU, so nothing in 3D will show");
         }
-        let launcher = Launcher::new(path.ok_or(USAGE)?, card, engine, sound, network, gpu)?;
+        let mut launcher = Launcher::new(path.ok_or(USAGE)?, card, engine, sound, network, gpu)?;
+        launcher.miis = figures::miis(&Saved::load().settings.figures);
         return match run_script(launcher, Script { file, length, presses, every, remote, resolutions, states })? {
             Some((end, text)) if end != End::Exited => Err(format!("Stopped: {text}").into()),
             _ => goodbye(),

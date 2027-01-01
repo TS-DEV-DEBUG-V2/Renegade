@@ -145,10 +145,10 @@ fn picture_of_the_mii_creator() {
     let (mut creator, mut pictures) = (super::figures::Creator::default(), super::accounts::Pictures::default());
     let mut settings = crate::settings::Settings::default();
     let looks: [(&str, &[(usize, u8)]); 4] = [
-        ("Sol", &[(6, 1), (10, 12), (11, 6), (13, 5), (14, 13), (30, 1), (0, 5)]),
-        ("Florian", &[(10, 36), (11, 1), (7, 2), (30, 2), (0, 4)]),
-        ("Ada", &[(10, 14), (11, 2), (13, 4), (40, 1), (0, 7)]),
-        ("Bo", &[(10, 35), (11, 7), (7, 4), (30, 1), (36, 3), (0, 2)]),
+        ("Nova", &[(0, 8), (1, 1), (7, 0), (10, 16), (11, 2), (13, 5), (14, 13), (30, 2), (31, 21), (9, 1)]),
+        ("Theo", &[(0, 3), (7, 2), (10, 34), (11, 0), (13, 4), (37, 3), (36, 0), (30, 23)]),
+        ("Rosa", &[(0, 1), (1, 1), (7, 4), (10, 15), (11, 1), (13, 5), (30, 1), (40, 1), (41, 15)]),
+        ("Kai", &[(0, 6), (7, 1), (10, 38), (11, 6), (13, 2), (14, 12), (30, 6)]),
     ];
     for (name, parts) in looks {
         let mut figure = Figure { name: name.into(), ..Figure::new() };

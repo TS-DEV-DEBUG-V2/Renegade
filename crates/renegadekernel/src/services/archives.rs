@@ -28,9 +28,9 @@
 // ==================================================================================================
 
 //! Data that belongs to the system. Programs open some of it themselves. None of the console's own is here or needed:
-//! what programs ask for is made here, with nothing in it that would stop them.
+//! what programs ask for is made here.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use renegadeloader::data::Data;
 
@@ -44,7 +44,11 @@ const FACES: u64 = 0x0100_0000_0000_0802;
 pub fn archive(id: u64) -> Option<Arc<Data>> {
     match id {
         WORDS => Some(Arc::new(Data::made(words()))),
-        FACES => Some(Arc::new(Data::made(faces()))),
+        FACES => {
+            // It takes a moment, and games may open it more than once.
+            static MADE: OnceLock<Arc<Data>> = OnceLock::new();
+            Some(MADE.get_or_init(|| Arc::new(Data::made(super::looks::files()))).clone())
+        }
         _ => None,
     }
 }
@@ -79,19 +83,6 @@ fn words() -> Vec<(String, Vec<u8>)> {
     files
 }
 
-/// Pictures and shapes for faces, in two qualities. There are none of either in them, which their starts say.
-fn faces() -> Vec<(String, Vec<u8>)> {
-    const SIZE: usize = 0x400;
-    let nothing = |kind: &[u8; 4]| {
-        let mut file = [&kind[..], &1u32.to_le_bytes()].concat();
-        file.resize(SIZE, 0);
-        file
-    };
-    let pictures = ["LowLinear", "LowSRGB", "MidLinear", "MidSRGB"].map(|name| (format!("NXTexture{name}.dat"), nothing(b"NFTR")));
-    let shapes = ["High", "Mid"].map(|name| (format!("Shape{name}.dat"), nothing(b"NFSR")));
-    pictures.into_iter().chain(shapes).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,7 +91,7 @@ mod tests {
     fn archives_are_there() {
         assert!(archive(WORDS).is_some_and(|data| data.size() > 51 * 0x400) && archive(1).is_none());
         assert_eq!(words().len(), 17 * 3 + 1);
-        assert!(archive(FACES).is_some() && faces().iter().all(|f| f.1.starts_with(if f.0.starts_with("Shape") { b"NFSR\x01" } else { b"NFTR\x01" })));
+        assert!(archive(FACES).is_some_and(|data| data.size() > 1 << 20));
         // As other programs write it.
         let known = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff, 1, 3, 0, 0xfc, 0xff, b'a', b'b', b'c', 0xc2, 0x41, 0x24, 0x35, 3, 0, 0, 0];
         assert_eq!(gzip(b"abc"), known);

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.4 - 2027-01-01
+
+Miis in games, and in 3D in the launcher
+
+### Added
+
+- **Games show Miis:** heads, hair, noses, glasses and painted faces, with shapes and textures that Renegade makes itself. Nothing of
+  them comes from the console. Tried with New Super Mario Bros. U Deluxe
+- **The Mii creator shows your Mii in 3D.** Drag to turn it, and click to see all of it
+- Homebrew can import and export Miis, as MiiPort does, and the launcher keeps what it changed
+
+### Fixed
+
+- Many Miis were refused by games, as their numbers did not look like those of a console
+- Transparency that a game sets on its own is no longer ignored. Parts that are painted onto each other could become black
+
 ## 1.0.3 - 2027-01-01
 
 A hotfix for things that were not there

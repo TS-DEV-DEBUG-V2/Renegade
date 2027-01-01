@@ -1508,13 +1508,14 @@ fn blend(r: &Registers, index: usize) -> Result<Option<(BlendPart, BlendPart)>, 
         return Ok(None);
     }
     // One setting for all targets, or one for each.
-    let [separate, op, src, dst, op_a, src_a, dst_a] = if r[0x4b9] & 1 == 0 {
-        [0x4cf, 0x4d0, 0x4d1, 0x4d2, 0x4d3, 0x4d4, 0x4d6].map(|i| r[i])
+    let [op, src, dst, op_a, src_a, dst_a] = if r[0x4b9] & 1 == 0 {
+        [0x4d0, 0x4d1, 0x4d2, 0x4d3, 0x4d4, 0x4d6].map(|i| r[i])
     } else {
-        std::array::from_fn(|i| r[0x780 + index * 8 + i])
+        std::array::from_fn(|i| r[0x781 + index * 8 + i])
     };
     let color = (operation(op)?, factor(src)?, factor(dst)?);
-    let alpha = if separate & 1 != 0 { (operation(op_a)?, factor(src_a)?, factor(dst_a)?) } else { color };
+    // There is a switch for whether alpha has its own, but drivers leave it off and still count on what they set here.
+    let alpha = if op_a != 0 { (operation(op_a)?, factor(src_a)?, factor(dst_a)?) } else { color };
     Ok(Some((color, alpha)))
 }
 
@@ -1531,6 +1532,21 @@ mod tests {
         assert_eq!(assemble(2, &v, None).unwrap().1, [0, 1, 1, 2, 2, 3, 3, 0]);
         assert_eq!(assemble(3, &[0, 1, 9, 2, 3], Some(9)).unwrap().1, [0, 1, 2, 3]);
         assert_eq!(assemble(6, &[], None).unwrap().1, []);
+    }
+
+    #[test]
+    fn alpha_blends_on_its_own() {
+        let mut r = vec![0; 0xe00];
+        // The second target, with its own settings: color as usual, and nothing becomes of alpha.
+        (r[0x4d9], r[0x4b9]) = (1, 1);
+        r[0x789..0x78f].copy_from_slice(&[1, 5, 6, 1, 1, 1]);
+        let (color, alpha) = blend(&r, 1).unwrap().unwrap();
+        assert_eq!(color, (Operation::Add, Factor::SourceAlpha, Factor::OneMinusSourceAlpha));
+        assert_eq!(alpha, (Operation::Add, Factor::Zero, Factor::Zero));
+        // Without an operation of its own, it goes with the color.
+        r[0x78c] = 0;
+        assert_eq!(blend(&r, 1).unwrap().unwrap().1, color);
+        assert!(blend(&r, 0).unwrap().is_none());
     }
 
     #[test]

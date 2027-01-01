@@ -109,6 +109,8 @@ enum Event {
     SaveIsDone(String),
     /// The user's own frame generation is ready, or does not work.
     Lossless,
+    /// The program changed the Miis, which are these now.
+    Miis(Vec<renegadekernel::Mii>),
     /// A picture for the account with this number.
     Picture(String, PathBuf),
 }
@@ -209,6 +211,7 @@ fn run_console(
         }
         if link.restart.swap(false, Ordering::Relaxed) {
             renegadelog::info!(App, "Restarting");
+            launcher.miis = p.miis().to_vec();
             launcher.go_home();
             slot.forget();
             (p, shown) = (launcher.first()?, 0);
@@ -503,6 +506,8 @@ impl App {
             let end = end.and_then(|mut launcher| {
                 launcher.users = accounts.users();
                 launcher.miis = miis;
+                let changed = proxy.clone();
+                launcher.tell_miis = Some(Arc::new(move |all| drop(changed.send_event(Event::Miis(all.to_vec())))));
                 run_console(launcher, &console, pads, tell)
             }).map_err(|e| e.to_string());
             let _ = proxy.send_event(Event::Ended(number, end));
@@ -1236,6 +1241,10 @@ impl ApplicationHandler<Event> for App {
                 if self.game.as_ref().is_some_and(|g| g.number == number) {
                     self.ended(events, end);
                 }
+            }
+            Event::Miis(all) => {
+                figures::take(&mut self.saved.settings.figures, &all);
+                self.saved.save();
             }
             Event::Lossless => {
                 if let (Some(screen), Some(lossless)) = (&mut self.screen, lossless::ready()) {

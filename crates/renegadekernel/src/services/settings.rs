@@ -85,6 +85,8 @@ pub fn system(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(
         }
         // The light theme.
         23 => reply.u32(0),
+        // The console's number for Miis that are made on it. All of ours have 0.
+        90 => reply.bytes(&[0; 16]),
         _ => return Err(UNKNOWN_COMMAND),
     }
     Ok(())

@@ -36,6 +36,7 @@ use renegadekernel::{Mii, MiiPart as Part, LONGEST_MII_NAME, MOST_MIIS};
 
 use super::accounts::{card, Pictures};
 use super::face;
+use super::statue::{Statue, View};
 use super::theme::{self, DIM};
 use crate::accounts::SIZE;
 use crate::figures::Figure;
@@ -132,46 +133,115 @@ fn surprises() -> Vec<(Part, Vec<u8>)> {
     all
 }
 
+/// The large figure that can be turned.
+struct Stage {
+    id: String,
+    look: Vec<u8>,
+    statue: Statue,
+    /// How it was drawn last.
+    view: View,
+    texture: TextureHandle,
+}
+
+fn shown(figure: &Figure) -> Mii {
+    figure.mii().unwrap_or_else(|| Mii::new([1; 16], ""))
+}
+
 #[derive(Default)]
 pub struct Creator {
     chosen: usize,
     group: Group,
     /// Pictures of figures, and what they looked like then.
     drawn: HashMap<String, (Vec<u8>, TextureHandle)>,
+    /// How many of them were drawn in this frame.
+    fresh: usize,
+    stage: Option<Stage>,
+    view: Option<View>,
+    /// Whether the whole figure is seen, and not only its head.
+    is_whole: bool,
     /// What became of the last wish.
     note: String,
 }
 
 impl Creator {
     fn paint(&mut self, ui: &Ui, figure: &Figure, rect: Rect) {
-        let texture = self.texture(ui.ctx(), figure);
+        let Some(texture) = self.texture(ui.ctx(), figure) else { return };
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        // Round on a card, and a square with soft corners where it is large.
-        let radius = CornerRadius::same(if rect.width() > 128.0 { 28 } else { (rect.width() / 2.0) as u8 });
+        let radius = CornerRadius::same((rect.width() / 2.0) as u8);
         ui.painter().add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, whole));
     }
 
-    fn texture(&mut self, context: &Context, figure: &Figure) -> egui::TextureId {
-        if let Some((_, texture)) = self.drawn.get(&figure.id).filter(|d| d.0 == figure.look) {
-            return texture.id();
+    /// The picture for a card. Only one is drawn in a frame, so that many of them do not stop everything, and until its
+    /// turn comes, a figure keeps the picture that it had.
+    fn texture(&mut self, context: &Context, figure: &Figure) -> Option<egui::TextureId> {
+        const SIDE: u32 = 128;
+        let old = self.drawn.get(&figure.id);
+        let is_wrong = old.is_none_or(|d| d.0 != figure.look);
+        if is_wrong && self.fresh > 0 {
+            context.request_repaint();
         }
-        let mii = figure.mii().unwrap_or_else(|| Mii::new([1; 16], ""));
-        let image = ColorImage::from_rgb([SIZE as usize; 2], face::draw(&mii).as_raw());
+        if !is_wrong || self.fresh > 0 {
+            return old.map(|d| d.1.id());
+        }
+        self.fresh += 1;
+        let image = ColorImage::from_rgb([SIDE as usize; 2], Statue::new(&shown(figure)).face(SIDE).as_raw());
         let texture = context.load_texture(format!("figure {}", figure.id), image, TextureOptions::LINEAR);
         let id = texture.id();
         self.drawn.insert(figure.id.clone(), (figure.look.clone(), texture));
-        id
+        Some(id)
+    }
+
+    /// The large figure, which the mouse turns.
+    fn turntable(&mut self, ui: &mut Ui, figure: &Figure, side: f32) {
+        const PER_POINT: f32 = 0.012;
+        let (rect, answer) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
+        // From a bit to the side, so that one sees that it is not flat.
+        let mut view = self.view.unwrap_or(View { turn: 0.35, tilt: 0.06, far: 0.0 });
+        let way = answer.drag_delta();
+        view.turn = (view.turn + way.x * PER_POINT) % std::f32::consts::TAU;
+        view.tilt = (view.tilt + way.y * PER_POINT).clamp(-0.5, 0.9);
+        if answer.clicked() {
+            self.is_whole = !self.is_whole;
+        }
+        let is_whole = self.is_whole || self.group == Group::Body;
+        view.far = ui.ctx().animate_bool_with_time(answer.id.with("far"), is_whole, 0.25);
+        self.view = Some(view);
+        let answer = answer.on_hover_cursor(egui::CursorIcon::Grab);
+        answer.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Your Mii in 3D"));
+
+        // Twice as fine as the screen, for smooth edges.
+        let fine = ((side * ui.ctx().pixels_per_point()) as usize * 2).clamp(128, 1024);
+        let draw = |statue: &Statue| ColorImage::from_rgb([fine; 2], statue.draw(view, fine).as_raw());
+        match self.stage.as_mut().filter(|s| s.id == figure.id && s.look == figure.look) {
+            Some(stage) if stage.view == view && stage.texture.size() == [fine; 2] => {}
+            Some(stage) => {
+                stage.texture.set(draw(&stage.statue), TextureOptions::LINEAR);
+                stage.view = view;
+            }
+            None => {
+                let statue = Statue::new(&shown(figure));
+                let texture = ui.ctx().load_texture("figure in 3D", draw(&statue), TextureOptions::LINEAR);
+                self.stage = Some(Stage { id: figure.id.clone(), look: figure.look.clone(), statue, view, texture });
+            }
+        }
+        if let Some(stage) = &self.stage {
+            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let shape = egui::epaint::RectShape::filled(rect, CornerRadius::same(28), Color32::WHITE);
+            ui.painter().add(shape.with_texture(stage.texture.id(), whole));
+        }
+        ui.label(RichText::new("Drag to turn it, click to see more or less of it").size(13.0).color(DIM));
     }
 
     /// Returns whether something changed.
     pub fn show(&mut self, ui: &mut Ui, pictures: &mut Pictures, settings: &mut Settings) -> bool {
         const WIDEST: f32 = 980.0;
+        self.fresh = 0;
         let mut changed = false;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(WIDEST));
             theme::heading(ui, "Mii creator");
-            let note = "Games can read the name and the looks. They draw faces with graphics of the console, which Renegade does \
-                        not have, so most will not show them. The picture here is our own drawing.";
+            let note = "Games that know Miis show them with these looks. All shapes are our own, so they differ a bit from those \
+                        of the console.";
             ui.label(RichText::new(note).size(14.0).color(DIM));
             ui.add_space(6.0);
             changed |= self.all(ui, &mut settings.figures);
@@ -207,7 +277,7 @@ impl Creator {
     }
 
     fn edit(&mut self, ui: &mut Ui, pictures: &mut Pictures, settings: &mut Settings) -> bool {
-        const PICTURE: f32 = 256.0;
+        const PICTURE: f32 = 300.0;
         let figure = &mut settings.figures[self.chosen];
         let Some(mut mii) = figure.mii() else {
             // Somebody broke the settings.
@@ -219,10 +289,9 @@ impl Creator {
         let mut all = |ui: &mut Ui| {
             ui.vertical(|ui| {
                 ui.set_width(PICTURE);
-                let (rect, _) = ui.allocate_exact_size(vec2(PICTURE, PICTURE), Sense::hover());
-                self.paint(ui, figure, rect);
+                self.turntable(ui, figure, PICTURE);
                 ui.add_space(8.0);
-                let field = egui::TextEdit::singleline(&mut figure.name).char_limit(LONGEST_MII_NAME).hint_text("Name").desired_width(228.0);
+                let field = egui::TextEdit::singleline(&mut figure.name).char_limit(LONGEST_MII_NAME).hint_text("Name").desired_width(PICTURE - 28.0);
                 changed |= ui.add(field.margin(vec2(14.0, 13.0))).changed();
                 ui.add_space(4.0);
                 if theme::button(ui, "Surprise me", theme::STRONG).clicked() {
@@ -231,7 +300,7 @@ impl Creator {
                 }
                 if theme::button(ui, "Use for my account", theme::PLAIN).clicked() {
                     let account = settings.accounts.playing();
-                    self.note = match account.put_picture(&face::draw(&mii)) {
+                    self.note = match account.put_picture(&Statue::new(&mii).face(SIZE)) {
                         Ok(()) => format!("{} has this picture now.", account.shown_name()),
                         Err(error) => format!("That did not work: {error}"),
                     };

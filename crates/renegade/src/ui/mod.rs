@@ -56,6 +56,7 @@ mod seats;
 pub mod scene;
 pub mod shaders;
 pub mod shell;
+mod statue;
 pub mod steer;
 pub mod theme;
 mod trouble;

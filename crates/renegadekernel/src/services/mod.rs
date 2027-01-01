@@ -58,6 +58,7 @@ mod fs;
 pub mod gpu;
 pub mod hid;
 mod logger;
+pub mod looks;
 pub mod names;
 mod near;
 #[cfg(test)]
@@ -100,11 +101,16 @@ pub use controllers::Wanted;
 pub use error_text::Trouble;
 pub use players::Choosing;
 
+/// Gets all Miis whenever a program changed some.
+pub type MiiListener = std::sync::Arc<dyn Fn(&[miis::Mii]) + Send + Sync>;
+
 /// State that services share.
 pub struct System {
     pub sd: Option<PathBuf>,
     pub users: users::Users,
     pub miis: Vec<miis::Mii>,
+    /// Hears of them when a program changed some.
+    pub tell_miis: Option<MiiListener>,
     files: files::Known,
     /// Index of the shared memory that controllers are reported in.
     pub hid: Option<usize>,
@@ -141,6 +147,7 @@ impl System {
             sd: None,
             users: Default::default(),
             miis: Vec::new(),
+            tell_miis: None,
             files: Default::default(),
             hid: None,
             controller: Default::default(),

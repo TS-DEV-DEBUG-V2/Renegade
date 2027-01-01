@@ -2289,7 +2289,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "renegade"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "renegadecpu"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "renegadelog",
  "rustc-hash 2.1.5",
@@ -2324,8 +2324,9 @@ dependencies = [
 
 [[package]]
 name = "renegadekernel"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
+ "flate2",
  "renegadecpu",
  "renegadeloader",
  "renegadelog",
@@ -2337,18 +2338,18 @@ dependencies = [
 
 [[package]]
 name = "renegadeloader"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "renegadelog",
 ]
 
 [[package]]
 name = "renegadelog"
-version = "1.0.3"
+version = "1.0.4"
 
 [[package]]
 name = "renegademaxwell"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "naga",
  "renegadelog",
@@ -2358,7 +2359,7 @@ dependencies = [
 
 [[package]]
 name = "renegaderender"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "pollster 0.4.0",
  "renegadelog",
@@ -2371,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "renegadevideo"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "renegademaxwell",
  "rusty_h264-decoder",

@@ -44,9 +44,9 @@ it, and also take folders and ZIP files. The save that was there before is copie
 **Do games with 32-bit code run?**
 New Super Mario Bros. U Deluxe does, as far as it was tried. Please tell how yours goes.
 
-**Why do games not show my Mii?**
-The Mii creator of Renegade is our own, and so are its drawings. Games get the name and a number for each part, but they draw faces with
-graphics that belong to Nintendo. Those are not included, as Renegade has nothing of Nintendo's in it.
+**Why does my Mii look different in games than on the console?**
+Games draw Miis with shapes and textures of the console, which belong to Nintendo and are not included. Renegade makes its own ones
+instead, so heads, hair and faces look similar, but not the same.
 
 **How do several people play?**
 Connect a gamepad for each, and choose the number of players in the settings. If there is one gamepad too few, the first player has the

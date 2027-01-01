@@ -38,6 +38,7 @@ mod cores;
 mod idle;
 mod ipc;
 mod places;
+mod returns;
 mod services;
 mod small_calls;
 mod speed;
@@ -57,6 +58,8 @@ pub use services::keyboard::{Kind as KeyboardKind, Question};
 pub use services::pages::{Ending, PageWish};
 pub use services::screens::{Choice, Notice, Screen};
 pub use services::{Choosing, Trouble, Wanted};
+pub use services::looks::{mesh as mii_mesh, model as mii_model};
+pub use services::MiiListener;
 pub use services::miis::{Mii, Part as MiiPart, LONGEST_NAME as LONGEST_MII_NAME, MOST as MOST_MIIS};
 pub use services::motion::Motion;
 pub use services::net::Access as NetworkAccess;
@@ -545,6 +548,16 @@ impl Process {
         self.system.miis = miis;
     }
 
+    /// Those that there are by now, as programs can change them.
+    pub fn miis(&self) -> &[Mii] {
+        &self.system.miis
+    }
+
+    /// Calls this whenever the program changed some of them.
+    pub fn on_miis(&mut self, tell: services::MiiListener) {
+        self.system.tell_miis = Some(tell);
+    }
+
     /// Who can play. The first one does.
     pub fn set_users(&mut self, users: Vec<User>) {
         self.system.users = services::users::Users::new(users);
@@ -604,6 +617,9 @@ impl Process {
         lines.push(format!("at   {}", self.locate(cpu.guest_pc())));
         lines.push(format!("from {}", self.locate(cpu.x[link])));
         lines.extend(self.callers(cpu).skip(1).take(MOST_CALLS).map(|caller| format!("from {}", self.locate(caller))));
+        if self.is_32 {
+            lines.extend(self.maybe_callers(cpu.x[13]).into_iter().map(|caller| format!("maybe from {}", self.locate(caller))));
+        }
         lines
     }
 

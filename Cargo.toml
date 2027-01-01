@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["target", "vendor"]
 
 [workspace.package]
-version = "1.0.3"
+version = "1.0.4"
 license = "AGPL-3.0-only"
 authors = ["TS-DEV-DEBUG-V2"]
 edition = "2021"

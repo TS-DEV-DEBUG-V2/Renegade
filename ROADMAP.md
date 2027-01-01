@@ -45,7 +45,7 @@ only then Wonder.
 - Super Mario Bros. Wonder in its first level, and DirectX 12 as a second choice for all graphics
 - Super Mario Odyssey in its first kingdom, at 48 to 59 frames per second
 - Programs with 32-bit code, and New Super Mario Bros. U Deluxe as the first game of that kind
-- A Mii creator with drawings of our own
+- A Mii creator in 3D, and Miis in games, with shapes and textures of our own
 - Web pages, the choice of an account, error messages, the screen for controllers, TV mode, and up to eight players
 - Vector registers kept in host registers
 - Saved moments, AMD FSR, a choice of the graphics interface, cheats and mods, and two more kinds of frame generation

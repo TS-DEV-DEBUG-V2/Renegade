@@ -77,6 +77,28 @@ pub fn miis(all: &[Figure]) -> Vec<Mii> {
     all.iter().filter_map(Figure::mii).take(MOST_MIIS).collect()
 }
 
+/// Keeps what a program made of the figures. Those that it does not know, as they are broken, go.
+pub fn take(all: &mut Vec<Figure>, miis: &[Mii]) {
+    *all = miis.iter().map(|mii| {
+        let old = all.iter().find(|f| f.mii().is_some_and(|m| m.id == mii.id));
+        let id = old.map_or_else(|| format!("{:032x}", u128::from_be_bytes(mii.id)), |f| f.id.clone());
+        Figure { id, name: mii.name.clone(), look: mii.look().to_vec() }
+    }).collect();
+}
+
+#[test]
+fn programs_can_change_figures() {
+    let mut all = vec![Figure::new(), Figure::new()];
+    let (before, mut miis) = (all.clone(), miis(&all));
+    take(&mut all, &miis);
+    assert_eq!(all, before);
+    miis.remove(0);
+    miis.push(Mii::new([7; 16], "New"));
+    take(&mut all, &miis);
+    assert_eq!((all.len(), &all[0], &all[1].name[..]), (2, &before[1], "New"));
+    assert_eq!(all[1].mii(), Some(miis[1].clone()));
+}
+
 #[test]
 fn broken_settings_do_no_harm() {
     let good = Figure::new();

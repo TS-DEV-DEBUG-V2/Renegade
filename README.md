@@ -200,7 +200,7 @@ Every game that newly starts in Renegade gets its place here.
 - More than 100 service names, from `appletOE` and `fsp-srv` to `nvdrv`, `vi`, `hid`, `audren` and `bsd`
 - An SD card that is a folder on your computer, which guest paths cannot leave
 - Accounts with a name, a picture and saves of their own
-- A **Mii creator** in the launcher, with drawings of our own
+- A **Mii creator** in the launcher that shows your Mii in 3D, and Miis in games, with shapes and textures of our own
 - A keyboard on the screen when a game asks for text
 - Web pages that games open, such as manuals, shown by the browser that is part of Windows
 - The question who plays, error messages, and the screen for controllers
@@ -404,8 +404,9 @@ where an Xbox gamepad has its B. Only in menus of Renegade itself the printed le
 - **Library:** your programs, the ones played last first. Type in the search field to find one. Double-click starts it.
 - **Controls:** a controller that lights up with whatever you press, the dead zone, and a list of all keys and buttons.
   At the top of it you can try out vibration and see how the gamepad is tilted. Click one to change it. Hold B on a gamepad, or press Esc, to leave.
-- **Miis:** make figures: face, hair, eyes, glasses and more, or let it surprise you. One can be the picture of your account. Games can
-  read the names and looks, but they draw faces with graphics of the console. Renegade does not have those, so most games show none.
+- **Miis:** make figures: face, hair, eyes, glasses and more, or let it surprise you. One can be the picture of your account. You
+  see it in 3D: drag to turn it, click to see all of it. Games that know Miis show them, with shapes that are our own, so a Mii looks a bit
+  different than on the console. Homebrew like MiiPort can import and export them.
   <br><img src="docs/media/miis.png" alt="The Mii creator, with four Miis and the parts of one" width="85%">
 - **At the top right:** Renegade's page on GitHub, who plays, and full screen.
 - **Settings:** accounts and game folders, and below them
@@ -646,7 +647,8 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 - **Renegade 1.0.0** can make the graphics driver restart with early saves of Pokémon Violet, and the game stands still then. That is
   fixed since 1.0.1.
 - Only one game with 32-bit code was tried, and only its beginning.
-- Games do not show the faces of Miis.
+- Miis in games were only tried with New Super Mario Bros. U Deluxe. A real console refuses a whole Mii database exported from Renegade, as
+  it has no signature. Single Miis have none anyway.
 - Pokémon Violet sometimes ran slower from its start on in 1.0.1. It did not happen in 14 starts with 1.0.2, but the reason was never
   found. If you see it, starting again helps.
 - Pokémon Violet gets slower where many people stand together, and stutters when it sees something for the first time.
