@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 - 2027-01-01
+
+Super Mario Odyssey, the screens of the console, more speed, and no more restarts of the graphics driver in Pokémon Violet
 
 ### Added
 

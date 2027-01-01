@@ -526,7 +526,7 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.0 and the current source:
+Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.1:
 
 | | Speed |
 | --- | --- |
@@ -628,7 +628,7 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
   its films itself. MPEG-2, VC-1 and JPEG pictures for
   the video chip are not there.
 - **Renegade 1.0.0** can make the graphics driver restart with early saves of Pokémon Violet, and the game stands still then. That is
-  fixed in the source, and will be in the next release.
+  fixed since 1.0.1.
 - No game with 32-bit code was tried yet.
 - Sometimes Pokémon Violet runs slower from its start on. Starting it again helps. The reason is not found yet.
 - Pokémon Violet gets slower where many people stand together, and stutters when it sees something for the first time.
