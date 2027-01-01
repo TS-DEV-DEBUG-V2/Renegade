@@ -549,6 +549,16 @@ impl Host for Bus<'_> {
         self.piece(at, size).is_some_and(|from| self.memory.sleep(from, size as u64, is_coming))
     }
 
+    fn listen(&mut self, at: u64, size: usize) {
+        if let Some(from) = self.piece(at, size) {
+            self.memory.listen(from, size as u64);
+        }
+    }
+
+    fn touched(&mut self) -> Vec<u64> {
+        self.memory.touched()
+    }
+
     fn write_result(&mut self, at: u64, data: &[u8]) -> bool {
         // Those in several pieces never sleep.
         let Some(to) = self.piece(at, data.len()) else { return self.write(at, data) };

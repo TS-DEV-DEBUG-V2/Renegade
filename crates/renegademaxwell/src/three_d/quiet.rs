@@ -45,15 +45,18 @@ pub(super) struct Quiet {
     waited_for: usize,
     /// Those that sleep, with their sizes.
     asleep: FxHashMap<u64, u32>,
-    /// Those that the program looked at.
+    /// Those that the program looks at.
     wanted: wanted::Wanted,
+    /// The sizes of those that are listened for.
+    heard: FxHashMap<u64, u32>,
 }
 
 impl Quiet {
     /// A shader wrote to a buffer.
     pub fn wrote(&mut self, place: u64, size: u32) {
-        if self.asleep.get(&place).is_none_or(|&s| s < size) {
-            self.waited_for += (self.fresh.insert(place) && self.wanted.has(place)) as usize;
+        let is_wanted = self.wanted.has(place, size);
+        if is_wanted || self.asleep.get(&place).is_none_or(|&s| s < size) {
+            self.waited_for += (self.fresh.insert(place) && is_wanted) as usize;
         }
     }
 
@@ -76,14 +79,25 @@ impl ThreeD {
         let (mut wanted, mut is_open) = (Vec::new(), false);
         self.storage.quiet.waited_for = 0;
         self.storage.quiet.wanted.next();
+        for place in host.touched() {
+            if let Some(size) = self.storage.quiet.heard.remove(&place) {
+                self.storage.quiet.wanted.add(place, size);
+            }
+        }
         for place in std::mem::take(&mut self.storage.quiet.fresh) {
             let Some((size, at)) = self.storage.changed.get(place) else { continue };
-            let is_wanted = self.storage.quiet.wanted.brings(place);
+            let brings = self.storage.quiet.wanted.brings(place, size);
+            let is_wanted = brings != wanted::Brings::No;
             let sleeps = host.sleep(at, size as usize, is_wanted);
+            if sleeps && brings == wanted::Brings::AndListens {
+                host.listen(at, size as usize);
+                self.storage.quiet.heard.insert(place, size);
+            }
             if sleeps && !is_wanted {
                 self.storage.quiet.asleep.insert(place, size);
             } else {
                 is_open |= !sleeps;
+                self.storage.quiet.asleep.remove(&place);
                 self.storage.changed.remove(place);
                 wanted.push((place, (size, at)));
             }
@@ -104,7 +118,7 @@ impl ThreeD {
     /// The program is about to touch part of guest memory, from start to end, and waits.
     pub fn look(&mut self, host: &mut dyn Host, from: u64, to: u64) {
         let looked = self.storage.touching(from, to);
-        looked.iter().for_each(|b| self.storage.quiet.wanted.add(b.0));
+        looked.iter().for_each(|b| self.storage.quiet.wanted.add(b.0, b.1 .0));
         // The pages do not sleep after this, so all that is in them has to be there.
         self.settle_places(host, &[(from / PAGE * PAGE, to.next_multiple_of(PAGE))]);
     }

@@ -33,6 +33,7 @@
 mod look;
 mod busy;
 pub mod often;
+pub mod waits;
 pub mod threads;
 
 use std::collections::{HashSet, VecDeque};

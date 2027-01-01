@@ -79,6 +79,10 @@ pub fn start() {
         let mut all: Vec<String> = ALL.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(|c| c.take()).collect();
         all.sort();
         crate::info!(Speed, "In this second: {}", all.join(", "));
+        let waits = crate::waits::take();
+        if !waits.is_empty() {
+            crate::info!(Speed, "Waited: {}", waits.join("; "));
+        }
         crate::info!(Speed, "Million cycles: {:?}", crate::busy::take());
     });
 }

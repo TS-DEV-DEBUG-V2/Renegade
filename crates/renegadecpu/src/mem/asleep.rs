@@ -35,6 +35,7 @@
 //! What fetches the contents uses `read_behind` and `write_behind`, which do not call.
 
 mod early;
+mod listen;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,6 +66,7 @@ struct Results {
     all: BTreeMap<u64, (u64, u32)>,
     longest: u64,
     early: early::Early,
+    listen: listen::Listen,
     /// By page, since when.
     misses: FxHashMap<u64, (u32, Instant)>,
     /// Pages that were used too much to sleep: until when they may not, and how long that is.
@@ -182,6 +184,7 @@ impl Asleep {
     fn touched(&self, mem: &Memory, addr: u64, size: usize) {
         let end = addr.saturating_add(size as u64);
         let mut results = self.results();
+        results.listen.touch(addr, end);
         let is_result = results.touches(addr, end);
         let count = if is_result { 0 } else { results.miss(addr >> PAGE_BITS) };
         if is_result {
@@ -191,7 +194,7 @@ impl Asleep {
             let (from, to) = (addr & !(PAGE_SIZE - 1), end.next_multiple_of(PAGE_SIZE));
             // Nothing is there any more, and the program uses it a lot, which is slow as long as it sleeps. New results put
             // it to sleep again. They have to wait for the lock, so that none gets lost.
-            if count > 1 && !results.touches(from, to) {
+            if count > 1 && !results.has_to_sleep(from, to) {
                 mem.space().wake(from, to - from);
                 return;
             }

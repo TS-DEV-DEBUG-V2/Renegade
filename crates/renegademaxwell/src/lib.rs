@@ -95,6 +95,12 @@ pub trait Host {
     fn sleep(&mut self, _at: u64, _size: usize, _is_coming: bool) -> bool {
         false
     }
+    /// Notes whether the program touches such a range, also after its contents came.
+    fn listen(&mut self, _at: u64, _size: usize) {}
+    /// The places of those that it did touch since the last time.
+    fn touched(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
     /// Writes contents that such a range was waiting for. What the program wrote there in the meantime is newer.
     fn write_result(&mut self, at: u64, data: &[u8]) -> bool {
         self.write(at, data)
@@ -441,12 +447,18 @@ impl Channel {
         }
     }
 
+    #[track_caller]
     fn settle_for<const N: usize>(&mut self, host: &mut dyn Host, places: [(u64, u64); N]) {
-        self.engines.iter_mut().for_each(|e| e.three_d.settle_for(host, places));
+        for engine in &mut self.engines {
+            engine.three_d.settle_for(host, places);
+        }
     }
 
+    #[track_caller]
     fn settle(&mut self, host: &mut dyn Host) {
-        self.engines.iter_mut().for_each(|e| e.three_d.settle(host));
+        for engine in &mut self.engines {
+            engine.three_d.settle(host);
+        }
     }
 
     /// Methods that the channel handles itself. Everything before them has finished, so nothing ever waits here.

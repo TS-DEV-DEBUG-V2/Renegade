@@ -228,6 +228,7 @@ impl ThreeD {
     }
 
     /// Puts what shaders wrote in guest memory, before anything else looks at it.
+    #[track_caller]
     pub fn settle(&mut self, host: &mut dyn Host) {
         self.deliver(host, true);
         if self.storage.has_new() {
@@ -237,6 +238,7 @@ impl ThreeD {
     }
 
     /// The same for the buffers that have something in one of these parts of guest memory, from start to end.
+    #[track_caller]
     pub(super) fn settle_places(&mut self, host: &mut dyn Host, places: &[(u64, u64)]) {
         // Older results come first.
         if places.iter().any(|p| self.storage.later.touches(p.0, p.1)) {
@@ -251,9 +253,10 @@ impl ThreeD {
         }
     }
 
+    #[track_caller]
     pub(super) fn bring_back(&mut self, host: &mut dyn Host, changed: Vec<(u64, (u32, u64))>) {
         let wanted: Vec<_> = changed.iter().map(|&(place, (size, _))| (place, size)).collect();
-        let all = host.renderer().map(|r| r.storage(&wanted)).unwrap_or_default();
+        let all = renegadelog::waits::wait("results", || host.renderer().map(|r| r.storage(&wanted))).unwrap_or_default();
         self.put_back(host, changed, all);
     }
 
@@ -275,6 +278,7 @@ impl ThreeD {
     }
 
     /// The same for what is in one of these ranges, by GPU address and size.
+    #[track_caller]
     pub fn settle_for(&mut self, host: &mut dyn Host, ranges: impl IntoIterator<Item = (u64, u64)>) {
         if !self.storage.has_changes() {
             return;
@@ -295,6 +299,7 @@ impl ThreeD {
     }
 
     /// Settles the constants that programs read, which are often only a small part of what is there for them.
+    #[track_caller]
     pub(super) fn settle_constants(&mut self, r: &Registers, host: &mut dyn Host, stages: &[(Stage, &Shader)]) {
         if !self.storage.has_changes() {
             return;

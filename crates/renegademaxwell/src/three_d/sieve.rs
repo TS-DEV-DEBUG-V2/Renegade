@@ -37,11 +37,18 @@ pub(super) type Coarse = Sieve<12>;
 pub(super) type Fine = Sieve<8>;
 
 #[derive(Clone)]
-pub(super) struct Sieve<const PART: u32>(Box<[u64; BITS as usize / 64]>);
+pub(super) struct Sieve<const PART: u32> {
+    words: Box<[u64; BITS as usize / 64]>,
+    /// The words that are not zero, or too many to be worth noting. Most sieves are cleared with little in them.
+    used: Vec<u16>,
+}
+
+/// So many words are quicker to clear one by one than all of them at once.
+const FEW: usize = 64;
 
 impl<const PART: u32> Default for Sieve<PART> {
     fn default() -> Self {
-        Sieve(Box::new([0; BITS as usize / 64]))
+        Sieve { words: Box::new([0; BITS as usize / 64]), used: Vec::new() }
     }
 }
 
@@ -63,17 +70,31 @@ impl<const PART: u32> Sieve<PART> {
 
     pub fn add(&mut self, from: u64, to: u64) {
         match bits::<PART>(from, to) {
-            Some(bits) => bits.for_each(|b| self.0[b as usize / 64] |= 1 << (b % 64)),
-            None => self.0.fill(u64::MAX),
+            Some(bits) => bits.for_each(|b| {
+                let word = &mut self.words[b as usize / 64];
+                if *word == 0 && self.used.len() <= FEW {
+                    self.used.push((b / 64) as u16);
+                }
+                *word |= 1 << (b % 64);
+            }),
+            None => {
+                self.words.fill(u64::MAX);
+                self.used.resize(FEW + 1, 0);
+            }
         }
     }
 
     pub fn may_touch(&self, from: u64, to: u64) -> bool {
-        bits::<PART>(from, to).is_none_or(|mut bits| bits.any(|b| self.0[b as usize / 64] >> (b % 64) & 1 != 0))
+        bits::<PART>(from, to).is_none_or(|mut bits| bits.any(|b| self.words[b as usize / 64] >> (b % 64) & 1 != 0))
     }
 
     pub fn clear(&mut self) {
-        self.0.fill(0);
+        if self.used.len() > FEW {
+            self.words.fill(0);
+        } else {
+            self.used.iter().for_each(|&w| self.words[w as usize] = 0);
+        }
+        self.used.clear();
     }
 }
 
@@ -91,4 +112,13 @@ fn never_misses_what_is_there() {
     assert!(fine.may_touch(0x1_2000, 0x1_3000) && !fine.may_touch(0x1_2000, 0x1_2f00) && !fine.may_touch(0x1_3100, 0x1_4000));
     sieve.add(0, 0x100_0000);
     assert!(sieve.may_touch(0x5000_0000, 0x5000_0001));
+    sieve.clear();
+    assert!(sieve.words.iter().all(|&w| w == 0));
+    // More words than are noted, and then only one.
+    for count in [1000, 1] {
+        (0..count).for_each(|i| sieve.add(i << 18, (i << 18) + 1));
+        assert!(sieve.may_touch((count - 1) << 18, count << 18));
+        sieve.clear();
+        assert!(sieve.words.iter().all(|&w| w == 0));
+    }
 }

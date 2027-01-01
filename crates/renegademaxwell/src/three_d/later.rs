@@ -204,6 +204,7 @@ impl ThreeD {
     }
 
     /// Does what has waited and can be done now, or with `all` everything.
+    #[track_caller]
     pub fn deliver(&mut self, host: &mut dyn Host, all: bool) {
         if all && self.is_waiting() {
             if let Some(renderer) = host.renderer() {
@@ -213,7 +214,7 @@ impl ThreeD {
         while let Some(round) = self.storage.later.rounds.front() {
             let data = match round.answer.try_recv() {
                 Err(TryRecvError::Empty) if !all => return,
-                Err(TryRecvError::Empty) => round.answer.recv().unwrap_or_default(),
+                Err(TryRecvError::Empty) => renegadelog::waits::wait("later results", || round.answer.recv()).unwrap_or_default(),
                 data => data.unwrap_or_default(),
             };
             let Some(mut round) = self.storage.later.remove() else { return };
