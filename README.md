@@ -18,6 +18,33 @@ runs, and all graphics go through WebGPU.**
 ![Status](https://img.shields.io/badge/status-in_development-141218?style=for-the-badge)
 [![Stars](https://img.shields.io/github/stars/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/stargazers)
 [![Issues](https://img.shields.io/github/issues/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues)
+[![Forks](https://img.shields.io/github/forks/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/forks)
+[![Watchers](https://img.shields.io/github/watchers/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/watchers)
+[![Closed issues](https://img.shields.io/github/issues-closed/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues?q=is%3Aclosed)
+[![Pull requests](https://img.shields.io/github/issues-pr/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/pulls)
+[![Contributors](https://img.shields.io/github/contributors/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/graphs/contributors)
+[![Last commit](https://img.shields.io/github/last-commit/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/commits/main)
+[![Commits a month](https://img.shields.io/github/commit-activity/m/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/graphs/commit-activity)
+[![Release date](https://img.shields.io/github/release-date/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases)
+[![Latest downloads](https://img.shields.io/github/downloads/TS-DEV-DEBUG-V2/Renegade/latest/total?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases/latest)
+[![Code size](https://img.shields.io/github/languages/code-size/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/)
+[![Top language](https://img.shields.io/github/languages/top/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=141218)](https://github.com/TS-DEV-DEBUG-V2/Renegade/)
+
+![CPU](https://img.shields.io/badge/CPU-ARM64_and_ARM32-141218?style=for-the-badge&logo=arm&logoColor=white)
+![JIT](https://img.shields.io/badge/JIT-x86--64-141218?style=for-the-badge)
+![Vulkan](https://img.shields.io/badge/Vulkan-supported-141218?style=for-the-badge&logo=vulkan&logoColor=white)
+![DirectX 12](https://img.shields.io/badge/DirectX_12-supported-141218?style=for-the-badge)
+![system](https://img.shields.io/badge/system-100%_HLE-141218?style=for-the-badge)
+![video](https://img.shields.io/badge/video-H.264_HEVC_VP9_VP8-141218?style=for-the-badge)
+![frame generation](https://img.shields.io/badge/frame_generation-yes-141218?style=for-the-badge)
+![Miis](https://img.shields.io/badge/Miis-in_3D-141218?style=for-the-badge)
+![keys and firmware](https://img.shields.io/badge/keys_and_firmware-not_needed-141218?style=for-the-badge)
+![piracy](https://img.shields.io/badge/piracy-no-141218?style=for-the-badge)
+![Linux](https://img.shields.io/badge/Linux-planned-141218?style=for-the-badge&logo=linux&logoColor=white)
+[![website](https://img.shields.io/badge/website-online-141218?style=for-the-badge&logo=githubpages&logoColor=white)](https://ts-dev-debug-v2.github.io/Renegade/)
+[![PRs](https://img.shields.io/badge/PRs-welcome-141218?style=for-the-badge&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/pulls)
+
+<a href="LICENSE"><img src="https://www.gnu.org/graphics/agplv3-with-text-162x68.png" alt="GNU AGPLv3: Free as in Freedom" width="162"></a>
 
 [**Download**](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases) ·
 [**Website**](https://ts-dev-debug-v2.github.io/Renegade/) ·
@@ -747,6 +774,8 @@ Renegade contains no copyrighted material of Nintendo. It is made for homebrew, 
 may do with your own games depends on where you live, and is your responsibility.
 
 ## License
+
+<a href="LICENSE"><img src="https://www.gnu.org/graphics/agplv3-with-text-162x68.png" alt="GNU AGPLv3: Free as in Freedom" width="162"></a>
 
 © 2026 TS-DEV-DEBUG-V2
 
