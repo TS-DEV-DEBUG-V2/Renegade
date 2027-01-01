@@ -4,6 +4,7 @@
 
 <h1 align="left">
   <img src="https://cdn.simpleicons.org/webgpu" width="200" align="right" alt="WebGPU">
+  <br><br>
   Renegade
   <br clear="all">
 </h1>
