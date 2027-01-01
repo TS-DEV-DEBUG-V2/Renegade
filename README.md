@@ -36,6 +36,10 @@ runs, and all graphics go through WebGPU.**
 
 <a href="LICENSE"><img src="https://www.gnu.org/graphics/agplv3-with-text-162x68.png" alt="GNU AGPLv3: Free as in Freedom" width="162"></a>
 
+<div align="center">
+  <img src="docs/media/renegade.gif" alt="Renegade">
+</div>
+
 [**Download**](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases) ·
 [**Website**](https://ts-dev-debug-v2.github.io/Renegade/) ·
 [**Quick start**](#quick-start) ·
