@@ -518,6 +518,9 @@ impl GpuRenderer {
             self.ended(batch.ended, left_out);
             return;
         }
+        // These come first, and may be enough to send everything. Nothing of this pass may be part of that, above all not
+        // the question for its counts, as the host would wait for them before it gets to the pass.
+        self.record_jobs();
         self.versions += 1;
         for target in batch.targets.iter().flatten() {
             if let Some(surface) = self.targets.get_mut(&target.at) {
