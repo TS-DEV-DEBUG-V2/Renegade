@@ -395,6 +395,18 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 set.raw,
                 range.start,
                 range.end - range.start,
+            );
+            // Renegade: some drivers let the counting overtake this, and then it wipes results that are there already.
+            self.device.raw.cmd_pipeline_barrier(
+                self.active,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                vk::DependencyFlags::empty(),
+                &[vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
+                    .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)],
+                &[],
+                &[],
             )
         };
     }

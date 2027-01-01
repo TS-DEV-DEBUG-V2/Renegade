@@ -35,8 +35,10 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Groups of draws that can be counted before the results are fetched. The host allows no more.
-const MOST: usize = 4096;
+/// Counts that the host has room for. It allows no more.
+const ROOM: usize = 4096;
+/// Groups of draws that can be counted before the results are fetched. There is one more count after all others.
+const MOST: usize = ROOM - 1;
 /// Bytes of a result.
 const SIZE: u64 = 8;
 /// What is there for results that never come. It counts as seen, as drawing too much is better than too little.
@@ -63,6 +65,8 @@ struct Place {
     results: wgpu::Buffer,
     /// As many missing results, to start with.
     missing: wgpu::Buffer,
+    /// Where nothing is drawn, see `nothing`.
+    nowhere: wgpu::TextureView,
 }
 
 #[derive(Default)]
@@ -109,9 +113,9 @@ impl GpuRenderer {
         let device = &self.device;
         let Place { set, .. } = self.counts.place.get_or_insert_with(|| {
             let kind = wgpu::QueryType::Occlusion;
-            let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("counts"), ty: kind, count: MOST as u32 });
+            let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("counts"), ty: kind, count: ROOM as u32 });
             let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
-            Place { set, results: count_buffer(device, MOST, usage), missing: missing(device) }
+            Place { set, results: count_buffer(device, MOST, usage), missing: missing(device), nowhere: nowhere(device) }
         });
         Some((set.clone(), number(draws.iter().map(|d| d.group), &mut self.counts.open.groups)))
     }
@@ -120,11 +124,12 @@ impl GpuRenderer {
     pub(super) fn fetch_counts(&mut self) {
         let Open { groups, ended } = std::mem::take(&mut self.counts.open);
         let mut results = None;
-        if let Some(Place { set, results: inside, missing }) = self.counts.place.clone().filter(|_| !groups.is_empty()) {
+        if let Some(Place { set, results: inside, missing, nowhere }) = self.counts.place.clone().filter(|_| !groups.is_empty()) {
             let count = groups.len() as u32;
             let outside = count_buffer(&self.device, groups.len(), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
             let to = outside.clone();
             self.step(1, move |encoder| {
+                count_nothing(encoder, &set, &nowhere);
                 encoder.copy_buffer_to_buffer(&missing, 0, &inside, 0, to.size());
                 encoder.resolve_query_set(&set, 0..count, &inside, 0);
                 encoder.copy_buffer_to_buffer(&inside, 0, &to, 0, to.size());
@@ -195,6 +200,35 @@ impl GpuRenderer {
         self.counts.known.extend(new);
         self.counts.known.remove(&group)
     }
+}
+
+/// Some drivers only finish a count when the next one starts, and nobody waits for the results. So there is one more.
+fn count_nothing(encoder: &mut wgpu::CommandEncoder, set: &wgpu::QuerySet, nowhere: &wgpu::TextureView) {
+    let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
+    let target = wgpu::RenderPassColorAttachment { view: nowhere, resolve_target: None, ops };
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("no count"),
+        color_attachments: &[Some(target)],
+        occlusion_query_set: Some(set),
+        ..Default::default()
+    });
+    pass.begin_occlusion_query(MOST as u32);
+    pass.end_occlusion_query();
+}
+
+/// The smallest target that there is.
+fn nowhere(device: &wgpu::Device) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("nowhere"),
+        size: wgpu::Extent3d::default(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    texture.create_view(&Default::default())
 }
 
 /// Results that never came.
