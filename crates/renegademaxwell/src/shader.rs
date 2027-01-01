@@ -52,6 +52,7 @@ mod quiet;
 mod rare;
 mod roots;
 mod sprites;
+mod summary;
 mod switches;
 mod tessellation;
 mod video;
@@ -181,6 +182,7 @@ pub struct Shader {
     threads: u32,
     /// Whether a control program looks at corners that it makes.
     reads_made: bool,
+    summary: summary::Kept,
     /// Bytes that belong to it, with the header.
     pub size: usize,
 }

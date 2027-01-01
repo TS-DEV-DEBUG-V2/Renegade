@@ -29,9 +29,8 @@
 
 //! Asks for the pipelines of draws as soon as the guest makes them, while the renderer is still busy with older ones.
 
-use std::collections::HashSet;
-
 use renegademaxwell::render::Job;
+use rustc_hash::FxHashSet;
 
 use super::*;
 
@@ -40,12 +39,14 @@ pub(crate) struct Announcer {
     /// What the pass will be drawn on, in the same way as the renderer goes through them.
     targets: Vec<Option<Target>>,
     depth: Option<(u64, [u32; 2])>,
-    known: HashSet<(usize, DrawRecipe)>,
+    known: FxHashSet<(usize, DrawRecipe)>,
+    /// What the last draw needed, which is often the same.
+    last: Option<(usize, DrawRecipe)>,
 }
 
 impl Announcer {
     pub fn new(builder: Arc<Builder>) -> Announcer {
-        Announcer { builder, targets: Vec::new(), depth: None, known: HashSet::new() }
+        Announcer { builder, targets: Vec::new(), depth: None, known: FxHashSet::default(), last: None }
     }
 
     fn begin(&mut self, targets: &[Option<Target>], depth: Option<(u64, [u32; 2])>) {
@@ -68,10 +69,14 @@ impl Announcer {
         self.begin(&draw.targets, draw.depth.map(|d| (d.at, draw.size)));
         let recipe = recipe(draw.state.clone(), &self.targets, draw.depth, self.depth.is_some(), draw.instanced);
         let key = (Arc::as_ptr(&draw.program) as usize, recipe);
+        if self.last.as_ref() == Some(&key) {
+            return;
+        }
         if !self.known.contains(&key) {
             self.builder.request(&draw.program, Recipe::Draw(key.1.clone()));
-            self.known.insert(key);
+            self.known.insert(key.clone());
         }
+        self.last = Some(key);
     }
 
     pub fn job(&mut self, job: &Job) {

@@ -135,11 +135,11 @@ impl ThreeD {
         self.storage.last.clear();
         let mut wanted = Vec::new();
         for &(stage, shader) in stages {
-            let (regions, writes) = (shader.regions(), shader.uses_storage().1);
+            let (regions, writes) = (shader.known_regions(), shader.uses_storage().1);
             if regions.is_empty() && shader.uses_storage().0 {
                 self.report(format!("a {stage:?} shader whose storage buffers cannot be found"));
             }
-            for (buffer, word) in regions {
+            for &(buffer, word) in regions {
                 let data = self.read_constants(host, stage, buffer, word * 4, 12);
                 let word = |i: usize| u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
                 let at = ((word(1) as u64) << 32 | word(0) as u64) & 0xff_ffff_ffff;
@@ -341,10 +341,7 @@ impl ThreeD {
         }
         let mut ranges = Vec::new();
         for &(stage, shader) in stages {
-            let handles = shader.textures.iter().map(|t| t.handle).chain(shader.images.iter().map(|i| i.handle));
-            let others = handles.flat_map(|h| [Some(h.buffer.unwrap_or(r[0x982] & 0x1f)), h.sampler.map(|s| s.0)]).flatten();
-            let of_regions = shader.regions().into_iter().map(|r| r.0);
-            let used = shader.constants.keys().copied().chain(of_regions).chain(others).fold(0u32, |all, b| all | 1 << (b & 31));
+            let used = shader.buffers(r[0x982] & 0x1f);
             if (0..32).filter(|b| used >> b & 1 != 0).all(|buffer| self.is_clean(host, stage, buffer)) {
                 continue;
             }
@@ -367,7 +364,7 @@ impl ThreeD {
                 let length = buffers.get(buffer as usize).map_or(0, |b| b.1);
                 add(buffer, 0, if size >= ANY { length.saturating_sub(PADDING - 1).max(1) } else { size });
             }
-            shader.regions().into_iter().for_each(|(buffer, word)| add(buffer, word * 4, 12));
+            shader.known_regions().iter().for_each(|&(buffer, word)| add(buffer, word * 4, 12));
             for handle in shader.textures.iter().map(|t| t.handle).chain(shader.images.iter().map(|i| i.handle)) {
                 add(handle.buffer.unwrap_or(r[0x982] & 0x1f), handle.word * 4, 4);
                 handle.sampler.into_iter().for_each(|(buffer, word)| add(buffer, word * 4, 4));

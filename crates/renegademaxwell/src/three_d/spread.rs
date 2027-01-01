@@ -39,6 +39,7 @@ pub(super) fn nowhere([width, height]: [u32; 2]) -> Target {
 }
 
 /// One of the steps.
+#[derive(Clone)]
 pub(super) struct Step {
     pub targets: Vec<Option<Target>>,
     pub size: [u32; 2],

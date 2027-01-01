@@ -56,13 +56,18 @@ impl Points {
     }
 
     /// The attributes that are not among them.
-    pub fn others(&self, attributes: Vec<u32>) -> Vec<u32> {
-        attributes.into_iter().filter(|a| self.all.iter().all(|p| p.attribute != *a)).collect()
+    pub fn others(&self, attributes: &[u32]) -> Vec<u32> {
+        attributes.iter().copied().filter(|a| self.all.iter().all(|p| p.attribute != *a)).collect()
     }
 }
 
 /// An attribute that the renderer has: its buffer, the word where it starts, and how many instances are in there.
 type There = (Point, Storage, u32, u32);
+
+/// The start and end of a vertex buffer.
+fn extent(r: &Registers, buffer: usize) -> (u64, u64) {
+    (address(r, 0x701 + buffer * 4), address(r, 0x7c0 + buffer * 2) + 1)
+}
 
 /// Where an attribute comes from: its buffer, and whether it is new for each instance. `None` if it is constant.
 fn stream(r: &Registers, attribute: u32) -> Option<(usize, bool)> {
@@ -84,6 +89,12 @@ impl ThreeD {
         }
         let mut rest = Vec::new();
         for &attribute in attributes {
+            // Most are in memory for certain.
+            let Some((buffer, _)) = stream(r, attribute) else { continue };
+            let (start, end) = extent(r, buffer);
+            if self.is_clean_stream(host, buffer, start, end) {
+                continue;
+            }
             match self.point(r, host, attribute, numbers).filter(|p| has_instances || !p.0.instanced) {
                 Some((point, buffer, first, most)) => {
                     points.most = points.most.min(most);
@@ -129,10 +140,13 @@ impl ThreeD {
 
     /// Settles the buffers that some attributes are read from.
     pub(super) fn settle_streams(&mut self, r: &Registers, host: &mut dyn Host, attributes: &[u32]) {
+        if !self.storage.has_changes() {
+            return;
+        }
         let range = |&attribute: &u32| {
-            let (i, _) = stream(r, attribute)?;
-            let (start, end) = (address(r, 0x701 + i * 4), address(r, 0x7c0 + i * 2) + 1);
-            Some((start, end.saturating_sub(start)))
+            let (buffer, _) = stream(r, attribute)?;
+            let (start, end) = extent(r, buffer);
+            (!self.is_clean_stream(host, buffer, start, end)).then(|| (start, end.saturating_sub(start)))
         };
         let ranges: Vec<_> = attributes.iter().filter_map(range).collect();
         self.settle_for(host, ranges);

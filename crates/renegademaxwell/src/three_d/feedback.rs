@@ -106,7 +106,7 @@ impl ThreeD {
         }
         let base = if indexed { r[0x50d] } else { 0 };
         let numbers = first.wrapping_add(base)..last.wrapping_add(base).wrapping_add(1);
-        let points = self.points(r, host, &shader::attributes(&vertex.1), &numbers, false);
+        let points = self.points(r, host, vertex.1.known_attributes(), &numbers, false);
         // No program can read and write the same buffer.
         let place_of = |&i: &usize| host.locate(address(r, PLACES + i * 8 + 1));
         let is_shared = used.iter().filter_map(place_of).any(|at| points.places.iter().any(|p| p.0.at == at));
@@ -138,7 +138,7 @@ impl ThreeD {
 
         // The first instance is only for attributes. Programs that want it in this number add it themselves.
         let ids = [numbers.start, self.instance];
-        let attributes = points.others(shader::attributes(&vertex.1));
+        let attributes = points.others(vertex.1.known_attributes());
         let instance = [self.instance, r[0x50e]];
         // Those that are the same for all points depend on the instance.
         let is_instanced = |&a: &u32| r[0x620 + (r[0x458 + a as usize] & 0x1f) as usize] & 1 != 0;

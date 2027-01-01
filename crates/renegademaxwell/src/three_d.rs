@@ -74,6 +74,8 @@ mod looked;
 mod ranges;
 mod recorded;
 mod storage;
+mod streams;
+mod surfaces;
 mod vertices;
 mod wanted;
 mod windows;
@@ -112,6 +114,8 @@ pub struct ThreeD {
     inputs: recorded::Inputs,
     kept_constants: constants::Constants,
     slots: slots::Slots,
+    streams: streams::Streams,
+    surfaces: surfaces::Surfaces,
     feedback: feedback::Feedback,
     /// The list when textures were last looked at and the writes of the GPU until then, the hash of what they held, and what
     /// tells of writes since then.
@@ -302,7 +306,7 @@ impl ThreeD {
         let fallback = (writes && w != 0 && h != 0).then(|| [(x + w).min(8192), (y + h).min(8192)]);
         // The last stage before pixels chooses the layer.
         let layers = if stages[stages.len() - 2].1.writes_layer() { spread::layers(r, &order) } else { 1 };
-        let mut steps = spread::steps(r, host, &order, layers, fallback)?;
+        let mut steps = self.steps(r, host, &order, layers, fallback)?;
         let area_of = |size: [u32; 2]| intersect(intersect([0, 0, size[0], size[1]], scissor(r)), viewport_area(r));
         steps.retain(|s| area_of(s.size)[2..].iter().all(|&side| side != 0));
         if steps.is_empty() {
@@ -333,9 +337,9 @@ impl ThreeD {
         let numbers = first.wrapping_add(base)..last.wrapping_add(base).wrapping_add(1);
         // Those that a shader wrote stay where they are, unless something else needs them.
         let points = if middle.is_none() && !writes {
-            self.points(r, host, &shader::attributes(&vertex.1), &numbers, true)
+            self.points(r, host, vertex.1.known_attributes(), &numbers, true)
         } else {
-            self.settle_streams(r, host, &shader::attributes(&vertex.1));
+            self.settle_streams(r, host, vertex.1.known_attributes());
             points::Points::default()
         };
         let purpose = Purpose {
@@ -357,7 +361,7 @@ impl ThreeD {
         let instance = [self.instance, r[0x50e]];
         // The first instance is only for attributes. Programs that want it in this number add it themselves.
         let ids = [numbers.start, self.instance];
-        let attributes = points.others(shader::attributes(&vertex.1));
+        let attributes = points.others(vertex.1.known_attributes());
         let is_instanced = |&attribute: &u32| {
             let a = r[0x458 + attribute as usize];
             a >> 6 & 1 == 0 && r[0x620 + (a & 0x1f) as usize] & 1 != 0

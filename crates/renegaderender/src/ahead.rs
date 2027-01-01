@@ -207,14 +207,18 @@ impl AheadRenderer {
     /// Remembers what is where now. Memory that had a picture in it can become a depth buffer, and the other way around.
     fn drawn(&mut self, targets: impl IntoIterator<Item = Target>, depth: Option<u64>) {
         for target in targets {
-            self.depths.remove(&target.at);
-            self.targets.insert(target.at, target);
+            if self.targets.get(&target.at) != Some(&target) {
+                self.depths.remove(&target.at);
+                self.targets.insert(target.at, target);
+            }
             self.moves.touch(target.at);
         }
         if let Some(at) = depth {
             self.moves.touch(at);
-            self.targets.remove(&at);
-            self.depths.insert(at);
+            if !self.depths.contains(&at) {
+                self.targets.remove(&at);
+                self.depths.insert(at);
+            }
         }
     }
 }
