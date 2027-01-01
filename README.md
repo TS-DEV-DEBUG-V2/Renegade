@@ -2,7 +2,9 @@
 
 <img src="docs/media/banner.png" alt="Renegade" width="100%">
 
-<h1>Renegade <img src="https://cdn.simpleicons.org/webgpu" width="100" align="center"></h1>
+<img src="https://cdn.simpleicons.org/webgpu" width="300" align="right">
+
+# Renegade
 
 **A Nintendo Switch emulator written from scratch in Rust. Everything is high-level emulated, guest code is compiled while it
 runs, and all graphics go through WebGPU.**
