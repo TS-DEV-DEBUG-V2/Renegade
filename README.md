@@ -4,9 +4,9 @@
 
 <h1 align="left">
   <img src="docs/media/wgpu.png" width="200" align="right" alt="WebGPU">
-  <br>
   Renegade
-  <img src="docs/media/githubcat.png" width="100" align="middle" alt="GitHub Cat">
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="docs/media/githubcat.png" width="200" align="middle" alt="GitHub Cat">
   <br clear="all">
 </h1>
 
