@@ -93,6 +93,9 @@ pub(super) fn packed(double: bool) -> u8 {
 impl Block {
     /// Emits a floating point or vector instruction. `false` if there is no fast path.
     pub(super) fn vector(&mut self, w: u32, pc: u64) -> bool {
+        if self.chained(w, pc) {
+            return true;
+        }
         let before = self.flags;
         self.flags = HostFlags::Unknown;
         let done = if w & 0x7f00_0000 == 0x1e00_0000 {
@@ -135,7 +138,7 @@ impl Block {
             return true;
         }
         self.flags = before;
-        self.lanes(w) || self.more_vectors(w, pc) || self.convert(w, pc) || self.structures(w, pc) || self.interleaved(w, pc) || self.sums(w, pc)
+        self.lanes(w) || self.more_vectors(w, pc) || self.convert(w, pc) || self.structures(w, pc) || self.interleaved(w, pc) || self.sums(w, pc) || self.estimates(w, pc)
     }
 
     // Moving values. None of these change the host flags.
@@ -240,18 +243,11 @@ impl Block {
                     1 => (0x5e, false),
                     2 => (0x58, false),
                     3 => (0x5c, false),
-                    4 | 6 => (0x5f, false),
-                    5 | 7 => (0x5d, false),
                     8 => (0x59, true),
                     _ => return false,
                 };
                 let mut jumps = Vec::new();
                 self.load_scalar(0, rn, double);
-                if matches!(op, 0x5d | 0x5f) {
-                    // Two zeros may have different signs, and then the order matters. This also catches NaNs.
-                    self.a.sse_mem(packed(double), false, &[0x0f, 0x2e], 0, RBX, v(rm));
-                    jumps.push(self.a.jump_if(cc::E));
-                }
                 self.a.sse_mem(scalar(double), false, &[0x0f, op], 0, RBX, v(rm));
                 if negate {
                     jumps.push(self.check_scalar_nan(double));

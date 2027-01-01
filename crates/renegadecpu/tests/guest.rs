@@ -156,7 +156,9 @@ impl Random {
 }
 
 /// Instructions with fast paths, as the fixed bits and their values. The others are random.
-const FLOATS: [(u32, u32); 52] = [
+const FLOATS: [(u32, u32); 54] = [
+    (0xffa0_0c00, 0x1e20_0400), // fccmp
+    (0x9fff_fc00, 0x0ea1_d800), // frecpe, frsqrte
     (0xffa0_0c00, 0x1e20_0800), // two operands
     (0xffa0_fc00, 0x1e20_4800), // fmax
     (0xffa0_0c00, 0x1e20_0c00), // fcsel
@@ -223,8 +225,8 @@ const STRUCTURES: [(u32, u32); 7] = [
 ];
 
 /// The scalar forms of conversions.
-const FLOAT_LANES: [(u32, u32); 5] =
-    [(0xff80_f400, 0x5f80_9000), (0xff80_b400, 0x5f80_1000), (0xffbf_fc00, 0x5e21_d800), (0xdfbf_fc00, 0x5ea1_b800), (0xffff_fc00, 0x2e20_5800)];
+const FLOAT_LANES: [(u32, u32); 6] =
+    [(0xdfff_fc00, 0x5ea1_d800), (0xff80_f400, 0x5f80_9000), (0xff80_b400, 0x5f80_1000), (0xffbf_fc00, 0x5e21_d800), (0xdfbf_fc00, 0x5ea1_b800), (0xffff_fc00, 0x2e20_5800)];
 
 impl Random {
     /// `scratch` is any memory.

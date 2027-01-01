@@ -40,8 +40,10 @@
 mod arena;
 mod asm;
 mod cache;
+mod chained;
 mod convert;
 mod emit;
+mod estimates;
 mod fault;
 mod grown;
 #[cfg(feature = "profile")]
