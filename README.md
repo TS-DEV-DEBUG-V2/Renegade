@@ -862,3 +862,11 @@ Written with the help of Claude. The full list is in [CREDITS.md](CREDITS.md).
 <br><br>
 <b>If you like where this goes, leave a star.</b>
 </div>
+
+## Since you've come this far you deserve a joke or 2 !
+
+<div>
+  <img src="docs/media/compiling.png" width="300" align="left">
+  <img src="docs/media/dep.png" width="300" align="right">
+  <br clear="all">
+</div>
