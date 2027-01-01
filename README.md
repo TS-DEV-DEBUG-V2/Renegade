@@ -1,12 +1,12 @@
 <div align="center">
   <img src="docs/media/banner.png" alt="Renegade" width="100%">
-  <img src="docs/media/githubcat.png" alt="GitHub Cat" width="200">
 </div>
 
 <h1 align="left">
   <img src="docs/media/wgpu.png" width="200" align="right" alt="WebGPU">
-  <br><br>
+  <br>
   Renegade
+  <img src="docs/media/githubcat.png" width="100" align="middle" alt="GitHub Cat">
   <br clear="all">
 </h1>
 
