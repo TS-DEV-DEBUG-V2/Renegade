@@ -32,7 +32,7 @@ runs, and all graphics go through WebGPU.**
 [![Open source](https://forthebadge.com/images/badges/open-source.svg)](https://github.com/TS-DEV-DEBUG-V2/Renegade)
 [![Built with love](https://forthebadge.com/images/badges/built-with-love.svg)](#contributing)
 
-<img src="https://skillicons.dev/icons?i=rust,windows,github,githubactions,git,python" alt="Rust, Windows, GitHub, GitHub Actions, Git, Python">
+<img src="docs/media/evil.gif" height="48" align="middle"><img src="https://skillicons.dev/icons?i=rust,windows,github,githubactions,git,python" align="middle" alt="Rust, Windows, GitHub, GitHub Actions, Git, Python"><img src="docs/media/tux.gif" height="48" align="middle">
 
 <a href="LICENSE"><img src="https://www.gnu.org/graphics/agplv3-with-text-162x68.png" alt="GNU AGPLv3: Free as in Freedom" width="162"></a>
 
