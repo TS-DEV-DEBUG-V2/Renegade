@@ -2,9 +2,11 @@
   <img src="docs/media/banner.png" alt="Renegade" width="100%">
 </div>
 
-<img src="https://cdn.simpleicons.org/webgpu" width="200" align="right" alt="WebGPU">
-
-<h1 align="left">Renegade</h1>
+<h1 align="left">
+  <img src="https://cdn.simpleicons.org/webgpu" width="200" align="right" alt="WebGPU">
+  Renegade
+  <br clear="all">
+</h1>
 
 <div align="center">
 
