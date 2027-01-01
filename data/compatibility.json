@@ -33,11 +33,11 @@
   },
   {
     "game": "New Super Mario Bros. U Deluxe",
-    "state": "Reaches its menu",
-    "renegade": "1.0.2",
+    "state": "Playable",
+    "renegade": "1.0.3",
     "computer": "Windows 10, Ryzen 5 PRO 2400G, GeForce GTX 1660",
     "date": "2027-01-01",
-    "notes": "Since 1.0.2. Menus and the story at the start, at 60 FPS. The first commercial game with 32-bit code. Levels are not tested yet"
+    "notes": "Menus, the story at the start, the map, and the beginning of the first level, at 60 FPS. The first commercial game with 32-bit code. In 1.0.2, question blocks vanish when hit, which 1.0.3 fixes. What comes later is not tested"
   },
   {
     "game": "FlappyBirdNX",
