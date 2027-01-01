@@ -36,7 +36,7 @@
 
 mod early;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -67,8 +67,8 @@ struct Results {
     early: early::Early,
     /// By page, since when.
     misses: FxHashMap<u64, (u32, Instant)>,
-    /// Pages that are not allowed to sleep, as they are used too much.
-    restless: HashSet<u64>,
+    /// Pages that were used too much to sleep: until when they may not, and how long that is.
+    restless: FxHashMap<u64, (Instant, Duration)>,
 }
 
 impl Results {
@@ -94,9 +94,8 @@ impl Results {
         }
     }
 
-    /// Whether a page is touched so often that it had better not sleep.
-    fn is_busy(&mut self, page: u64) -> bool {
-        const MOST: u32 = 20_000;
+    /// How often a page was touched lately, with this time.
+    fn miss(&mut self, page: u64) -> u32 {
         const TIME: Duration = Duration::from_secs(1);
         let now = Instant::now();
         let (count, since) = self.misses.entry(page).or_insert((0, now));
@@ -104,10 +103,20 @@ impl Results {
             (*count, *since) = (0, now);
         }
         *count += 1;
-        let is_busy = *count > MOST;
+        *count
+    }
+
+    /// Whether a page is touched so often that it had better not sleep.
+    fn is_busy(&mut self, page: u64, count: u32) -> bool {
+        const MOST: u32 = 20_000;
+        let is_busy = count > MOST;
         if is_busy {
             self.misses.remove(&page);
-            self.restless.insert(page);
+            // A game that loads does a lot that it never does again.
+            const FIRST: Duration = Duration::from_secs(1);
+            const LONGEST: Duration = Duration::from_secs(60);
+            let time = self.restless.get(&page).map_or(FIRST, |r| r.1 * 2).min(LONGEST);
+            self.restless.insert(page, (Instant::now() + time, time));
         }
         is_busy
     }
@@ -170,11 +179,24 @@ impl Asleep {
     /// Somebody is about to touch a page that sleeps.
     #[cold]
     #[inline(never)]
-    fn touched(&self, addr: u64, size: usize) {
+    fn touched(&self, mem: &Memory, addr: u64, size: usize) {
         let end = addr.saturating_add(size as u64);
         let mut results = self.results();
         let is_result = results.touches(addr, end);
-        let is_busy = !is_result && results.is_busy(addr >> PAGE_BITS);
+        let count = if is_result { 0 } else { results.miss(addr >> PAGE_BITS) };
+        if is_result {
+            renegadelog::count!("results touched", size);
+        } else {
+            renegadelog::count!("touched next to results", size);
+            let (from, to) = (addr & !(PAGE_SIZE - 1), end.next_multiple_of(PAGE_SIZE));
+            // Nothing is there any more, and the program uses it a lot, which is slow as long as it sleeps. New results put
+            // it to sleep again. They have to wait for the lock, so that none gets lost.
+            if count > 1 && !results.touches(from, to) {
+                mem.space().wake(from, to - from);
+                return;
+            }
+        }
+        let is_busy = !is_result && results.is_busy(addr >> PAGE_BITS, count);
         if is_result && results.is_coming(addr, end) {
             // Long enough for anything that still works.
             const MOST: Duration = Duration::from_millis(250);
@@ -274,11 +296,14 @@ impl Memory {
     /// way already, whoever needs them waits for `is_back` and does not call.
     pub fn sleep(&self, addr: u64, size: u64, is_coming: bool) -> bool {
         let asleep = &self.tables.asleep;
-        let is_all = size != 0 && pages(addr, size).all(|page| asleep.has(page));
         // It has to be known before the page is hidden, and nobody minds if it is known for nothing.
         let mut results = asleep.results();
-        if !results.restless.is_empty() && pages(addr, size).any(|page| results.restless.contains(&page)) {
-            return false;
+        let is_all = size != 0 && pages(addr, size).all(|page| asleep.has(page));
+        if !results.restless.is_empty() {
+            let now = Instant::now();
+            if pages(addr, size).any(|page| results.restless.get(&page).is_some_and(|r| now < r.0)) {
+                return false;
+            }
         }
         results.longest = results.longest.max(size);
         let result = results.all.entry(addr).or_default();
@@ -318,7 +343,7 @@ impl Memory {
     #[inline(always)]
     pub(super) fn needs(&self, addr: u64, size: usize) {
         if self.tables.asleep.has_any(addr, size) {
-            self.tables.asleep.touched(addr, size);
+            self.tables.asleep.touched(self, addr, size);
         }
     }
 
@@ -398,6 +423,14 @@ mod tests {
         mem.is_back(BASE + 0x5000, 0x1000);
         assert_eq!(mem.read(BASE + 0x5000), Ok([0u8; 4]));
         assert_eq!(calls.load(Ordering::Relaxed), 2);
+        // Nothing is there any more, so the page wakes up once it is used.
+        let sleeps = || mem.tables.asleep.has((BASE + 0x5000) >> PAGE_BITS);
+        assert!(sleeps());
+        mem.write(BASE + 0x5010, [1u8; 4]).unwrap();
+        assert!(!sleeps() && mem.sleep(BASE + 0x5000, 0x100, false) && sleeps());
+        mem.write(BASE + 0x5210, [1u8; 4]).unwrap();
+        assert!(sleeps(), "there is something now");
+        mem.is_back(BASE + 0x5000, 0x100);
         mem.unmap(BASE, 0x8000).unwrap();
         assert_eq!(calls.load(Ordering::Relaxed), 3);
         mem.map(BASE, 0x8000, Perm::RW, 0).unwrap();

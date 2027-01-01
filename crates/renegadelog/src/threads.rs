@@ -73,6 +73,9 @@ pub fn set(role: Role) {
     if KNOWN.replace(Some(role)) == Some(role) {
         return;
     }
+    if crate::often::is_on() {
+        crate::busy::add(role);
+    }
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentThread() -> isize;

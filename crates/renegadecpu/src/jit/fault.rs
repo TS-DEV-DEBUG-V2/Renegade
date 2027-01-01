@@ -102,6 +102,7 @@ mod os {
         let pc = exception.context.add(RIP).cast::<u64>();
         let Some(target) = super::slow_path(*pc) else { return NOT_MINE };
         *pc = target;
+        renegadelog::count!("faults");
         GO_ON
     }
 }

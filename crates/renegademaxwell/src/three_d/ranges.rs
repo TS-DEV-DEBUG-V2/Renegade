@@ -59,6 +59,8 @@ pub(super) struct Ranges {
     sieves: Sieves,
     /// How many were removed that the sieves still know.
     gone: usize,
+    /// Goes up when there is something in more places than before.
+    pub news: u64,
 }
 
 /// What tells quickly that there is nothing.
@@ -110,9 +112,11 @@ impl Sieves {
 impl Ranges {
     pub fn insert(&mut self, place: u64, (size, at): (u32, u64)) {
         let own = SIZES.iter().filter(|&&s| size as u64 > s).count();
-        if self.get(place).is_some_and(|b| b.0 != size) {
+        let before = self.get(place).map(|b| b.0);
+        if before.is_some_and(|b| b != size) {
             self.take_out(place);
         }
+        self.news += (before != Some(size)) as u64;
         let kind = &mut self.kinds[own];
         kind.longest = kind.longest.max(size as u64);
         self.count += kind.all.insert(place, (size, at)).is_none() as usize;
@@ -174,7 +178,7 @@ impl Ranges {
     /// All of them, in order.
     pub fn take(&mut self) -> Vec<(u64, (u32, u64))> {
         let mut all: Vec<_> = self.iter().collect();
-        *self = Ranges::default();
+        *self = Ranges { news: self.news, ..Default::default() };
         all.sort_unstable();
         all
     }

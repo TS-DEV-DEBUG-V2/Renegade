@@ -55,6 +55,7 @@ mod finished;
 mod groups;
 mod handing;
 mod samplers;
+mod sane;
 mod layouts;
 mod mixed;
 mod narrow;
@@ -220,6 +221,8 @@ pub struct GpuRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     builder: Arc<Builder>,
+    /// Made once it is needed.
+    sane: Option<sane::Sane>,
     /// By the address of the program, which the builder keeps in place.
     pipelines: HashMap<(usize, DrawRecipe), Arc<Slot>>,
     samplers: HashMap<(Sampler, bool), wgpu::Sampler>,
@@ -376,6 +379,7 @@ impl GpuRenderer {
         GpuRenderer {
             sending: sending::Sending::new(device.clone(), queue.clone()),
             builder,
+            sane: None,
             device,
             queue,
             pipelines: HashMap::default(),

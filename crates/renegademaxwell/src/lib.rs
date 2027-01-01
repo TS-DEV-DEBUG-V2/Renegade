@@ -59,6 +59,10 @@ pub trait Host {
     /// Reads GPU virtual memory. `false` if any of it is not mapped.
     fn read(&self, at: u64, out: &mut [u8]) -> bool;
     fn write(&mut self, at: u64, data: &[u8]) -> bool;
+    /// The same for a few constants, which programs often write again as they are. Then nothing else has to notice.
+    fn write_constants(&mut self, at: u64, data: &[u8]) -> bool {
+        self.write(at, data)
+    }
     fn increment_syncpoint(&mut self, id: u32);
 
     /// Waits until a syncpoint has a value. Only those that others increment can be late.
@@ -76,6 +80,14 @@ pub trait Host {
     }
     /// Whether nothing wrote to the range since `watch` gave this number for it.
     fn unchanged(&self, _at: u64, _size: usize, _watch: Option<u64>) -> bool {
+        false
+    }
+    /// How many times the GPU itself wrote to memory.
+    fn writes(&self) -> u64 {
+        0
+    }
+    /// Whether the GPU certainly did not write to a range since there were that many writes.
+    fn unwritten(&self, _at: u64, _size: usize, _since: u64) -> bool {
         false
     }
     /// Lets no program touch a range, by GPU address, until its contents were asked for. Then whoever answers calls `look`.
@@ -217,6 +229,7 @@ impl Channel {
 
     /// Does what a `Reader` made of some lists. Use either this or `run`.
     pub fn follow(&mut self, host: &mut dyn Host, orders: &Orders) {
+        self.look_again();
         self.start(host);
         for order in orders.iter() {
             match order {
@@ -235,7 +248,7 @@ impl Channel {
                     // SAFETY: words are bytes too.
                     let (_, data, _) = unsafe { data.align_to::<u8>() };
                     self.engines[subchannel].three_d.settle_for(host, [(at, data.len() as u64)]);
-                    if !host.write(at, data) {
+                    if !host.write_constants(at, data) {
                         renegadelog::warn!(Gpu, "Constants for {at:#x}, which is not mapped");
                     }
                 }
@@ -249,10 +262,14 @@ impl Channel {
         }
     }
 
-    /// The program may have changed textures since the last list.
+    /// The program may have changed anything since the last list.
+    fn look_again(&mut self) {
+        self.engines.iter_mut().for_each(|e| e.three_d.next_list());
+    }
+
+    /// Hands over results that have arrived.
     fn start(&mut self, host: &mut dyn Host) {
         for engine in &mut self.engines {
-            engine.three_d.epoch += 1;
             engine.three_d.deliver(host, false);
         }
     }
@@ -434,6 +451,10 @@ impl Channel {
 
     /// Methods that the channel handles itself. Everything before them has finished, so nothing ever waits here.
     fn host_method(&mut self, host: &mut dyn Host, subchannel: usize, method: usize, value: u32) {
+        // Whoever lets the GPU go on may have changed something before.
+        if method == 7 && value & 0x1f != 2 || method == 0x1d && value & 1 == 0 {
+            self.look_again();
+        }
         match method {
             0 => self.engines[subchannel].class = Class::new(value),
             // The operation of a semaphore.

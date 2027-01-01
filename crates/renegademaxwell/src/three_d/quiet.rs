@@ -28,8 +28,8 @@
 // ==================================================================================================
 
 //! Results that nobody but the GPU looks at. They stay with the renderer, and their pages in guest memory sleep, see
-//! `Host::sleep`. If the program does look at one, it gets it then, and from there on it always gets that one early: with
-//! everything else that is told once results are back, see `later`.
+//! `Host::sleep`. If the program does look at one, it gets it then, and from there on it gets that one early: with everything
+//! else that is told once results are back, see `later`, for as long as `wanted` says.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -46,14 +46,14 @@ pub(super) struct Quiet {
     /// Those that sleep, with their sizes.
     asleep: FxHashMap<u64, u32>,
     /// Those that the program looked at.
-    wanted: FxHashSet<u64>,
+    wanted: wanted::Wanted,
 }
 
 impl Quiet {
     /// A shader wrote to a buffer.
     pub fn wrote(&mut self, place: u64, size: u32) {
         if self.asleep.get(&place).is_none_or(|&s| s < size) {
-            self.waited_for += (self.fresh.insert(place) && self.wanted.contains(&place)) as usize;
+            self.waited_for += (self.fresh.insert(place) && self.wanted.has(place)) as usize;
         }
     }
 
@@ -75,9 +75,10 @@ impl ThreeD {
     pub(super) fn take_wanted(&mut self, host: &mut dyn Host) -> (Vec<(u64, (u32, u64))>, bool) {
         let (mut wanted, mut is_open) = (Vec::new(), false);
         self.storage.quiet.waited_for = 0;
+        self.storage.quiet.wanted.next();
         for place in std::mem::take(&mut self.storage.quiet.fresh) {
             let Some((size, at)) = self.storage.changed.get(place) else { continue };
-            let is_wanted = self.storage.quiet.wanted.contains(&place);
+            let is_wanted = self.storage.quiet.wanted.brings(place);
             let sleeps = host.sleep(at, size as usize, is_wanted);
             if sleeps && !is_wanted {
                 self.storage.quiet.asleep.insert(place, size);
@@ -103,7 +104,7 @@ impl ThreeD {
     /// The program is about to touch part of guest memory, from start to end, and waits.
     pub fn look(&mut self, host: &mut dyn Host, from: u64, to: u64) {
         let looked = self.storage.touching(from, to);
-        self.storage.quiet.wanted.extend(looked.iter().map(|b| b.0));
+        looked.iter().for_each(|b| self.storage.quiet.wanted.add(b.0));
         // The pages do not sleep after this, so all that is in them has to be there.
         self.settle_places(host, &[(from / PAGE * PAGE, to.next_multiple_of(PAGE))]);
     }

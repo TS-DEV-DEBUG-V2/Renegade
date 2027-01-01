@@ -75,14 +75,16 @@ impl GpuRenderer {
         }
         debug_assert_eq!(words.len() as u64 * 4, copies.len() as u64 * SIZE);
         let contents: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let usage = wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST;
+        let usage = wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE;
         let description = wgpu::util::BufferInitDescriptor { label: Some("counts"), contents: &contents, usage };
         let buffer = self.device.create_buffer_init(&description);
         let to = buffer.clone();
+        let check = self.sane.get_or_insert_with(|| sane::Sane::new(&self.device)).check(&self.device, &buffer, copies.len());
         self.step(copies.len() / 4, move |encoder| {
             for (from, at, place) in copies {
                 encoder.copy_buffer_to_buffer(&from, at, &to, place, 4);
             }
+            check(encoder);
         });
         Some((buffer, places))
     }

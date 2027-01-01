@@ -45,6 +45,6 @@ impl ThreeD {
     pub fn go_back(&mut self, to: &Past) {
         (self.constants, self.instance, self.feedback.filled) = (to.constants, to.instance, to.filled);
         // Textures have to be looked at again.
-        self.epoch += 1;
+        self.next_list();
     }
 }

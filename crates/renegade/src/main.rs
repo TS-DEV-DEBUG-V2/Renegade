@@ -225,6 +225,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     if let Some(file) = file {
         // The same for everyone, whatever the settings are.
         renegadelog::start(level.unwrap_or(Detail::Normal).level());
+        renegadelog::often::start();
         save_log(log_file)?;
         greet(engine);
         sound::VOLUME.store(volume.unwrap_or(100), Ordering::Relaxed);
@@ -244,6 +245,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         };
     }
     renegadelog::start(level.unwrap_or(Detail::Normal).level());
+    renegadelog::often::start();
     greet(engine);
     let prepared = data::prepare();
     if let Err(error) = &prepared {

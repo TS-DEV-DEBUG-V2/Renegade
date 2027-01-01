@@ -45,6 +45,7 @@ use super::commands;
 use super::near::Near;
 use super::nv::{Clock, Space};
 use super::pace::{Pace, Turn};
+use super::written::Written;
 use crate::alarm::Alarm;
 
 /// Submissions that can wait. The program stops when there are more.
@@ -102,6 +103,8 @@ pub(super) struct Progress {
     /// Rings when a film has a new picture.
     film_done: (Mutex<()>, Condvar),
     pub quit: AtomicBool,
+    /// Where the GPU wrote itself. Only its own thread uses this.
+    written: Written,
 }
 
 impl Progress {
@@ -172,6 +175,7 @@ impl Gpu {
             films: [const { AtomicBool::new(false) }; SYNCPOINTS],
             film_done: Default::default(),
             quit: AtomicBool::new(false),
+            written: Written::default(),
         };
         Gpu { progress: Arc::new(progress), clock: Clock::default(), memory, renderer: None, worker: None, tickets: 0 }
     }
@@ -329,10 +333,11 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
     // With the memory that each one saw last.
     let mut channels: HashMap<usize, (Channel, Arc<Space>)> = HashMap::new();
     let (mut pace, mut picture) = (Pace::default(), (1, false));
+    let near = Near::default();
     for job in jobs {
         match job {
             Job::Renderer(new) => {
-                complete(&mut channels, memory, progress, clock, &mut renderer);
+                complete(&mut channels, memory, progress, clock, &mut renderer, &near);
                 renderer = Some(new);
             }
             Job::Run { .. } => unreachable!("the other thread read it"),
@@ -340,7 +345,7 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
                 let known = channels.entry(channel).or_insert_with(|| (Channel::default(), space.clone()));
                 known.1 = space.clone();
                 let channel = &mut known.0;
-                let mut bus = Bus { memory, space: &space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                let mut bus = Bus { memory, space: &space, progress, clock, renderer: &mut renderer, picture, near: near.of(&space) };
                 if progress.quit.load(Ordering::Relaxed) {
                     return;
                 }
@@ -353,7 +358,7 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
             }
             Job::Look(from, to, done) => {
                 for (channel, space) in channels.values_mut() {
-                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: near.of(space) };
                     channel.look(&mut bus, from, to);
                 }
                 memory.wake(from, to - from);
@@ -362,15 +367,15 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
             Job::Wait(id, value) => progress.wait_for_film(id, value),
             Job::Close(channel) => {
                 if let Some((channel, space)) = channels.get_mut(&channel) {
-                    channel.finish(&mut Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() });
+                    channel.finish(&mut Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: near.of(space) });
                 }
-                complete(&mut channels, memory, progress, clock, &mut renderer);
+                complete(&mut channels, memory, progress, clock, &mut renderer, &near);
                 channels.remove(&channel);
             }
             Job::Keep(readers, done) => {
                 let mut stand = Stand { readers: readers.unwrap_or_default(), channels: HashMap::new() };
                 for (&number, (channel, space)) in &mut channels {
-                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: near.of(space) };
                     stand.channels.insert(number, (channel.keep(&mut bus), space.clone()));
                 }
                 let _ = done.send(stand);
@@ -380,7 +385,7 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
                     channels.entry(*number).or_insert_with(|| (Channel::default(), space.clone()));
                 }
                 for (number, (channel, space)) in &mut channels {
-                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() };
+                    let mut bus = Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: near.of(space) };
                     let to = stand.channels.get(number);
                     channel.go_back(&mut bus, to.map(|t| &t.0));
                     if let Some((_, old)) = to {
@@ -401,7 +406,7 @@ fn run(jobs: Receiver<Job>, memory: &Memory, progress: &Progress, clock: Clock, 
         // With nothing else to do there is time to wait.
         let has_work = || progress.unfinished.load(Ordering::Acquire) != 1 || progress.quit.load(Ordering::Relaxed);
         for (channel, space) in channels.values_mut().filter(|c| c.0.is_waiting()) {
-            channel.complete_until(&mut Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: Near::default() }, &has_work);
+            channel.complete_until(&mut Bus { memory, space, progress, clock, renderer: &mut renderer, picture, near: near.of(space) }, &has_work);
         }
         progress.unfinished.fetch_sub(1, Ordering::AcqRel);
         progress.tell();
@@ -415,9 +420,10 @@ fn complete(
     progress: &Progress,
     clock: Clock,
     renderer: &mut Option<Box<dyn Renderer + Send>>,
+    near: &Near,
 ) {
     for (channel, space) in channels.values_mut().filter(|c| c.0.is_waiting()) {
-        channel.complete(&mut Bus { memory, space, progress, clock, renderer, picture: (0, false), near: Near::default() });
+        channel.complete(&mut Bus { memory, space, progress, clock, renderer, picture: (0, false), near: near.of(space) });
     }
 }
 
@@ -430,11 +436,12 @@ struct Bus<'a> {
     renderer: &'a mut Option<Box<dyn Renderer + Send>>,
     /// Its number, and whether it is left out.
     picture: (u64, bool),
-    near: Near,
+    near: &'a Near,
 }
 
 impl Bus<'_> {
     fn put(&mut self, to: u64, data: &[u8]) -> bool {
+        self.progress.written.add(to, data.len() as u64);
         if let Some(renderer) = self.renderer {
             renderer.written(to, data.len() as u64);
         }
@@ -483,6 +490,21 @@ impl Host for Bus<'_> {
         parts.into_iter().all(|(to, from, len)| self.put(to, &data[from..from + len])) && is_mapped
     }
 
+    fn write_constants(&mut self, at: u64, data: &[u8]) -> bool {
+        const MOST: usize = 0x200;
+        let mut now = [0; MOST];
+        if let (Some(now), Some(to)) = (now.get_mut(..data.len()), self.piece(at, data.len())) {
+            if self.memory.read_behind(to, now).is_ok() && *now == *data {
+                // Something may be drawn there, which is over now.
+                if let Some(renderer) = self.renderer {
+                    renderer.written(to, data.len() as u64);
+                }
+                return true;
+            }
+        }
+        self.write(at, data)
+    }
+
     fn increment_syncpoint(&mut self, id: u32) {
         self.progress.increment(id);
     }
@@ -515,6 +537,14 @@ impl Host for Bus<'_> {
         watch.is_some_and(|watch| self.piece(at, size).is_some_and(|from| self.memory.unchanged(from, size as u64, watch)))
     }
 
+    fn writes(&self) -> u64 {
+        self.progress.written.count()
+    }
+
+    fn unwritten(&self, at: u64, size: usize, since: u64) -> bool {
+        self.piece(at, size).is_some_and(|from| !self.progress.written.may_touch(from, size as u64, since))
+    }
+
     fn sleep(&mut self, at: u64, size: usize, is_coming: bool) -> bool {
         self.piece(at, size).is_some_and(|from| self.memory.sleep(from, size as u64, is_coming))
     }
@@ -522,6 +552,7 @@ impl Host for Bus<'_> {
     fn write_result(&mut self, at: u64, data: &[u8]) -> bool {
         // Those in several pieces never sleep.
         let Some(to) = self.piece(at, data.len()) else { return self.write(at, data) };
+        self.progress.written.add(to, data.len() as u64);
         if let Some(renderer) = self.renderer {
             renderer.written(to, data.len() as u64);
         }

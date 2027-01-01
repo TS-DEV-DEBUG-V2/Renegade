@@ -57,6 +57,8 @@ struct Entry<T> {
     /// How often in a row something wrote there, or close to it. What changes all the time is not worth watching.
     changes: u32,
     last_use: u64,
+    /// The list of commands when it was right, and the writes of the GPU until then.
+    right: (u64, u64),
 }
 
 struct Cache<K, T> {
@@ -91,6 +93,7 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
     fn get(
         &mut self,
         host: &mut dyn Host,
+        list: u64,
         key: K,
         sources: impl FnOnce() -> Vec<(u64, usize)>,
         make: impl FnOnce(&mut dyn Host) -> Result<T, String>,
@@ -107,8 +110,14 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
             self.entries.retain(|_, e| clock - e.last_use < SWEEP * 4);
         }
         let (mut changes, mut print) = (0, None);
+        let right = (list, host.writes());
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_use = self.clock;
+            let before = std::mem::replace(&mut entry.right, right);
+            if before.0 == list && entry.sources.iter().all(|&(at, size, _)| host.unwritten(at, size, before.1)) {
+                again(&entry.made);
+                return Ok(entry.made.clone());
+            }
             if entry.sources.iter().all(|&(at, size, watch)| host.unchanged(at, size, watch)) {
                 entry.changes = 0;
                 again(&entry.made);
@@ -118,6 +127,10 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
             // Most of the time only something else in the same pages is different, which is quicker to find out than
             // making all of it again.
             for source in &mut entry.sources {
+                renegadelog::count!("read meshes again", source.1);
+                if changes < PATIENCE {
+                    renegadelog::count!("watch meshes again", source.1);
+                }
                 source.2 = if changes < PATIENCE { host.watch(source.0, source.1) } else { None };
             }
             print = print_of(host, &mut self.scratch, entry.sources.iter().map(|s| (s.0, s.1)));
@@ -143,7 +156,7 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
                 again(&made);
             }
         }
-        self.entries.insert(key, Entry { made: made.clone(), sources, print, changes, last_use: self.clock });
+        self.entries.insert(key, Entry { made: made.clone(), sources, print, changes, last_use: self.clock, right });
         Ok(made)
     }
 }
@@ -173,12 +186,12 @@ impl ThreeD {
         let restart = restart.map_or(0, |v| 1 << 32 | v as u64);
         if !indexed {
             let key = [shape, r[0x35d] as u64, r[0x35e] as u64, 0, 0];
-            return self.meshes.lists.get(host, key, Vec::new, make, same, again);
+            return self.meshes.lists.get(host, self.list, key, Vec::new, make, same, again);
         }
         let (at, size) = (address(r, 0x5f2), 1u64 << r[0x5f6].min(2));
         let key = [shape, at, r[0x5f7] as u64, r[0x5f8] as u64, restart];
         let source = || vec![(at + r[0x5f7] as u64 * size, (r[0x5f8] as u64 * size) as usize)];
-        self.meshes.lists.get(host, key, source, make, same, again)
+        self.meshes.lists.get(host, self.list, key, source, make, same, again)
     }
 
     /// Vertices with these attributes, none of which is new for each instance.
@@ -213,6 +226,6 @@ impl ThreeD {
         sources.retain(|s| s.1 != 0);
         let make = |host: &mut dyn Host| fetch(r, host, attributes, numbers, instance).map(|data| Arc::new(data.into()));
         let same = |a: &Arc<Kept>, b: &Arc<Kept>| a[..] == b[..];
-        self.meshes.vertices.get(host, key, || sources, make, same, |kept| kept.again())
+        self.meshes.vertices.get(host, self.list, key, || sources, make, same, |kept| kept.again())
     }
 }

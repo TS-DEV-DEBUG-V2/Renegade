@@ -60,6 +60,8 @@ pub(super) struct Later {
     rounds: VecDeque<Round>,
     /// Where all of them have something.
     sieves: Sieves,
+    /// Goes up when there is something in more places than before.
+    pub news: u64,
 }
 
 impl Later {
@@ -100,6 +102,7 @@ impl Later {
     }
 
     fn add(&mut self, round: Round) {
+        self.news += 1;
         self.sieves.add_all(&round.places);
         self.rounds.push_back(round);
     }
@@ -114,6 +117,7 @@ impl Later {
     fn signal(&mut self, signal: Signal) {
         let Some(round) = self.rounds.iter_mut().rfind(|r| r.is_open) else { return };
         if let Signal::Write(at, data) = &signal {
+            self.news += 1;
             round.written = (round.written.0.min(*at), round.written.1.max(at + data.len() as u64));
         }
         round.signals.push(signal);

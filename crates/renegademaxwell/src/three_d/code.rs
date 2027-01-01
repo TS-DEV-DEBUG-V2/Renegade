@@ -50,6 +50,7 @@ impl Code {
             return true;
         }
         // Before reading, so that nothing gets lost in between.
+        renegadelog::count!("watch code", size);
         let watch = host.watch(at, size);
         let mut now = Buffer::new(size);
         let is_same = host.read(at, &mut now) && now[..] == self.bytes[..];

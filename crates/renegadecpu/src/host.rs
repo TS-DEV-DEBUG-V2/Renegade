@@ -194,6 +194,7 @@ mod os {
     /// The range is inside one view that was writable at first.
     pub unsafe fn protect(at: *mut u8, size: usize, access: super::Access) -> bool {
         let mut old = 0;
+        renegadelog::count!("protections", size / 0x1000);
         let kind = match access {
             super::Access::Nothing => NO_ACCESS,
             super::Access::Read => READ_ONLY,

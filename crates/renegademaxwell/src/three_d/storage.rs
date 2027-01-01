@@ -56,6 +56,11 @@ impl Buffers {
         !self.changed.is_empty() || !self.later.is_empty()
     }
 
+    /// Goes up when shaders wrote to more places than before.
+    pub fn news(&self) -> u64 {
+        self.changed.news + self.later.news
+    }
+
     /// Whether shaders wrote something that was not asked for yet.
     pub fn has_new(&self) -> bool {
         !self.changed.is_empty()
@@ -166,6 +171,7 @@ impl ThreeD {
             have.parts = self.storage.mixed.new_parts(place, parts, true);
             return Some(have);
         }
+        renegadelog::count!("watch storage", size);
         let watch = host.watch(at, size as usize);
         let mut data = vec![0; size as usize];
         if !host.read(at, &mut data) {
@@ -266,8 +272,6 @@ impl ThreeD {
             host.is_back(at, size as usize);
             self.storage.copies.insert(place, data);
         }
-        // Textures may be made of it.
-        self.epoch += 1;
     }
 
     /// The same for what is in one of these ranges, by GPU address and size.
@@ -297,6 +301,13 @@ impl ThreeD {
         }
         let mut ranges = Vec::new();
         for &(stage, shader) in stages {
+            let handles = shader.textures.iter().map(|t| t.handle).chain(shader.images.iter().map(|i| i.handle));
+            let others = handles.flat_map(|h| [Some(h.buffer.unwrap_or(r[0x982] & 0x1f)), h.sampler.map(|s| s.0)]).flatten();
+            let of_regions = shader.regions().into_iter().map(|r| r.0);
+            let used = shader.constants.keys().copied().chain(of_regions).chain(others).fold(0u32, |all, b| all | 1 << (b & 31));
+            if (0..32).filter(|b| used >> b & 1 != 0).all(|buffer| self.is_clean(host, stage, buffer)) {
+                continue;
+            }
             let buffers = &self.constants[stage_index(stage)];
             let mut add = |buffer: u32, from: u32, size: u32| {
                 if let Some(&(at, length)) = buffers.get(buffer as usize).filter(|b| from < b.1) {

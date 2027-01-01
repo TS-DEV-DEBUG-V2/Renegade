@@ -41,6 +41,8 @@ struct Entry {
     /// How often in a row something wrote there. Then comparing is cheaper than watching.
     writes: u32,
     last_use: u64,
+    /// The list of commands when it was right, and the writes of the GPU until then.
+    right: (u64, u64),
 }
 
 #[derive(Default)]
@@ -53,7 +55,7 @@ pub(super) struct Constants {
 
 impl Constants {
     /// `length` bytes from an address, followed by zeros up to `size`.
-    fn get(&mut self, host: &mut dyn Host, at: u64, length: u32, size: u32) -> Arc<Kept> {
+    pub fn get(&mut self, host: &mut dyn Host, list: u64, at: u64, length: u32, size: u32) -> Arc<Kept> {
         const SWEEP: u64 = 1 << 15;
         /// Writes in a row until it is no longer watched, and until it is again.
         const PATIENCE: u32 = 4;
@@ -65,23 +67,34 @@ impl Constants {
         }
         let key = (at, length, size);
         let known = self.known.get_mut(&key);
+        let right = (list, host.writes());
         if let Some(entry) = &known {
+            if entry.right.0 == list && host.unwritten(at, length as usize, entry.right.1) {
+                let entry = known.unwrap();
+                entry.last_use = self.clock;
+                entry.data.again();
+                return entry.data.clone();
+            }
             if host.unchanged(at, length as usize, entry.watch) {
                 let entry = known.unwrap();
-                (entry.writes, entry.last_use) = (0, self.clock);
+                (entry.writes, entry.last_use, entry.right) = (0, self.clock, right);
                 entry.data.again();
                 return entry.data.clone();
             }
         }
         let writes = known.as_ref().map_or(0, |e| (e.writes + 1) % PAUSE);
         // Before reading, so that nothing gets lost in between.
+        renegadelog::count!("read constants", length);
+        if writes < PATIENCE {
+            renegadelog::count!("watch constants", length);
+        }
         let watch = if writes < PATIENCE { host.watch(at, length as usize) } else { None };
         self.scratch.resize(length as usize, 0);
         if !host.read(at, &mut self.scratch) {
             self.scratch.fill(0);
         }
         if let Some(entry) = known {
-            (entry.watch, entry.writes, entry.last_use) = (watch, writes, self.clock);
+            (entry.watch, entry.writes, entry.last_use, entry.right) = (watch, writes, self.clock, right);
             if entry.data[..length as usize] == self.scratch[..] {
                 entry.data.again();
             } else {
@@ -90,7 +103,7 @@ impl Constants {
             return entry.data.clone();
         }
         let data = padded(&self.scratch, size);
-        self.known.insert(key, Entry { data: data.clone(), watch, writes, last_use: self.clock });
+        self.known.insert(key, Entry { data: data.clone(), watch, writes, last_use: self.clock, right });
         data
     }
 }
@@ -108,10 +121,7 @@ impl ThreeD {
         let mut all = Vec::new();
         for binding in &program.bindings {
             if let Binding::Constants { stage, buffer, size } = *binding {
-                let place = self.constants[stage_index(stage)].get(buffer as usize);
-                let (at, length) = place.copied().unwrap_or_default();
-                let base = self.kept_constants.get(host, at, length.min(size), size);
-                all.push(self.with_shared(host, at, length.min(size), base));
+                all.push(self.constant(host, stage, buffer, size));
             }
         }
         all

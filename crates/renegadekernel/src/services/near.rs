@@ -30,7 +30,10 @@
 //! Where the GPU found its addresses lately. Draws look at the same places again and again, and the map of all of them is
 //! large.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+
+use super::nv::Space;
 
 /// GPU addresses from the first one up to the second one, and what is added to get guest addresses.
 type Piece = (u64, u64, u64);
@@ -38,19 +41,32 @@ type Piece = (u64, u64, u64);
 const ENTRIES: usize = 1024;
 const BITS: u32 = 13;
 
-/// Only right as long as nothing is mapped or unmapped.
-pub(super) struct Near([Cell<Piece>; ENTRIES]);
+pub(super) struct Near {
+    pieces: [Cell<Piece>; ENTRIES],
+    /// Whose addresses these are. Nobody changes it, as there is a new one when something is mapped or unmapped.
+    space: RefCell<Option<Arc<Space>>>,
+}
 
 impl Default for Near {
     fn default() -> Near {
-        Near([const { Cell::new((0, 0, 0)) }; ENTRIES])
+        Near { pieces: [const { Cell::new((0, 0, 0)) }; ENTRIES], space: RefCell::default() }
     }
 }
 
 impl Near {
+    /// For these addresses. Forgets everything if it was for others before.
+    pub fn of(&self, space: &Arc<Space>) -> &Near {
+        let mut known = self.space.borrow_mut();
+        if !known.as_ref().is_some_and(|known| Arc::ptr_eq(known, space)) {
+            *known = Some(space.clone());
+            self.pieces.iter().for_each(|p| p.set((0, 0, 0)));
+        }
+        self
+    }
+
     fn entry(&self, at: u64) -> &Cell<Piece> {
         let page = at >> BITS;
-        &self.0[(page ^ page >> 10) as usize % ENTRIES]
+        &self.pieces[(page ^ page >> 10) as usize % ENTRIES]
     }
 
     /// The guest address of a range, if all of it is known to be in one piece.

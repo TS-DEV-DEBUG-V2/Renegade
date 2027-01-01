@@ -60,6 +60,7 @@ mod spread;
 mod sprites;
 mod rows;
 mod shared;
+mod slots;
 mod sieve;
 mod stages;
 mod feedback;
@@ -73,6 +74,7 @@ mod ranges;
 mod recorded;
 mod storage;
 mod vertices;
+mod wanted;
 mod windows;
 
 /// The last one is for compute jobs.
@@ -107,11 +109,13 @@ pub struct ThreeD {
     meshes: meshes::Meshes,
     inputs: recorded::Inputs,
     kept_constants: constants::Constants,
+    slots: slots::Slots,
     feedback: feedback::Feedback,
-    /// When textures were last looked at, the hash of what they held, and what tells of writes since then.
-    textures: HashMap<TextureKey, (u64, u64, Option<u64>)>,
-    /// Goes up when textures may have changed.
-    pub epoch: u64,
+    /// The list when textures were last looked at and the writes of the GPU until then, the hash of what they held, and what
+    /// tells of writes since then.
+    textures: HashMap<TextureKey, ((u64, u64), u64, Option<u64>)>,
+    /// Goes up with each list of commands. The program does not change what one needs while the GPU is at it.
+    pub list: u64,
     /// Which instance of a draw this is.
     instance: u32,
     repeating: Option<repeat::Repeating>,
@@ -559,7 +563,7 @@ impl ThreeD {
         const FACES: u32 = 6;
         let layers = if is_volume { 1 } else { FACES };
         let key = TextureKey { at: 0, width: 1, height: 1, format: Format::Rgba8, levels: 1, layers, is_volume };
-        if self.textures.insert(key, (0, 0, None)).is_none() {
+        if self.textures.insert(key, ((0, 0), 0, None)).is_none() {
             if let Some(renderer) = host.renderer() {
                 renderer.upload(key, &[0; 4 * FACES as usize][..4 * layers as usize]);
             }
@@ -796,21 +800,23 @@ impl ThreeD {
     ) -> Result<(), String> {
         self.settle_for(host, [(at, raw as u64)]);
         let known = self.textures.get(&key).copied();
-        if known.is_some_and(|k| k.0 == self.epoch) {
+        let right = (self.list, host.writes());
+        if known.is_some_and(|k| k.0 .0 == self.list && host.unwritten(at, raw, k.0 .1)) {
             return Ok(());
         }
         if let Some((_, hash, watch)) = known.filter(|k| host.unchanged(at, raw, k.2)) {
-            self.textures.insert(key, (self.epoch, hash, watch));
+            self.textures.insert(key, (right, hash, watch));
             return Ok(());
         }
         // Before reading, so that nothing gets lost in between.
+        renegadelog::count!("watch textures", raw);
         let watch = host.watch(at, raw);
         let mut data = Buffer::new(raw);
         if !host.read(at, &mut data) {
             return Err("a texture that is not mapped".into());
         }
         let hash = crate::fingerprint::of(&data);
-        if self.textures.insert(key, (self.epoch, hash, watch)).is_none_or(|k| k.1 != hash) {
+        if self.textures.insert(key, (right, hash, watch)).is_none_or(|k| k.1 != hash) {
             let pixels = unpack(&data)?;
             if let Some(renderer) = host.renderer() {
                 renderer.upload(key, &pixels);

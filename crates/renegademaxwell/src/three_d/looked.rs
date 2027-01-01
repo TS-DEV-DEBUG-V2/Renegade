@@ -77,11 +77,12 @@ impl ThreeD {
             return None;
         }
         let known = self.textures.get_mut(&key)?;
-        if known.0 != self.epoch {
+        if known.0 .0 != self.list || !host.unwritten(entry.start, entry.raw, known.0 .1) {
+            let right = (self.list, host.writes());
             if !host.unchanged(entry.start, entry.raw, known.2) {
                 return None;
             }
-            known.0 = self.epoch;
+            known.0 = right;
         }
         Some(entry.found)
     }
