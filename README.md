@@ -3,7 +3,7 @@
 </div>
 
 <h1 align="left">
-  <img src="https://cdn.simpleicons.org/webgpu" width="200" align="right" alt="WebGPU">
+  <img src="docs/media/wgpu.png" width="200" align="right" alt="WebGPU">
   <br><br>
   Renegade
   <br clear="all">
