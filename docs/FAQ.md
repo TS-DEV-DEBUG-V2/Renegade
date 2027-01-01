@@ -41,6 +41,16 @@ build it yourself.
 Yes. The options of a game in the library (**F10** or **+**) list the saves that Ryujinx, Yuzu, Eden and similar emulators have for
 it, and also take folders and ZIP files. The save that was there before is copied first, so you can go back.
 
+**Do games with 32-bit code run?**
+The CPU and the kernel can do it, but so far only programs of our own were tried. Please tell how yours goes.
+
+**How do several people play?**
+Connect a gamepad for each, and choose the number of players in the settings. If there is one gamepad too few, the first player has the
+keyboard.
+
+**Nothing happens when a game opens a web page?**
+Renegade needs Microsoft Edge WebView2 for that. Windows 11 always has it, and Windows 10 usually.
+
 **Are there online functions?**
 Homebrew can use sockets if you turn the network on. Nintendo's online services are not supported.
 

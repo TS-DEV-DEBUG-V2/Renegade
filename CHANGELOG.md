@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Super Mario Odyssey** starts, and can be played in its first kingdom. Folders with an unpacked package show up as one game,
+  with its name, version and icon
+- **Programs with 32-bit code**: ARM and Thumb instructions, for the interpreter and the JIT. Only tried with programs of our own so far
+- **Web pages** that games open, such as manuals. The browser that is part of Windows shows them, and gamepads work in them
+- **Who plays?** When a game asks for an account, you can choose one. Error messages and the screen for controllers are real, too
+- **Notices** in the corner: who plays, saved pictures, and gamepads that come and go
+- **TV mode**: games draw as if the console was in its dock. `--docked` on the command line
+- **Up to eight players**, each with a gamepad of their own. `--players` on the command line
+- ETC2 and EAC textures, and small packed formats
+- `--speed` lets time go faster or slower in runs without a window, and `RENEGADE_COUNTS` tells what happens how often
+
+### Faster
+
+- Finished shaders are kept, so that later starts of a game take about half as long
+- The village of Cabo Poco in Pokémon Violet holds its 30 FPS, and would reach about 38 without that limit. With DirectX 12 it gets
+  30, too. The open world has 28 to 30
+- Super Mario Bros. Wonder stays at 60 FPS in its first level
+- Compiled code keeps vector registers in those of the host, and knows many more instructions
+- Memory is looked at once for each list of commands, and nobody waits to find out whether a game looks at a result
+
+### Fixed
+
+- **Early saves of Pokémon Violet made the graphics driver start anew**, and the game stood still. Renegade let the graphics card wait
+  for counts that never came. Nothing waits for them now
+- Shaders with a loop that never ends cannot stop the graphics card any more
+- The first voice of a game could be silent, as in the title of Super Mario Odyssey
+- Sound in films had holes when a picture was late
+- The debug views showed nothing in most games
+
 ## 1.0.0 - 2026-12-31
 
 The first full release: films for the video chip, DirectX 12 next to Vulkan, and all that Pokémon Violet's islands were missing

@@ -7,7 +7,7 @@ Releases for Windows also bring `dxcompiler.dll` and `dxil.dll` of Microsoft's
 [DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler), unchanged from its official release. Its licenses are in
 the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they are the right ones.
 
-146 libraries, listed by `cargo tree` for Windows:
+171 libraries, listed by `cargo tree` for Windows:
 
 | Library | Version | License |
 | --- | --- | --- |
@@ -23,12 +23,16 @@ the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they
 | [bytemuck](https://github.com/Lokathor/bytemuck) | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
 | [bytemuck_derive](https://github.com/Lokathor/bytemuck) | 1.12.1 | Zlib OR Apache-2.0 OR MIT |
 | [byteorder-lite](https://github.com/image-rs/byteorder-lite) | 0.1.0 | Unlicense OR MIT |
+| [bytes](https://github.com/tokio-rs/bytes) | 1.12.2 | MIT |
 | [cfg-if](https://github.com/rust-lang/cfg-if) | 1.0.5 | MIT OR Apache-2.0 |
 | [codespan-reporting](https://github.com/brendanzab/codespan) | 0.11.1 | Apache-2.0 |
+| [cookie](https://github.com/SergioBenitez/cookie-rs) | 0.18.4 | MIT OR Apache-2.0 |
 | [crc32fast](https://github.com/srijs/rust-crc32fast) | 1.5.6 | MIT OR Apache-2.0 |
 | [cursor-icon](https://github.com/rust-windowing/cursor-icon) | 1.2.0 | MIT OR Apache-2.0 OR Zlib |
+| [deranged](https://github.com/jhpratt/deranged) | 0.5.9 | MIT OR Apache-2.0 |
 | [document-features](https://github.com/slint-ui/document-features) | 0.2.12 | MIT OR Apache-2.0 |
 | [dpi](https://github.com/rust-windowing/winit) | 0.1.2 | Apache-2.0 AND MIT |
+| [dunce](https://gitlab.com/kornelski/dunce) | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | [ecolor](https://github.com/emilk/egui) | 0.31.1 | MIT OR Apache-2.0 |
 | [egui](https://github.com/emilk/egui) | 0.31.1 | MIT OR Apache-2.0 |
 | [egui-wgpu](https://github.com/emilk/egui/tree/master/crates/egui-wgpu) | 0.31.1 | MIT OR Apache-2.0 |
@@ -55,6 +59,7 @@ the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they
 | [heck](https://github.com/withoutboats/heck) | 0.5.0 | MIT OR Apache-2.0 |
 | [hexf-parse](https://github.com/lifthrasiir/hexf) | 0.2.1 | CC0-1.0 |
 | [hidapi](https://github.com/ruabmbua/hidapi-rs) | 2.6.7 | MIT |
+| [http](https://github.com/hyperium/http) | 1.6.0 | MIT OR Apache-2.0 |
 | [image](https://github.com/image-rs/image) | 0.25.10 | MIT OR Apache-2.0 |
 | [image-webp](https://github.com/image-rs/image-webp) | 0.2.5 | MIT OR Apache-2.0 |
 | [indexmap](https://github.com/indexmap-rs/indexmap) | 2.15.0 | Apache-2.0 OR MIT |
@@ -71,6 +76,7 @@ the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they
 | [moxcms](https://github.com/awxkee/moxcms.git) | 0.8.2 | BSD-3-Clause OR Apache-2.0 |
 | [naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga) | 24.0.0 | MIT OR Apache-2.0 |
 | [nohash-hasher](https://github.com/paritytech/nohash-hasher) | 0.2.0 | Apache-2.0 OR MIT |
+| [num-conv](https://github.com/jhpratt/num-conv) | 0.2.2 | MIT OR Apache-2.0 |
 | [num-traits](https://github.com/rust-num/num-traits) | 0.2.19 | MIT OR Apache-2.0 |
 | [once_cell](https://github.com/matklad/once_cell) | 1.21.4 | MIT OR Apache-2.0 |
 | [ordered-float](https://github.com/reem/rust-ordered-float) | 4.6.0 | MIT |
@@ -80,6 +86,7 @@ the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they
 | [pin-project-lite](https://github.com/taiki-e/pin-project-lite) | 0.2.19 | Apache-2.0 OR MIT |
 | [png](https://github.com/image-rs/image-png) | 0.18.1 | MIT OR Apache-2.0 |
 | [pollster](https://github.com/zesterer/pollster) | 0.4.0 | Apache-2.0/MIT |
+| [powerfmt](https://github.com/jhpratt/powerfmt) | 0.2.1 | MIT OR Apache-2.0 |
 | [presser](https://github.com/EmbarkStudios/presser) | 0.3.1 | MIT OR Apache-2.0 |
 | [proc-macro2](https://github.com/dtolnay/proc-macro2) | 1.0.113 | MIT OR Apache-2.0 |
 | [profiling](https://github.com/aclysma/profiling) | 1.0.18 | MIT OR Apache-2.0 |
@@ -121,6 +128,9 @@ the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they
 | [thiserror](https://github.com/dtolnay/thiserror) | 2.0.27 | MIT OR Apache-2.0 |
 | [thiserror-impl](https://github.com/dtolnay/thiserror) | 1.0.69 | MIT OR Apache-2.0 |
 | [thiserror-impl](https://github.com/dtolnay/thiserror) | 2.0.27 | MIT OR Apache-2.0 |
+| [time](https://github.com/time-rs/time) | 0.3.55 | MIT OR Apache-2.0 |
+| [time-core](https://github.com/time-rs/time) | 0.1.9 | MIT OR Apache-2.0 |
+| [time-macros](https://github.com/time-rs/time) | 0.2.32 | MIT OR Apache-2.0 |
 | [tracing](https://github.com/tokio-rs/tracing) | 0.1.45 | MIT |
 | [tracing-core](https://github.com/tokio-rs/tracing) | 0.1.37 | MIT |
 | [ttf-parser](https://github.com/harfbuzz/ttf-parser) | 0.25.1 | MIT OR Apache-2.0 |
@@ -133,6 +143,9 @@ the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they
 | [vec_map](https://github.com/contain-rs/vec-map) | 0.8.2 | MIT/Apache-2.0 |
 | [vp8-decoder](https://github.com/AlakazamLabs/vp8) | 0.1.3 | (MIT OR Apache-2.0) AND BSD-3-Clause |
 | [web-time](https://github.com/daxpedda/web-time) | 1.1.0 | MIT OR Apache-2.0 |
+| [webview2-com](https://github.com/wravery/webview2-rs) | 0.39.1 | MIT |
+| [webview2-com-macros](https://github.com/wravery/webview2-rs) | 0.8.1 | MIT |
+| [webview2-com-sys](https://github.com/wravery/webview2-rs) | 0.39.1 | MIT |
 | [wgpu](https://github.com/gfx-rs/wgpu) | 24.0.5 | MIT OR Apache-2.0 |
 | [wgpu-core](https://github.com/gfx-rs/wgpu) | 24.0.5 | MIT OR Apache-2.0 |
 | [wgpu-hal](https://github.com/gfx-rs/wgpu) | 24.0.4 | MIT OR Apache-2.0 |
@@ -140,17 +153,29 @@ the folder `licenses` of the ZIP. `tools/dxc.sh` gets them, and checks that they
 | [wide](https://github.com/Lokathor/wide) | 0.7.33 | Zlib OR Apache-2.0 OR MIT |
 | [winapi-util](https://github.com/BurntSushi/winapi-util) | 0.1.11 | Unlicense OR MIT |
 | [windows](https://github.com/microsoft/windows-rs) | 0.58.0 | MIT OR Apache-2.0 |
+| [windows](https://github.com/microsoft/windows-rs) | 0.62.2 | MIT OR Apache-2.0 |
+| [windows-collections](https://github.com/microsoft/windows-rs) | 0.3.2 | MIT OR Apache-2.0 |
 | [windows-core](https://github.com/microsoft/windows-rs) | 0.58.0 | MIT OR Apache-2.0 |
+| [windows-core](https://github.com/microsoft/windows-rs) | 0.62.2 | MIT OR Apache-2.0 |
+| [windows-future](https://github.com/microsoft/windows-rs) | 0.3.2 | MIT OR Apache-2.0 |
 | [windows-implement](https://github.com/microsoft/windows-rs) | 0.58.0 | MIT OR Apache-2.0 |
+| [windows-implement](https://github.com/microsoft/windows-rs) | 0.60.2 | MIT OR Apache-2.0 |
 | [windows-interface](https://github.com/microsoft/windows-rs) | 0.58.0 | MIT OR Apache-2.0 |
+| [windows-interface](https://github.com/microsoft/windows-rs) | 0.59.3 | MIT OR Apache-2.0 |
 | [windows-link](https://github.com/microsoft/windows-rs) | 0.2.1 | MIT OR Apache-2.0 |
+| [windows-numerics](https://github.com/microsoft/windows-rs) | 0.3.1 | MIT OR Apache-2.0 |
 | [windows-result](https://github.com/microsoft/windows-rs) | 0.2.0 | MIT OR Apache-2.0 |
+| [windows-result](https://github.com/microsoft/windows-rs) | 0.4.1 | MIT OR Apache-2.0 |
 | [windows-strings](https://github.com/microsoft/windows-rs) | 0.1.0 | MIT OR Apache-2.0 |
+| [windows-strings](https://github.com/microsoft/windows-rs) | 0.5.1 | MIT OR Apache-2.0 |
 | [windows-sys](https://github.com/microsoft/windows-rs) | 0.52.0 | MIT OR Apache-2.0 |
 | [windows-sys](https://github.com/microsoft/windows-rs) | 0.61.2 | MIT OR Apache-2.0 |
 | [windows-targets](https://github.com/microsoft/windows-rs) | 0.52.6 | MIT OR Apache-2.0 |
+| [windows-threading](https://github.com/microsoft/windows-rs) | 0.2.1 | MIT OR Apache-2.0 |
+| [windows-version](https://github.com/microsoft/windows-rs) | 0.1.7 | MIT OR Apache-2.0 |
 | [windows_x86_64_gnu](https://github.com/microsoft/windows-rs) | 0.52.6 | MIT OR Apache-2.0 |
 | [winit](https://github.com/rust-windowing/winit) | 0.30.13 | Apache-2.0 |
+| [wry](https://github.com/tauri-apps/wry) | 0.58.3 | Apache-2.0 OR MIT |
 | [zerocopy](https://github.com/google/zerocopy) | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | [zmij](https://github.com/dtolnay/zmij) | 1.0.23 | MIT |
 | zune-core | 0.4.12 | MIT OR Apache-2.0 OR Zlib |

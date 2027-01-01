@@ -24,8 +24,10 @@
 
 ## Built with
 
-wgpu, egui, winit, gilrs, hidapi, ropus, rusty_h264, rusty_h265, rusty_vp9, vp8-decoder, image, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their
+wgpu, egui, winit, wry, gilrs, hidapi, ropus, rusty_h264, rusty_h265, rusty_vp9, vp8-decoder, image, rfd, serde, zune-jpeg and many more. [THIRD-PARTY.md](THIRD-PARTY.md) lists all of them with their
 licenses.
+
+Web pages in games are shown by Microsoft Edge WebView2, which is part of Windows. Renegade does not contain it.
 
 Claude by Anthropic helped to write the code and this documentation.
 
@@ -36,5 +38,7 @@ Thank you to everyone who writes homebrew.
 
 Pokémon Violet is by Game Freak and published by Nintendo and The Pokémon Company. The copy used for testing was dumped from the
 developer's own console, too.
+
+Super Mario Odyssey and Super Mario Bros. Wonder are by Nintendo.
 
 Balatro is by LocalThunk and published by Playstack. The copy used for testing was dumped from the developer's own console.

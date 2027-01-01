@@ -111,7 +111,7 @@ Every game that newly starts in Renegade gets its place here.
 
 <img src="docs/media/violet-world.png" alt="Rain over the garden in Pokémon Violet, with palms and the sea behind it" width="85%">
 
-<sub>The open world, at 25 to 30 FPS on a GeForce GTX 1660.</sub>
+<sub>The open world, at 28 to 30 FPS on a GeForce GTX 1660.</sub>
 
 | At home | Off into the world |
 | :---: | :---: |
@@ -128,6 +128,12 @@ Every game that newly starts in Renegade gets its place here.
 | The first level | The title |
 | :---: | :---: |
 | <img src="docs/media/wonder-level.png" alt="Toad under a tree full of coins"> | <img src="docs/media/wonder-title.png" alt="The title of the game above the level"> |
+
+### Super Mario Odyssey
+
+<img src="docs/media/odyssey.png" alt="Mario in the Cap Kingdom under a huge moon, in the window of Renegade" width="85%">
+
+<sub>Mario in the Cap Kingdom, at about 50 FPS.</sub>
 
 ### Balatro
 
@@ -170,6 +176,8 @@ Every game that newly starts in Renegade gets its place here.
 ### CPU
 
 - JIT from ARM64 to x86-64, with native fast paths for whole numbers, floating point and vectors
+- Programs with 32-bit code, ARM and Thumb, through the same JIT. Only tried with programs of our own so far
+- Vector registers that stay in those of your computer between instructions
 - Portable interpreter as the reference, for anything that the JIT does not know and for tests
 - Guest memory appears at its guest addresses in the host's address space, so most accesses are a single host instruction
 - Hot code in longer traces, and loops that keep guest registers in host registers
@@ -185,6 +193,10 @@ Every game that newly starts in Renegade gets its place here.
 - An SD card that is a folder on your computer, which guest paths cannot leave
 - Accounts with a name, a picture and saves of their own
 - A keyboard on the screen when a game asks for text
+- Web pages that games open, such as manuals, shown by the browser that is part of Windows
+- The question who plays, error messages, and the screen for controllers
+- Notices in the corner, as for saved pictures and gamepads that come and go
+- **TV mode**, where games draw as if the console was in its dock
 - Saves in a folder for each game
 - [Updates and add-ons](#updates-and-add-ons) of games
 - **Saved moments:** F5 keeps everything as it is, and F9 goes back to it, as often as you like until the game closes
@@ -205,11 +217,12 @@ Every game that newly starts in Renegade gets its place here.
   with your own copy of Lossless Scaling, up to 8 times as many
 - A choice of what WebGPU runs on: Vulkan or DirectX 12, and which graphics card
 - Sharper textures at an angle than the game asks for, and your own brightness, contrast and saturation
-- Common texture formats, including BC1 to BC3 and ASTC
+- Common texture formats, including BC1 to BC7, ASTC, ETC2 and EAC
+- **Debug views:** boxes, wires, how often each pixel is drawn, and a color for each draw
 - Compute programs, storage buffers, images, geometry and tessellation programs, and layered targets
 - Programs with two vertex shaders, and floats of 64 bits
 - Counts of what could really be seen, which never make the GPU wait
-- Shaders, the driver's finished pipelines and compiled game code kept on disk, so that a game starts faster the next time.
+- Shaders, finished and ready for the driver, its pipelines and compiled game code kept on disk, so that a game starts faster the next time.
   Many are compiled at once
 - **Films for the console's video chip:** H.264, H.265 with 8 and 10 bits, VP9 and VP8, and the converter that gives them their
   colors. All decoders are written in Rust, and run on threads of their own
@@ -224,6 +237,7 @@ Every game that newly starts in Renegade gets its place here.
 ### Input
 
 - Gamepads, plugged in at any time, with a dead zone that you can set
+- Up to eight players, each with a gamepad that shakes for them alone. The first one can have the keyboard
 - Keyboard, with every key freely chosen
 - Rumble, as strong as you like, and a place to try the motors and the motion sensors
 - Motion: with the mouse, with keys, or with the sensors of a DualShock 4 or DualSense on a cable
@@ -241,7 +255,7 @@ Every game that newly starts in Renegade gets its place here.
 
 | Program | State | Notes |
 | --- | --- | --- |
-| **Pokémon Violet** | 🟡 In game | The star. Title, character, story, films, home, and the open world at 25 to 30 FPS. The Switch has 30. Slower where many people stand together. The whole game was not played yet |
+| **Pokémon Violet** | 🟡 In game | The star. Title, character, story, films, home, the village of Cabo Poco at 30 FPS, and the open world at 28 to 30. The Switch has 30. Slower where many people stand together. The whole game was not played yet |
 | **Balatro** | 🟡 Starts | The first commercial game to boot. Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. And ingame works |
 | **FlappyBirdNX** | 🟢 Playable | 60 FPS. B flaps, which is Z on the keyboard |
 | **Super Haxagon** | 🟢 Playable | 60 FPS |
@@ -250,7 +264,8 @@ Every game that newly starts in Renegade gets its place here.
 | **hbmenu** | 🟡 Works | Starts other programs. Slow at about 27 FPS, as it draws with the CPU |
 | **NX-Shell, Checkpoint, Moonlight, pNES** | 🟡 Menus | They start and show their menus |
 | **DevilutionX, ftpd-classic, ftpsrv** | 🟡 Starts | They show their first screen |
-| **Super Mario Bros. Wonder** | 🟡 In game | Title, choosing a character, and the first level, at about 44 FPS on average. What comes later is not tested |
+| **Super Mario Bros. Wonder** | 🟡 In game | Title, choosing a character, and the first level, at 60 FPS. What comes later is not tested |
+| **Super Mario Odyssey** | 🟡 In game | Title, films, and the start of the Cap Kingdom, at about 50 FPS in an open field. The Switch has 60. The mode for two players works. What comes later is not tested |
 
 More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, also about things that do **not** run.
 
@@ -449,6 +464,9 @@ Without a file the launcher opens. With one, it starts at once.
 | `--api <name>` | What WebGPU runs on: `auto`, `vulkan`, `dx12`, `metal` or `opengl` |
 | `--volume <0 to 100>` | How loud it is |
 | `--resolution <n>` | How many times more pixels in each direction, as in `2` or `1.5` |
+| `--docked` | As if the console was in its dock, where games draw at 1080p |
+| `--players <1 to 8>` | How many people play here |
+| `--behind <slow\|auto\|lag>` | What games do that are too slow: slow down, or leave pictures out |
 | `--fullscreen` | Start without a window frame |
 | `--log <quiet\|normal\|all>` | How much to tell in the terminal |
 | `--log-file <file.txt>` | Also write the log to this file |
@@ -456,9 +474,13 @@ Without a file the launcher opens. With one, it starts at once.
 | `--screenshot <file.png>` | Run for some seconds without a window, and save the last picture |
 | `--seconds <n>` | How long that is, 5 by default |
 | `--press <button>@<n>` | Press a button after n seconds of such a run, as in `A@2.5`. Can be repeated |
+| `--speed <percent>[@n]` | Let time go faster or slower in such a run, maybe only after n seconds |
 | `--state <save\|load>@<n>` | Save the moment after n seconds of such a run, or go back to it |
 
 Options only count for that run, and do not change your settings.
+
+With the environment variable `RENEGADE_COUNTS` set, the log tells every second what happens how often, which thread is how busy, and
+which line of the source waited. That helps to find out why something is slow.
 
 ## Where your data is
 
@@ -504,13 +526,16 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.0:
+Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.0 and the current source:
 
 | | Speed |
 | --- | --- |
-| Pokémon Violet, open world near the start | 25 to 30 FPS, less for moments when something new appears |
+| Pokémon Violet, village of Cabo Poco | 30 FPS, which is the game's limit. About 38 without it |
+| Pokémon Violet, open world near the start, 1,850 draws a frame | 28 to 30 FPS, with little room for more. Less for moments when something new appears |
+| Pokémon Violet, the same with DirectX 12 | 30 FPS in the village, 25 to 29 in the open world |
+| Super Mario Odyssey, in an open field | about 50 FPS. The Switch has 60 |
 | Pokémon Violet, bedroom, 366 draws a frame | about 40 FPS, about 33 at 2x resolution. The Switch has 30 |
-| Super Mario Bros. Wonder, first level | about 44 FPS on average, with short stops while it loads |
+| Super Mario Bros. Wonder, first level | 60 FPS, with short stops while it loads |
 | Pokémon Violet, films | 45 to 50 FPS |
 | Pokémon Violet, story, with up to 900 draws a frame | 8 to 36 FPS |
 | FlappyBirdNX | 60 FPS |
@@ -543,7 +568,7 @@ the icon, and the release script.
 | Path | Contents |
 | --- | --- |
 | [`crates/renegade`](crates/renegade) | The program: launcher, window, menus, input, sound and settings |
-| [`crates/renegadecpu`](crates/renegadecpu) | Guest memory, ARM64 decoding, interpreter and JIT |
+| [`crates/renegadecpu`](crates/renegadecpu) | Guest memory, decoding of ARM64 and 32-bit code, interpreter and JIT |
 | [`crates/renegadekernel`](crates/renegadekernel) | The Horizon kernel and all services |
 | [`crates/renegademaxwell`](crates/renegademaxwell) | GPU command lists, engines, memory layouts and shaders |
 | [`crates/renegaderender`](crates/renegaderender) | WebGPU drawing, and showing pictures |
@@ -585,7 +610,10 @@ game.
 - [x] Super Mario Bros. Wonder in its first level
 - [x] DirectX 12 as a second choice for all graphics
 - [ ] Balatro from start to end
-- [ ] Vector registers kept in host registers
+- [x] Vector registers kept in host registers
+- [x] Programs with 32-bit code
+- [x] Super Mario Odyssey in its first kingdom
+- [ ] Super Mario Odyssey at 60 FPS
 - [ ] Linux
 - [ ] Super Mario Bros. Wonder from start to end
 - [ ] ARM64 hosts, running guest code natively (NCE)
@@ -599,8 +627,10 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 - Films for the console's video chip are checked with test films, but no game that uses them was tried yet. Pokémon Violet decodes
   its films itself. MPEG-2, VC-1 and JPEG pictures for
   the video chip are not there.
-- One save from the start of Pokémon Violet makes the graphics driver restart while the world loads, and the game stands still
-  then. Other saves are fine. The reason is not found yet.
+- **Renegade 1.0.0** can make the graphics driver restart with early saves of Pokémon Violet, and the game stands still then. That is
+  fixed in the source, and will be in the next release.
+- No game with 32-bit code was tried yet.
+- Sometimes Pokémon Violet runs slower from its start on. Starting it again helps. The reason is not found yet.
 - Pokémon Violet gets slower where many people stand together, and stutters when it sees something for the first time.
 - With DirectX 12, the very first start of a large game takes about a minute, as its shaders are compiled. Later ones take seconds.
   Keep `dxcompiler.dll`

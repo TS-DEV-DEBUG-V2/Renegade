@@ -44,7 +44,13 @@ games would feel slow to react.
 - **`interp.rs`** The interpreter. It defines what is right.
 - **`jit/`** Compiles one block at a time into an arena of executable memory. `emit.rs` has the common instructions,
   `vector.rs` floating point and vectors, `asm.rs` a small assembler. What has no fast path calls the interpreter for that
-  instruction. `fault.rs` catches host faults of memory accesses and goes on at a slow path.
+  instruction. `warm.rs` keeps vector registers in those of the host between instructions, and writes each change to memory at once,
+  so that a fault or a call finds them there. `fault.rs` catches host faults of memory accesses and goes on at a slow path.
+
+- **`arm32/`** Programs with 32-bit code. Each ARM or Thumb instruction becomes some of the 64-bit ones, so the interpreter and the
+  JIT run them without knowing. Conditions and the two kinds of code are part of the address that a block has inside Renegade.
+
+`tools/assemble32.sh` makes the test programs for it.
 
 ## Kernel: `renegadekernel`
 
@@ -76,6 +82,10 @@ To add one:
 
 Unknown commands return an error and are logged once, which is the best list of what is missing.
 
+Programs can also open screens of the system: a keyboard, web pages, the choice of an account, errors and controllers. The kernel
+describes what is wanted and the program waits, until the window has an answer. Web pages come from the game's own files, and the
+WebView2 of Windows shows them through wry.
+
 ## GPU: `renegademaxwell`
 
 Knows the hardware, but draws nothing itself.
@@ -84,7 +94,8 @@ Knows the hardware, but draws nothing itself.
 - **`macros.rs`** runs the small programs that games upload
 - **`three_d.rs`** reads registers when something is drawn, and describes it as a `Draw`
 - **`two_d.rs`, `copy.rs`, `inline.rs`** copy and convert
-- **`counters.rs`** counts what is seen. Reports first say that everything was, and are corrected once the host knows
+- **`counters.rs`** counts what is seen. Reports first say that everything was, and are corrected once the host knows.
+  The host never waits for a count: what is not there in time counts as seen
 - **`shader.rs`** translates shaders to WGSL. Branches become a loop over blocks, registers become variables
 - **`tiling.rs`, `astc.rs`** decode memory layouts and textures
 - **`render.rs`** is the interface to whoever really draws
