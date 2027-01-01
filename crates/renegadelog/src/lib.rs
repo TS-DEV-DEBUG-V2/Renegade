@@ -30,6 +30,7 @@
 //! What the emulator tells about itself in the terminal: one line for each thing that happens, with a time, how
 //! important it is, and the part that it comes from.
 
+pub mod laps;
 mod look;
 mod busy;
 pub mod often;

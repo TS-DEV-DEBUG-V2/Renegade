@@ -51,6 +51,7 @@ mod own;
 mod png;
 mod processor;
 mod remote;
+mod hurry;
 mod players;
 mod rumble;
 mod sensors;
@@ -104,6 +105,7 @@ Without a file, the launcher opens. Games have to be decrypted already. A game f
                            can be repeated, and 2@30 changes it after 30 seconds
   --behind <slow|auto|lag> what games do that are too slow: slow down, or lag, which leaves pictures out but keeps their
                            speed
+  --speed <percent>[@second]  let time go faster or slower with --screenshot, maybe only from some second on
   --docked                 as if the console was in its dock, where games draw at 1080p
   --players <1 to 8>       how many people play here
   --fullscreen             start without a window frame
@@ -194,6 +196,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
             Some("--fullscreen") => fullscreen = true,
             Some("--api") => api = Some(apis::named(&text(value()?)?).ok_or(USAGE)?),
             Some("--docked") => docked = true,
+            Some("--speed") => hurry::Hurry::read(&text(value()?)?).ok_or(USAGE)?.start(),
             Some("--players") => {
                 let count = text(value()?)?.parse().ok().filter(|n| (1..=8).contains(n)).ok_or(USAGE)?;
                 players = Some(count);
