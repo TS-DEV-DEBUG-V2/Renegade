@@ -29,6 +29,7 @@
 
 //! `acc`: the users of the console. They are always signed in locally and never online.
 
+use super::screens::Notice;
 use super::users::{User, MOST};
 use super::Simple;
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
@@ -39,6 +40,14 @@ const USER_DATA_SIZE: u64 = 0x80;
 const NO_ONLINE_ACCOUNT: u32 = 124 | 200 << 9;
 const NO_USER: u32 = 124 | 100 << 9;
 const NO_IMAGE: u32 = 124 | 101 << 9;
+
+/// Consoles tell for whom a program was opened, once for each time that somebody else plays.
+fn opened(p: &mut Process, id: Option<&[u8]>) {
+    let Some(user) = p.system.users.find(id).cloned() else { return };
+    if p.system.screens.playing.replace(user.id) != Some(user.id) {
+        p.tell(Notice::Playing { name: user.name, picture: user.picture });
+    }
+}
 
 pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
@@ -62,13 +71,17 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
         }
         99 | 110 | 111 => {}
         102 | 103 => {
+            opened(p, request.data.get(..16));
             let event = p.new_event(true);
             reply.service(Asynchronous { event, code: NO_ONLINE_ACCOUNT });
         }
         130 => reply.service(Simple { name: "acc manager", run: online_account }),
         // Whether new users may be made, and whether the user cannot change.
         50 | 150 => reply.u8(0),
-        101 => reply.service(Simple { name: "acc manager", run: online_account }),
+        101 => {
+            opened(p, request.data.get(..16));
+            reply.service(Simple { name: "acc manager", run: online_account });
+        }
         // Naming the client, in versions for different system software.
         100 | 140 | 160 => {}
         _ => return Err(UNKNOWN_COMMAND),

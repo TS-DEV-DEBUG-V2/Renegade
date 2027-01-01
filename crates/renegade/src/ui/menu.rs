@@ -308,6 +308,8 @@ pub fn while_playing(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     changed |= rows::switch(ui, "Show the speed", "F3 does the same while you play.", &mut settings.shows_speed);
     let note = "Tells when a game stands still because its shaders are being compiled.";
     changed |= rows::switch(ui, "Show shader compilation", note, &mut settings.shows_shaders);
+    let note = "Who plays, saved pictures and controllers, in the corner.";
+    changed |= rows::switch(ui, "Show notices", note, &mut settings.shows_notices);
     let note = "How strongly gamepads shake. You can feel it when you change this.";
     changed |= rows::slider(ui, "Vibration", note, &mut settings.rumble, 100);
     let note = "Clicks touch the console's screen. A real touchscreen always does.";

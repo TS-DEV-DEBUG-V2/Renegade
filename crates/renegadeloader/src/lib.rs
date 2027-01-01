@@ -36,6 +36,7 @@ pub mod dump;
 mod lz4;
 pub mod mods;
 pub mod package;
+pub mod pages;
 pub mod update;
 
 /// Far above any real module, this keeps a damaged header from asking for gigabytes.

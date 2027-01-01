@@ -59,6 +59,7 @@ mod standstill;
 mod states;
 mod ui;
 mod views;
+mod web;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[global_allocator]

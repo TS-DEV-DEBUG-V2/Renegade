@@ -29,7 +29,7 @@
 
 //! Library applets: the system's own screens, such as the keyboard, that programs open and wait for.
 //!
-//! None of them is drawn. Each gives the answer of a user who agrees at once.
+//! Somebody else draws them. Without that, each gives the answer of a user who agrees at once.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,6 +37,8 @@ use std::rc::Rc;
 use super::applet::Parcel;
 use super::inline::Inline;
 use super::keyboard::{Answers, Asked, Events};
+use super::screens::{Choice, Screen};
+use super::{controllers, error_text, pages, players};
 use super::Simple;
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::svc::result;
@@ -152,20 +154,24 @@ impl Library {
         // The first parcel says which version of the applet the program knows, the second what it wants.
         let input = |i: usize| self.inputs.get(i).map(|d| d.borrow().clone()).unwrap_or_default();
         let wanted = input(1);
+        let events = Events { changed: self.changed, output: self.output, interactive: self.interactive };
         let answer = match self.kind {
             CONTROLLERS => {
-                // One player, with the console in their hands.
-                const HANDHELD: u32 = 0x20;
-                Some([1u32, HANDHELD, 0].iter().flat_map(|v| v.to_le_bytes()).collect())
+                // What is on the screen comes after what kind it is.
+                let screen = Screen::Controllers(controllers::read(&wanted, &input(2)));
+                return p.show_screen(screen, self.answers.clone(), events);
             }
             ERROR => {
-                let start = wanted.iter().take(0x20).map(|b| format!("{b:02x}")).collect::<String>();
-                renegadelog::warn!(Service, "The program shows an error message: {start}");
-                None
+                let trouble = error_text::read(&wanted);
+                renegadelog::warn!(Service, "The program shows error {}: \"{}\"", trouble.code, trouble.text);
+                return p.show_screen(Screen::Trouble(trouble), self.answers.clone(), events);
+            }
+            PLAYER_SELECT if players::is_choice(&wanted) => {
+                let screen = Screen::Players(players::read(&wanted, p.system.users.all()));
+                return p.show_screen(screen, self.answers.clone(), events);
             }
             PLAYER_SELECT => Some([&[0; 8][..], &p.system.users.playing().id].concat()),
             KEYBOARD => {
-                let events = Events { changed: self.changed, output: self.output, interactive: self.interactive };
                 if self.is_behind {
                     self.keyboard = Some(Inline::new(self.answers.clone(), events));
                     return;
@@ -178,30 +184,20 @@ impl Library {
                 answer[0] = 1;
                 Some(answer)
             }
-            kind if WEB.contains(&kind) => Some(closed_page(u32_at(&input(0), 8), &wanted)),
+            kind if WEB.contains(&kind) => match pages::read(u32_at(&input(0), 8), &wanted, &p.system.shelf) {
+                Ok(wish) => {
+                    renegadelog::info!(Service, "The page is \"{}\"", wish.address);
+                    return p.show_screen(Screen::Page(wish), self.answers.clone(), events);
+                }
+                Err(what) => {
+                    renegadelog::warn!(Service, "The program wants to show {what}");
+                    Some(pages::closed(u32_at(&input(0), 8), &wanted))
+                }
+            },
             _ => None,
         };
         self.finish(p, answer);
     }
-}
-
-/// The answer of a web page that the user closed.
-fn closed_page(version: u32, wanted: &[u8]) -> Vec<u8> {
-    const WITH_LIST: u32 = 0x8_0000;
-    const REASON: u16 = 1;
-    let mut answer = Vec::new();
-    if version >= WITH_LIST {
-        // One entry, and the kind of page, which is after the count in what the program sent.
-        answer.extend_from_slice(&1u32.to_le_bytes());
-        answer.extend_from_slice(&u32_at(wanted, 4).to_le_bytes());
-        for v in [REASON, 4, 0, 0, 0, 0] {
-            answer.extend_from_slice(&v.to_le_bytes());
-        }
-        answer.resize(0x2000, 0);
-    } else {
-        answer.resize(0x1010, 0);
-    }
-    answer
 }
 
 impl Service for Library {
@@ -218,6 +214,7 @@ impl Service for Library {
             10 => self.start(p),
             // The program has had enough.
             20 | 25 if p.question().is_some() => p.answer_keyboard(None),
+            20 | 25 if p.screen().is_some() => p.answer_screen(Choice::Closed),
             20 | 25 => self.finish(p, None),
             // Whether it went well, and rules for what goes on behind it.
             30 | 50 | 60 | 90 | 150 => {}

@@ -74,7 +74,7 @@ pub enum NoState {
     Ended,
     /// The GPU does not get done.
     Busy,
-    /// Somebody types something, and that window does not come back.
+    /// Somebody types or chooses something, and that window does not come back.
     Typing,
 }
 
@@ -84,7 +84,7 @@ impl Process {
         if self.end.is_some() {
             return Err(NoState::Ended);
         }
-        if self.question().is_some() {
+        if self.question().is_some() || self.screen().is_some() {
             return Err(NoState::Typing);
         }
         if !self.system.nv.wait_for_gpu() {

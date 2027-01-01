@@ -44,6 +44,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Icon, Window, WindowId};
 
+mod dialogs;
+
 use crate::awake;
 use crate::imports;
 use crate::input::{Control, Pads};
@@ -59,6 +61,7 @@ use crate::ui::keyboard::Keyboard;
 use crate::ui::github;
 use crate::ui::logo::{self, Logo};
 use crate::ui::menu::{show_speed, Menu, Message, Wish};
+use crate::ui::notices::Notices;
 use crate::ui::scene::Scene;
 use crate::ui::shaders;
 use crate::ui::shell::{Action, Page, Shell};
@@ -86,6 +89,11 @@ enum Event {
     Frame(u32),
     /// It wants a text, or does not any more.
     Question(u32),
+    /// The same for other screens of the system.
+    Screen(u32),
+    /// Something for the corner.
+    Notice(u32),
+    Web(u32, crate::web::Told),
     /// Something for the user to read.
     Told(u32),
     Ended(u32, Result<(End, String), String>),
@@ -115,6 +123,7 @@ struct Link {
     /// The text that the program wants, and what was typed.
     question: Mutex<Option<Question>>,
     answer: Mutex<Option<Option<String>>>,
+    screens: dialogs::Screens,
     /// What to do with the saved moment, and what came of it.
     step: Mutex<Option<Step>>,
     told: Mutex<Option<String>>,
@@ -133,6 +142,7 @@ struct Game {
     frame: Option<Frame>,
     has_menu: bool,
     keyboard: Option<Keyboard>,
+    open: dialogs::Open,
     /// The buttons that closed something are still held, and the program must not see them.
     is_hushed: bool,
 }
@@ -151,6 +161,7 @@ pub fn run(saved: Saved, options: Options) -> Result<(), Box<dyn std::error::Err
         game: None,
         games: 0,
         pads: Pads::default(),
+        pad_name: None,
         keys: Vec::new(),
         touches: Vec::new(),
         tilt: None,
@@ -183,6 +194,7 @@ fn run_console(
     let mut p = launcher.first()?;
     let mut shown = 0;
     let mut asked = None;
+    let mut seen = None;
     let mut monitor = Monitor::default();
     let rumble = Quiet(pads.rumble);
     let mut slot = Slot::default();
@@ -228,6 +240,7 @@ fn run_console(
                 *link.question.lock().unwrap() = p.question().cloned();
                 tell(Event::Question);
             }
+            dialogs::exchange(link, p, &mut seen, &tell);
             monitor.update(p);
             *link.speed.lock().unwrap() = monitor.speed;
             let (frame, count) = p.frame();
@@ -277,6 +290,7 @@ struct Screen {
     shell: Shell,
     menu: Menu,
     message: Message,
+    notices: Notices,
 }
 
 impl Screen {
@@ -306,6 +320,7 @@ impl Screen {
             shell: Shell::new(animated),
             menu: Menu::default(),
             message: Message::default(),
+            notices: Notices::default(),
             window,
             surface,
             config,
@@ -399,6 +414,8 @@ struct App {
     games: u32,
     /// Lossless Scaling was asked for in this game.
     pads: Pads,
+    /// The gamepad that was there last.
+    pad_name: Option<String>,
     /// Keys that are held.
     keys: Vec<KeyCode>,
     /// Fingers on the window, and the mouse as one of them.
@@ -484,7 +501,7 @@ impl App {
                 return;
             }
         }
-        self.game = Some(Game { number, link, path, title: title.clone(), start: Instant::now(), frame: None, has_menu: false, keyboard: None, is_hushed: false });
+        self.game = Some(Game { number, link, path, title: title.clone(), start: Instant::now(), frame: None, has_menu: false, keyboard: None, open: Default::default(), is_hushed: false });
         if let Some(screen) = &mut self.screen {
             screen.scene.state().stir();
             screen.window.set_title(&format!("{title} - Renegade"));
@@ -496,6 +513,7 @@ impl App {
     }
 
     fn ended(&mut self, events: &ActiveEventLoop, end: Result<(End, String), String>) {
+        self.close_screens();
         let Some(game) = self.game.take() else { return };
         renegadekernel::set_speed(100);
         self.saved.add_time(game.path, game.start.elapsed());
@@ -683,12 +701,20 @@ impl App {
                 self.keys.clear();
                 self.touches.clear();
                 self.update_controller();
+                self.show_page(!open);
             }
             (Wish::Picture, Some(game)) => {
                 if let Some(frame) = &mut game.frame {
                     fetch(&self.gpu, frame);
                 }
-                let told = match game.frame.as_ref().map(save_picture) {
+                let told = match game.frame.as_ref().map(|f| save_picture(f.width, f.height, &f.pixels)) {
+                    Some(Ok(name)) if self.saved.settings.shows_notices => {
+                        renegadelog::info!(App, "Saved {name}");
+                        if let Some(frame) = game.frame.clone() {
+                            self.saved_picture(frame.width, frame.height, &frame.pixels);
+                        }
+                        return;
+                    }
                     Some(Ok(name)) => format!("Saved {name}"),
                     Some(Err(error)) => format!("The picture cannot be saved: {error}"),
                     None => "There is no picture yet".into(),
@@ -717,7 +743,7 @@ impl App {
         let (Some(game), Some(screen)) = (&mut self.game, &self.screen) else { return };
         let mut controller = self.saved.settings.bindings.controller(&self.keys, &self.pads.now());
         game.is_hushed &= controller.buttons != 0;
-        if game.has_menu || game.is_hushed || game.keyboard.is_some() {
+        if game.has_menu || game.is_hushed || game.keyboard.is_some() || game.open.is_there() {
             controller = Controller::default();
         } else if let (Some(from), Motion::Posture { turns, .. }) = (self.tilt, &mut controller.motion) {
             // Across the whole window is half a turn.
@@ -819,6 +845,9 @@ impl App {
             }
             return self.finish_keyboard();
         }
+        if self.has_dialog() {
+            return self.dialog_button(pressed);
+        }
         let is_testing = self.is_testing();
         self.feel(is_testing);
         let Some(screen) = &mut self.screen else { return };
@@ -883,6 +912,9 @@ impl App {
 
     /// Moves through menus with what is held on the gamepad.
     fn steer(&mut self) {
+        if self.has_dialog() {
+            return self.steer_dialog();
+        }
         let is_menu = self.game.as_ref().is_some_and(|g| g.has_menu);
         let is_playing = self.game.is_some() && !is_menu;
         if is_playing || self.is_testing() {
@@ -955,12 +987,13 @@ impl App {
         } else {
             screen.draw_backdrop(&self.gpu, &mut encoder, &view, animated);
         }
-        let Screen { gui, window, shell, menu, message, logo, .. } = screen;
+        let Screen { gui, window, shell, menu, message, notices, logo, .. } = screen;
         let saved = &mut self.saved;
         let mut keyboard = self.game.as_mut().and_then(|g| g.keyboard.take());
+        let mut dialog = self.game.as_mut().and_then(|g| g.open.dialog.take());
         let game = self.game.as_ref();
         // While nothing is over the program, there is nothing to work out.
-        let shows_ui = !has_picture || game.is_some_and(|g| g.has_menu) || saved.settings.shows_speed || saved.settings.shows_shaders || message.is_there() || keyboard.is_some();
+        let shows_ui = !has_picture || game.is_some_and(|g| g.has_menu) || saved.settings.shows_speed || saved.settings.shows_shaders || message.is_there() || keyboard.is_some() || dialog.is_some() || notices.is_there();
         if shows_ui {
             let has_library = self.options.direct.is_none();
             gui.draw(device, queue, &mut encoder, &view, window, size, |context| {
@@ -978,10 +1011,14 @@ impl App {
                     if let Some(keyboard) = keyboard.as_mut().filter(|_| !game.has_menu) {
                         keyboard.show(context, &saved.settings.bindings.for_menus(&pad), &pad);
                     }
+                    if let Some(dialog) = dialog.as_mut().filter(|_| !game.has_menu) {
+                        dialog.show(context, &pad);
+                    }
                     if game.has_menu {
                         wishes.extend(menu.show(context, logo, &game.title, has_library, &mut saved.settings, &held));
                     }
                 }
+                notices.show(context);
                 message.show(context);
             });
         } else {
@@ -998,6 +1035,10 @@ impl App {
         if let (Some(game), Some(keyboard)) = (&mut self.game, keyboard) {
             game.keyboard = Some(keyboard);
             self.finish_keyboard_if_done();
+        }
+        if let (Some(game), Some(dialog)) = (&mut self.game, dialog) {
+            game.open.dialog = Some(dialog);
+            self.finish_dialog();
         }
         actions.into_iter().for_each(|a| self.act(a));
         wishes.into_iter().for_each(|w| self.wish(w));
@@ -1144,6 +1185,9 @@ impl ApplicationHandler<Event> for App {
                 self.update_controller();
                 self.redraw();
             }
+            Event::Screen(number) => self.open_screen(number),
+            Event::Notice(number) => self.tell_notices(number),
+            Event::Web(number, told) => self.heard(number, told),
             Event::Told(number) => {
                 let game = self.game.as_ref().filter(|g| g.number == number);
                 let told = game.and_then(|g| g.link.told.lock().unwrap().take());
@@ -1163,7 +1207,10 @@ impl ApplicationHandler<Event> for App {
                 }
                 self.redraw();
             }
-            Event::Pad(pressed) => self.pad(pressed),
+            Event::Pad(pressed) => {
+                self.notice_pad();
+                self.pad(pressed);
+            }
             Event::Found(programs) => {
                 if let Some(screen) = &mut self.screen {
                     screen.shell.set_programs(&screen.gui.context, programs, &self.saved);
@@ -1206,7 +1253,8 @@ impl ApplicationHandler<Event> for App {
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let is_typing = self.keyboard().is_some();
-        let is_playing = self.game.as_ref().is_some_and(|g| !g.has_menu && g.frame.is_some()) && !is_typing;
+        let has_dialog = self.has_dialog();
+        let is_playing = self.game.as_ref().is_some_and(|g| !g.has_menu && g.frame.is_some()) && !is_typing && !has_dialog;
         let is_testing = self.is_testing();
         if let Some(screen) = &mut self.screen {
             // Where keys are tried out, the page must not react to them.
@@ -1232,12 +1280,15 @@ impl ApplicationHandler<Event> for App {
                 if let Some(screen) = &mut self.screen {
                     screen.resize(&self.gpu, size.width, size.height);
                 }
+                self.fit_page();
             }
             WindowEvent::RedrawRequested => {
                 awake::keep(self.game.as_ref().is_some_and(|g| !g.has_menu));
                 self.draw();
             }
             WindowEvent::Focused(true) => self.away(false),
+            // The page has it now.
+            WindowEvent::Focused(false) if has_dialog => self.keys.clear(),
             WindowEvent::Focused(false) => {
                 self.away(true);
                 // Releases outside the window are never reported.
@@ -1255,7 +1306,11 @@ impl ApplicationHandler<Event> for App {
                         }
                         return self.finish_keyboard();
                     }
-                    self.key(key, event.state == ElementState::Pressed, event.repeat);
+                    let is_down = event.state == ElementState::Pressed;
+                    if has_dialog && !is_ours && self.dialog_key(key, is_down) {
+                        return;
+                    }
+                    self.key(key, is_down, event.repeat);
                 }
             }
             WindowEvent::Touch(touch) if is_playing => {
@@ -1308,12 +1363,12 @@ impl ApplicationHandler<Event> for App {
 }
 
 /// Saves a picture in the folder for them, and returns its name.
-fn save_picture(frame: &Frame) -> std::io::Result<String> {
+fn save_picture(width: u32, height: u32, pixels: &[u8]) -> std::io::Result<String> {
     let folder = data::screenshots();
     std::fs::create_dir_all(&folder)?;
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
     let path: &Path = &folder.join(format!("renegade-{time}.png"));
-    std::fs::write(path, png::encode(frame.width, frame.height, &frame.pixels))?;
+    std::fs::write(path, png::encode(width, height, pixels))?;
     Ok(path.display().to_string())
 }
 

@@ -286,7 +286,10 @@ impl Monitor {
             }
             (self.since, self.before, self.longest) = (now, (frames, draws), Duration::ZERO);
             if self.last.0 != 0 {
-                self.standstill.look(p, self.last.1, now);
+                // Somebody reads or chooses something, which takes as long as it takes.
+                if p.screen().is_none() && p.question().is_none() {
+                    self.standstill.look(p, self.last.1, now);
+                }
             }
         }
     }
@@ -417,6 +420,7 @@ fn load_game(path: &Path, engine: EngineKind) -> Result<Process> {
         Err(error) => renegadelog::warn!(Files, "The saves could not be copied: {error}"),
     }
     process.set_saves(saves);
+    process.set_pages(renegadeloader::pages::of(path));
     match package.data {
         Some(data) => {
             renegadelog::info!(Loader, "Program {:016x} with {} MB of data", npdm.program_id, data.size() >> 20);

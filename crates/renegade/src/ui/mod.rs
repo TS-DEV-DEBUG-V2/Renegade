@@ -33,15 +33,19 @@ pub mod accounts;
 mod console;
 pub mod controls;
 mod debug;
+mod choose;
 mod deep;
+pub mod dialog;
 pub mod keyboard;
 pub mod github;
 pub mod graphics;
+mod hands;
 mod icons;
 pub mod logo;
 pub mod looks;
 mod mark;
 pub mod menu;
+pub mod notices;
 #[cfg(test)]
 mod picture;
 mod progress;
@@ -51,6 +55,9 @@ pub mod shaders;
 pub mod shell;
 pub mod steer;
 pub mod theme;
+mod trouble;
+#[cfg(test)]
+mod pictures;
 mod tryout;
 
 use std::time::{Duration, Instant};

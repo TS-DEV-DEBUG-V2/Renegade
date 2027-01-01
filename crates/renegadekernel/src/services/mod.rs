@@ -31,14 +31,17 @@
 
 mod account;
 mod addons;
+pub mod album;
 mod applet;
 mod archives;
 mod attached;
 pub mod audio;
 mod cloud;
 mod commands;
+mod controllers;
 mod device;
 mod effects;
+mod error_text;
 mod extra;
 mod files;
 mod inline;
@@ -58,9 +61,12 @@ pub mod net;
 pub(crate) mod nv;
 mod opus;
 pub mod pace;
+pub mod pages;
+mod players;
 pub mod region;
 mod retail;
 mod saves;
+pub mod screens;
 mod settings;
 mod splitter;
 mod symbols;
@@ -84,6 +90,10 @@ use crate::Process;
 /// The system version Renegade presents.
 pub const FIRMWARE: [u8; 3] = [19, 0, 1];
 
+pub use controllers::Wanted;
+pub use error_text::Trouble;
+pub use players::Choosing;
+
 /// State that services share.
 pub struct System {
     pub sd: Option<PathBuf>,
@@ -103,6 +113,9 @@ pub struct System {
     pub keyboard: keyboard::Keyboard,
     /// An answer that the program looks at.
     unchecked: Option<keyboard::Asked>,
+    pub screens: screens::Screens,
+    /// Web pages that came with the program.
+    pub shelf: pages::Shelf,
     /// The folder on the host for what the program saves.
     pub saves: Option<PathBuf>,
     /// The program was already told which user started it.
@@ -131,6 +144,8 @@ impl System {
             net: Default::default(),
             keyboard: Default::default(),
             unchecked: None,
+            screens: Default::default(),
+            shelf: Default::default(),
             saves: None,
             user_told: false,
             data: None,
@@ -204,7 +219,7 @@ fn open(name: &str, reply: &mut Reply) -> bool {
         "ldn:u" | "ldn:s" => reply.service(Simple { name: "ldn", run: extra::nearby }),
         "bcat:u" | "bcat:s" | "bcat:a" | "bcat:m" => reply.service(Simple { name: "bcat", run: extra::deliveries }),
         "nsd:u" | "nsd:a" => reply.service(Simple { name: "nsd", run: extra::server_names }),
-        "caps:u" | "caps:su" | "caps:a" | "caps:c" => reply.service(Simple { name: "caps", run: extra::screenshots }),
+        "caps:u" | "caps:su" | "caps:a" | "caps:c" => reply.service(Simple { name: "caps", run: album::run }),
         "mii:u" | "mii:e" => reply.service(Simple { name: "mii", run: extra::miis }),
         "fatal:u" => reply.service(Simple { name: "fatal", run: extra::fatal }),
         "npns:u" | "npns:s" => reply.service(Simple { name: "npns", run: extra::notifications }),

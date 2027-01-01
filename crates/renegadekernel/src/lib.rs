@@ -54,6 +54,9 @@ pub use services::audio::{Speaker, RATE as SOUND_RATE};
 pub use services::display::{Frame, Shown};
 pub use services::hid::{button, Controller, Touch, MAX_TOUCHES, SCREEN};
 pub use services::keyboard::{Kind as KeyboardKind, Question};
+pub use services::pages::{Ending, PageWish};
+pub use services::screens::{Choice, Notice, Screen};
+pub use services::{Choosing, Trouble, Wanted};
 pub use services::motion::Motion;
 pub use services::net::Access as NetworkAccess;
 pub use services::pace::{set_slow, Slow};
@@ -521,6 +524,11 @@ impl Process {
         if let Some(data) = &self.system.data {
             data.remember(file);
         }
+    }
+
+    /// Web pages that came with the title.
+    pub fn set_pages(&mut self, pages: renegadeloader::pages::Library) {
+        self.system.shelf = services::pages::Shelf::new(pages);
     }
 
     /// What was bought for the title later, by its whole number.

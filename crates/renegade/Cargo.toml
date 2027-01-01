@@ -25,3 +25,6 @@ zune-jpeg.workspace = true
 
 [features]
 profile = ["renegadecpu/profile"]
+
+[target.'cfg(windows)'.dependencies]
+wry = { version = "0.58.3", default-features = false }

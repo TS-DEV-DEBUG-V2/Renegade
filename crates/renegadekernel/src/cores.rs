@@ -344,6 +344,7 @@ impl Process {
             && !self.system.nv.gpu.is_busy()
             // Everything waits for what somebody types.
             && self.question().is_none()
+            && self.screen().is_none()
     }
 
     /// Wakes workers that something can be done by.

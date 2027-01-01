@@ -207,6 +207,8 @@ pub struct Settings {
     pub shows_speed: bool,
     /// Whether it is shown that shaders are being compiled.
     pub shows_shaders: bool,
+    /// Small things that are told in a corner, such as that a picture was saved.
+    pub shows_notices: bool,
     /// Whether the left mouse button is a finger on the touchscreen.
     pub mouse_touches: bool,
     /// How strongly gamepads vibrate, in percent.
@@ -266,6 +268,7 @@ impl Default for Settings {
             log: Detail::Normal,
             shows_speed: false,
             shows_shaders: false,
+            shows_notices: true,
             mouse_touches: true,
             rumble: 100,
             animations: true,

@@ -303,23 +303,6 @@ pub fn server_names(p: &mut Process, request: &Request, reply: &mut Reply) -> An
     Ok(())
 }
 
-/// `caps`: screenshots that programs take, which are not kept.
-pub fn screenshots(p: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
-    match request.command {
-        // The version of the program's library, and rules about pictures and films.
-        32 | 33 | 1000 | 1001 | 1003 | 1011 | 1012 => {}
-        // The number of pictures.
-        102 | 142 | 0 | 1 => reply.u64(0),
-        // Where the picture is now.
-        201 | 203 | 205 | 210 => reply.bytes(&[0; 0x20]),
-        140 | 60002 => {
-            blank(p, request.output(0), 0x1000)?;
-        }
-        _ => return Err(UNKNOWN_COMMAND),
-    }
-    Ok(())
-}
-
 /// `mii`: the figures that users make of themselves. There is one that everybody starts with.
 pub fn miis(_: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
     match request.command {
