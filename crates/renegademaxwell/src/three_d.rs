@@ -37,6 +37,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::buffer::Buffer;
+use crate::etc2;
 use crate::render::{numbers as numbers_of, *};
 use crate::shader::{self, Binding, Handle, Program, Purpose, Shader, Stage};
 use crate::tiling::Layout;
@@ -653,10 +654,13 @@ impl ThreeD {
 
         let block = match packing {
             Packing::Astc(w, h) => (w as u32, h as u32),
+            Packing::Etc2(_) => (4, 4),
             _ => (format.block(), format.block()),
         };
         let unit = match packing {
             Packing::Astc(..) => 16,
+            Packing::Etc2(kind) => kind.block() as u32,
+            Packing::Bits44 => 1,
             Packing::None => format.bytes(),
             _ => 2,
         };
@@ -857,20 +861,33 @@ struct Found {
 enum Packing {
     None,
     Astc(usize, usize),
+    /// These become `R16` and `Rg16` if they are numbers.
+    Etc2(etc2::Kind),
     /// Red, green and blue from the lowest bit on, and alpha if there is some.
     Bits565,
     Bits5551,
     Bits4444,
+    /// The one bit comes first.
+    Bits1555,
+    /// Green has no more than the others.
+    Bits556,
+    /// Two in a byte.
+    Bits44,
 }
 
 impl Packing {
     fn expand(self, pixels: &[u8]) -> Vec<u8> {
         let wide = |v: u32, bits: u32| (v * 255 / ((1 << bits) - 1)) as u8;
+        if self == Packing::Bits44 {
+            return pixels.iter().flat_map(|&v| [wide(v as u32 & 15, 4), wide(v as u32 >> 4, 4), 0, 255]).collect();
+        }
         let expand = |c: &[u8]| {
             let v = u16::from_le_bytes([c[0], c[1]]) as u32;
             match self {
                 Packing::Bits565 => [wide(v & 31, 5), wide(v >> 5 & 63, 6), wide(v >> 11, 5), 255],
                 Packing::Bits5551 => [wide(v & 31, 5), wide(v >> 5 & 31, 5), wide(v >> 10 & 31, 5), wide(v >> 15, 1)],
+                Packing::Bits1555 => [wide(v & 1, 1), wide(v >> 1 & 31, 5), wide(v >> 6 & 31, 5), wide(v >> 11, 5)],
+                Packing::Bits556 => [wide(v & 31, 5), wide(v >> 5 & 31, 5), wide(v >> 10, 6), 255],
                 _ => [wide(v & 15, 4), wide(v >> 4 & 15, 4), wide(v >> 8 & 15, 4), wide(v >> 12, 4)],
             }
         };
@@ -910,6 +927,7 @@ fn unpack(
                         let srgb = format == Format::Rgba8Srgb;
                         all.extend(crate::astc::decode(&pixels, size(width), size(height), (w, h), srgb));
                     }
+                    Packing::Etc2(kind) => all.extend(crate::etc2::decode(&pixels, size(width), size(height), kind)),
                     Packing::None => all.extend_from_slice(&pixels),
                     packing => all.extend(packing.expand(&pixels)),
                 }
@@ -982,10 +1000,26 @@ fn texture_format(format: u32, numbers: u32, srgb: bool) -> Result<(Format, Pack
         0x15 => Packing::Bits565,
         0x14 => Packing::Bits5551,
         0x12 => Packing::Bits4444,
+        0x13 => Packing::Bits1555,
+        0x16 => Packing::Bits556,
+        0x1e => Packing::Bits44,
+        0x06 => Packing::Etc2(etc2::Kind::Color),
+        0x0a => Packing::Etc2(etc2::Kind::Holes),
+        0x0b => Packing::Etc2(etc2::Kind::Alpha),
         _ => Packing::None,
     };
     if packing != Packing::None {
         return Ok((if srgb { Rgba8Srgb } else { Rgba8 }, packing));
+    }
+    if let 0x19 | 0x1a = format {
+        let (two, signed) = (format == 0x1a, numbers == 1);
+        let format = match (two, signed) {
+            (false, false) => R16,
+            (false, true) => R16Snorm,
+            (true, false) => Rg16,
+            (true, true) => Rg16Snorm,
+        };
+        return Ok((format, Packing::Etc2(etc2::Kind::Numbers { two, signed })));
     }
     // With signs, without, as whole numbers with and without signs, and as floats.
     let of = |all: [Option<Format>; 5]| match numbers {
@@ -1001,7 +1035,8 @@ fn texture_format(format: u32, numbers: u32, srgb: bool) -> Result<(Format, Pack
         0x01 => of([None, None, Some(Rgba32Sint), Some(Rgba32Uint), Some(Rgba32Float)]),
         0x03 => of([Some(Rgba16Snorm), Some(Rgba16), Some(Rgba16Sint), Some(Rgba16Uint), Some(Rgba16Float)]),
         0x04 => of([None, None, Some(Rg32Sint), Some(Rg32Uint), Some(Rg32Float)]),
-        0x08 => of([Some(Rgba8Snorm), pick(Rgba8, Rgba8Srgb), Some(Rgba8Sint), Some(Rgba8Uint), None]),
+        // The one without alpha says so in where its parts come from.
+        0x07 | 0x08 => of([Some(Rgba8Snorm), pick(Rgba8, Rgba8Srgb), Some(Rgba8Sint), Some(Rgba8Uint), None]),
         0x09 => of([None, Some(Rgb10A2), None, Some(Rgb10A2Uint), None]),
         0x0c => of([Some(Rg16Snorm), Some(Rg16), Some(Rg16Sint), Some(Rg16Uint), Some(Rg16Float)]),
         0x0f => of([None, None, Some(R32Sint), Some(R32Uint), Some(R32Float)]),

@@ -31,6 +31,7 @@
 //! host graphics interface. Method numbers follow NVIDIA's open documentation.
 
 mod astc;
+mod etc2;
 pub mod buffer;
 mod copy;
 mod counters;
