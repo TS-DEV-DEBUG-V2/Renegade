@@ -75,11 +75,13 @@ fn costs() {
         match recipe {
             Recipe::Draw(recipe) => {
                 let layout = layouts::layout(&device, &program, wgpu::ShaderStages::VERTEX_FRAGMENT);
-                create_pipeline(&device, &program, recipe, format, layout.as_ref(), finished.cache.as_ref());
+                let modules = ready::Modules::from_text(&device, &program);
+                create_pipeline(&device, &program, recipe, format, layout.as_ref(), finished.cache.as_ref(), &modules);
             }
             Recipe::Job => {
                 let layout = layouts::layout(&device, &program, wgpu::ShaderStages::COMPUTE);
-                builder::create_job(&device, &program, layout.as_ref(), finished.cache.as_ref());
+                let modules = ready::Modules::from_text(&device, &program);
+                builder::create_job(&device, layout.as_ref(), finished.cache.as_ref(), &modules);
             }
         }
         finished.add();

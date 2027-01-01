@@ -260,6 +260,11 @@ impl super::Device {
     ) -> Result<super::CompiledShader, crate::PipelineError> {
         use naga::back::hlsl;
 
+        // Renegade: this is what came out of all of this before.
+        if let Some(ref code) = stage.module.ready {
+            return Ok(super::CompiledShader::Kept(code.clone()));
+        }
+
         let frag_ep = fragment_stage
             .map(|fs_stage| {
                 hlsl::FragmentEntryPoint::new(&fs_stage.module.naga.module, fs_stage.entry_point)
@@ -322,6 +327,7 @@ impl super::Device {
         // Renegade: the same source may have been compiled at an earlier time.
         let kept = super::kept::kept();
         if let Some(code) = kept.as_ref().and_then(|k| k.get(&source, raw_ep, &full_stage)) {
+            crate::ready::note(naga_stage, &code);
             return Ok(super::CompiledShader::Kept(code));
         }
 
@@ -347,13 +353,16 @@ impl super::Device {
             )
         };
 
-        if let (Some(kept), Ok(compiled)) = (&kept, &result) {
+        if let Ok(compiled) = &result {
             let code = compiled.create_native_shader();
             // SAFETY: the compiler's result is that long, and stays until the end of this function.
             let code = unsafe {
                 core::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength)
             };
-            kept.add(&source, raw_ep, &full_stage, code);
+            crate::ready::note(naga_stage, code);
+            if let Some(kept) = &kept {
+                kept.add(&source, raw_ep, &full_stage, code);
+            }
         }
 
         let log_level = if result.is_ok() {
@@ -1499,12 +1508,27 @@ impl crate::Device for super::Device {
         match shader {
             crate::ShaderInput::Naga(naga) => Ok(super::ShaderModule {
                 naga,
+                ready: None,
                 raw_name,
                 runtime_checks: desc.runtime_checks,
             }),
-            crate::ShaderInput::SpirV(_) => {
-                panic!("SPIRV_SHADER_PASSTHROUGH is not enabled for this backend")
-            }
+            // Renegade: not SPIR-V, but what `ready::take` gave, which is for DirectX here.
+            crate::ShaderInput::SpirV(code) => Ok(super::ShaderModule {
+                naga: crate::NagaShader {
+                    module: std::borrow::Cow::Owned(naga::Module::default()),
+                    // There is no other way to get an empty one.
+                    info: naga::valid::Validator::new(
+                        naga::valid::ValidationFlags::empty(),
+                        naga::valid::Capabilities::empty(),
+                    )
+                    .validate(&naga::Module::default())
+                    .map_err(|e| crate::ShaderError::Compilation(format!("{e}")))?,
+                    debug_source: None,
+                },
+                ready: Some(bytemuck::cast_slice(code).to_vec()),
+                raw_name,
+                runtime_checks: desc.runtime_checks,
+            }),
         }
     }
     unsafe fn destroy_shader_module(&self, _module: super::ShaderModule) {

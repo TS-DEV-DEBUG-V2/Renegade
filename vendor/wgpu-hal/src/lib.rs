@@ -265,6 +265,8 @@ pub mod api {
 }
 
 mod dynamic;
+/// Added for Renegade.
+pub mod ready;
 
 pub(crate) use dynamic::impl_dyn_resource;
 pub use dynamic::{

@@ -955,6 +955,8 @@ impl super::Device {
                     naga::back::spv::write_vec(&module, &info, options, Some(&pipeline_options))
                 }
                 .map_err(|e| crate::PipelineError::Linkage(stage_flags, format!("{e}")))?;
+                // Renegade: a later start can have it at once.
+                crate::ready::note(naga_stage, bytemuck::cast_slice(&spv));
                 self.create_shader_module_impl(&spv)?
             }
         };

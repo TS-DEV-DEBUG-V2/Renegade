@@ -53,7 +53,7 @@ fn belonging(base: &Path) -> Vec<PathBuf> {
     let is_mine = |path: &PathBuf| {
         let rest = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(name));
         // Another game's name can start with the same letters, and names have dots, too.
-        path.is_file() && rest.is_some_and(|r| ["", ".code", ".dxil", ".host"].contains(&r))
+        path.is_file() && rest.is_some_and(|r| ["", ".code", ".dxil", ".host", ".ready-dx", ".ready-vk"].contains(&r))
     };
     fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(is_mine).collect()
 }

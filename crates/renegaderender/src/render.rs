@@ -63,6 +63,7 @@ mod passes;
 mod patience;
 mod progress;
 mod quick;
+mod ready;
 mod scaled;
 mod sending;
 mod shared;
@@ -272,6 +273,7 @@ impl Gpu {
                     | wgpu::Features::VERTEX_WRITABLE_STORAGE
                     | wgpu::Features::TEXTURE_ATOMIC
                     | wgpu::Features::PIPELINE_CACHE
+                    | wgpu::Features::SPIRV_SHADER_PASSTHROUGH
                     | wgpu::Features::BGRA8UNORM_STORAGE
                     | wgpu::Features::POLYGON_MODE_LINE
                     | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER),
@@ -280,6 +282,7 @@ impl Gpu {
         };
         let host = adapter.get_info();
         renegadelog::info!(Gpu, "Using \"{}\" through {:?}", host.name, host.backend);
+        ready::set_host(&host);
         let (device, queue) = adapter.request_device(&description, None).await.ok()?;
         // Otherwise wgpu ends the whole program. A wrong picture is better than a lost game.
         device.on_uncaptured_error(Box::new(|error| {
@@ -1370,12 +1373,9 @@ fn create_pipeline(
     depth_format: wgpu::TextureFormat,
     layout: Option<&layouts::Layouts>,
     cache: Option<&wgpu::PipelineCache>,
+    modules: &ready::Modules,
 ) -> wgpu::RenderPipeline {
     let layout = layout.map(|layout| layouts::pipeline(device, layout));
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("guest"),
-        source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
-    });
     let attributes = vertex_attributes(program, key.instanced);
     let buffers = vertex_buffers(&attributes);
     let state = &key.state;
@@ -1396,7 +1396,7 @@ fn create_pipeline(
         label: Some("guest"),
         layout: layout.as_ref(),
         vertex: wgpu::VertexState {
-            module: &module,
+            module: modules.of(ready::Stage::Vertex),
             entry_point: Some("vertex"),
             compilation_options: Default::default(),
             buffers: &buffers,
@@ -1432,7 +1432,7 @@ fn create_pipeline(
         }),
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
-            module: &module,
+            module: modules.of(ready::Stage::Fragment),
             entry_point: Some("fragment"),
             compilation_options: Default::default(),
             targets: &targets,

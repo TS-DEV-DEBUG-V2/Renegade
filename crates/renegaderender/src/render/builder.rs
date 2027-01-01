@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use super::cache::Cache;
 use super::finished::Finished;
 use super::origins::Origins;
+use super::ready::{self, Modules, Ready, Stage};
 use super::waiting::{Need, Waiting};
 use super::{create_pipeline, layouts, progress};
 
@@ -115,6 +116,7 @@ struct Shared {
     cache: Option<Cache>,
     origins: Option<Origins>,
     finished: Finished,
+    ready: Option<Ready>,
     built: AtomicUsize,
 }
 
@@ -156,7 +158,9 @@ impl Builder {
         let depth_format =
             if precise { wgpu::TextureFormat::Depth32FloatStencil8 } else { wgpu::TextureFormat::Depth24PlusStencil8 };
         let finished = Finished::open(&device, file);
-        let shared = Shared { device, depth_format, queue: Queue::default(), cache, origins, finished, built: AtomicUsize::new(0) };
+        let ready = file.and_then(|file| Ready::open(&device, |ending| beside(file, ending)));
+        let (queue, built) = (Queue::default(), AtomicUsize::new(0));
+        let shared = Shared { device, depth_format, queue, cache, origins, finished, ready, built };
         let shared = Arc::new(shared);
         // The guest and the renderer need the others.
         for _ in 0..(threads() * 3 / 4).clamp(1, 12) {
@@ -337,16 +341,34 @@ impl Shared {
         let program = &*slot.program;
         let start = Instant::now();
         let finished = self.finished.cache.as_ref();
-        let (built, error) = catch(|| match &slot.recipe {
+        let layout = match slot.recipe {
+            Recipe::Draw(_) => layouts::layout(&self.device, program, wgpu::ShaderStages::VERTEX_FRAGMENT),
+            Recipe::Job => layouts::layout(&self.device, program, wgpu::ShaderStages::COMPUTE),
+        };
+        let make = |modules: &Modules| match &slot.recipe {
             Recipe::Draw(recipe) => {
-                let layout = layouts::layout(&self.device, program, wgpu::ShaderStages::VERTEX_FRAGMENT);
-                Built::Draw(create_pipeline(&self.device, program, recipe, self.depth_format, layout.as_ref(), finished), layout)
-            },
-            Recipe::Job => {
-                let layout = layouts::layout(&self.device, program, wgpu::ShaderStages::COMPUTE);
-                Built::Job(create_job(&self.device, program, layout.as_ref(), finished), layout)
+                let pipeline =
+                    create_pipeline(&self.device, program, recipe, self.depth_format, layout.as_ref(), finished, modules);
+                Built::Draw(pipeline, layout.clone())
             }
+            Recipe::Job => Built::Job(create_job(&self.device, layout.as_ref(), finished, modules), layout.clone()),
+        };
+        // Only the text tells the host what gets bound, if there is no layout.
+        let ready = self.ready.as_ref().filter(|_| layout.is_some());
+        let again = ready.and_then(|r| r.find(program)).and_then(|code| {
+            let (built, error) = catch(|| make(&Modules::from_code(&self.device, &code)));
+            error.is_none().then_some(built)
         });
+        let (built, error) = match again {
+            Some(built) => (built, None),
+            None => {
+                let ((built, code), error) = catch(|| ready::watch(|| make(&Modules::from_text(&self.device, program))));
+                if let Some(ready) = ready.filter(|_| error.is_none()) {
+                    ready.keep(program, &code);
+                }
+                (built, error)
+            }
+        };
         let number = self.built.fetch_add(1, Ordering::Relaxed) + 1;
         renegadelog::counts::PIPELINES.add(1);
         progress::built(start.elapsed().as_secs_f32() * 1000.0);
@@ -370,19 +392,15 @@ impl Shared {
 
 pub(super) fn create_job(
     device: &wgpu::Device,
-    program: &Program,
     layout: Option<&layouts::Layouts>,
     cache: Option<&wgpu::PipelineCache>,
+    modules: &Modules,
 ) -> wgpu::ComputePipeline {
     let layout = layout.map(|layout| layouts::pipeline(device, layout));
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("job"),
-        source: wgpu::ShaderSource::Wgsl(program.wgsl.as_str().into()),
-    });
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("job"),
         layout: layout.as_ref(),
-        module: &module,
+        module: modules.of(Stage::Compute),
         entry_point: Some("compute"),
         compilation_options: Default::default(),
         cache,

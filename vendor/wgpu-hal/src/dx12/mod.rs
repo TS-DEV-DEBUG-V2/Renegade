@@ -976,6 +976,8 @@ impl crate::DynPipelineLayout for PipelineLayout {}
 #[derive(Debug)]
 pub struct ShaderModule {
     naga: crate::NagaShader,
+    /// Finished at an earlier time, and then there is nothing else (Renegade).
+    ready: Option<Vec<u8>>,
     raw_name: Option<ffi::CString>,
     runtime_checks: wgt::ShaderRuntimeChecks,
 }
