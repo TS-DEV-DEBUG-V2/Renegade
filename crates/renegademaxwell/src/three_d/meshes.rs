@@ -54,8 +54,7 @@ struct Entry<T> {
     sources: Vec<(u64, usize, Option<u64>)>,
     /// The fingerprint of what was there.
     print: u64,
-    /// How often in a row something wrote there, or close to it. What changes all the time is not worth watching.
-    changes: u32,
+    worth: worth::Worth,
     last_use: u64,
     /// The list of commands when it was right, and the writes of the GPU until then.
     right: (u64, u64),
@@ -100,16 +99,13 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
         same: impl FnOnce(&T, &T) -> bool,
         again: impl FnOnce(&T),
     ) -> Result<T, String> {
-        /// Writes in a row before it is not watched any more, and until it is again.
-        const PATIENCE: u32 = 4;
-        const PAUSE: u32 = 256;
         const SWEEP: u64 = 1 << 15;
         self.clock += 1;
         if self.clock % SWEEP == 0 {
             let clock = self.clock;
             self.entries.retain(|_, e| clock - e.last_use < SWEEP * 4);
         }
-        let (mut changes, mut print) = (0, None);
+        let (mut worth, mut watched, mut print) = (worth::Worth::default(), true, None);
         let right = (list, host.writes());
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.last_use = self.clock;
@@ -119,29 +115,28 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
                 return Ok(entry.made.clone());
             }
             if entry.sources.iter().all(|&(at, size, watch)| host.unchanged(at, size, watch)) {
-                entry.changes = 0;
+                entry.worth.saved(entry.sources.iter().map(|s| s.1).sum());
                 again(&entry.made);
                 return Ok(entry.made.clone());
             }
-            changes = (entry.changes + 1) % PAUSE;
+            watched = entry.worth.again();
+            worth = entry.worth;
             // Most of the time only something else in the same pages is different, which is quicker to find out than
             // making all of it again.
             for source in &mut entry.sources {
                 renegadelog::count!("read meshes again", source.1);
-                if changes < PATIENCE {
+                if watched {
                     renegadelog::count!("watch meshes again", source.1);
                 }
-                source.2 = if changes < PATIENCE { host.watch(source.0, source.1) } else { None };
+                source.2 = if watched { host.watch(source.0, source.1) } else { None };
             }
             print = print_of(host, &mut self.scratch, entry.sources.iter().map(|s| (s.0, s.1)));
             if print == Some(entry.print) {
-                entry.changes = changes;
                 again(&entry.made);
                 return Ok(entry.made.clone());
             }
         }
         // Before reading, so that nothing gets lost in between.
-        let watched = changes < PATIENCE;
         let sources: Vec<_> = sources()
             .into_iter()
             .map(|(at, size)| (at, size, if watched { host.watch(at, size) } else { None }))
@@ -152,11 +147,10 @@ impl<K: Hash + Eq, T: Clone> Cache<K, T> {
             // Something else in the same pages may have changed.
             if same(&entry.made, &made) {
                 made = entry.made.clone();
-                changes = 0;
                 again(&made);
             }
         }
-        self.entries.insert(key, Entry { made: made.clone(), sources, print, changes, last_use: self.clock, right });
+        self.entries.insert(key, Entry { made: made.clone(), sources, print, worth, last_use: self.clock, right });
         Ok(made)
     }
 }

@@ -34,10 +34,24 @@ use super::ranges::Ranges;
 use super::*;
 use crate::fingerprint;
 
+/// A buffer whose contents the renderer has.
+#[derive(Clone, Copy)]
+struct Known {
+    size: u32,
+    hash: u64,
+    /// What tells of writes since then. `None` if it is not watched.
+    watch: Option<u64>,
+    /// Whether the contents came from the renderer, and nobody could have written there since.
+    is_back: bool,
+    worth: worth::Worth,
+    /// The list of commands when it was right, and the writes of the GPU until then.
+    right: (u64, u64),
+}
+
 #[derive(Default)]
 pub(super) struct Buffers {
-    /// Size and hash of what the renderer has, by address, and what tells of writes since then.
-    known: HashMap<u64, (u32, u64, Option<u64>)>,
+    /// What the renderer has, by address.
+    known: HashMap<u64, Known>,
     /// Buffers that shaders wrote to.
     pub(super) changed: Ranges,
     pub(super) quiet: quiet::Quiet,
@@ -83,7 +97,7 @@ impl Buffers {
 
     /// Whether the program did not write to a buffer after shaders did.
     pub fn is_right(&self, host: &dyn Host, place: u64, at: u64, size: u32) -> bool {
-        let is_untouched = || self.known.get(&place).is_none_or(|k| k.2.is_none() || host.unchanged(at, size as usize, k.2));
+        let is_untouched = || self.known.get(&place).is_none_or(|k| k.is_back || host.unchanged(at, size as usize, k.watch));
         self.quiet.has(place, size) || is_untouched() || self.is_same(host, place, at, size)
     }
 
@@ -166,20 +180,39 @@ impl ThreeD {
             self.settle_places(host, &[(place, end)]);
             Vec::new()
         });
-        let known = self.storage.known.get(&place).copied().filter(|k| k.0 == size);
-        if known.is_some_and(|k| host.unchanged(at, size as usize, k.2)) {
+        let right = (self.list, host.writes());
+        let mut known = self.storage.known.get_mut(&place).filter(|k| k.size == size);
+        let is_same = known.as_mut().is_some_and(|k| {
+            let is_right = !k.is_back && k.right.0 == right.0 && host.unwritten(at, size as usize, k.right.1);
+            let is_same = is_right || host.unchanged(at, size as usize, k.watch);
+            if is_same && !is_right {
+                k.worth.saved(size as usize);
+            }
+            if is_same {
+                k.right = right;
+            }
+            is_same
+        });
+        if is_same {
             have.parts = self.storage.mixed.new_parts(place, parts, true);
             return Some(have);
         }
-        renegadelog::count!("watch storage", size);
-        let watch = host.watch(at, size as usize);
+        let mut worth = known.as_ref().map(|k| k.worth).unwrap_or_default();
+        let hash_before = known.as_ref().map(|k| k.hash);
+        let is_worth_it = hash_before.is_none() || worth.again();
+        let watch = if is_worth_it {
+            renegadelog::count!("watch storage", size);
+            host.watch(at, size as usize)
+        } else {
+            None
+        };
         let mut data = vec![0; size as usize];
         if !host.read(at, &mut data) {
             return None;
         }
         let hash = fingerprint::of(&data);
-        self.storage.known.insert(place, (size, hash, watch));
-        let has_all = known.is_some_and(|k| k.1 == hash);
+        self.storage.known.insert(place, Known { size, hash, watch, is_back: false, worth, right });
+        let has_all = hash_before == Some(hash);
         have.parts = self.storage.mixed.new_parts(place, parts, has_all);
         if has_all {
             return Some(have);
@@ -190,7 +223,7 @@ impl ThreeD {
 
     /// A buffer that is going to be filled from its start to its end, so that what is in it does not matter.
     pub(super) fn buffer_to_fill(&mut self, host: &mut dyn Host, at: u64, place: u64, size: u32) -> Option<Storage> {
-        let is_known = self.storage.known.get(&place).is_some_and(|k| k.0 == size);
+        let is_known = self.storage.known.get(&place).is_some_and(|k| k.size == size);
         let end = place + size as u64;
         if !is_known || self.storage.changed.touching(place, end).any(|(other, _)| other != place) {
             return self.buffer(host, at, place, size, true);
@@ -267,7 +300,9 @@ impl ThreeD {
                 host.is_back(at, size as usize);
                 continue;
             };
-            self.storage.known.insert(place, (size, fingerprint::of(&data), None));
+            let (hash, old) = (fingerprint::of(&data), self.storage.known.get(&place));
+            let worth = old.map(|k| k.worth).unwrap_or_default();
+            self.storage.known.insert(place, Known { size, hash, watch: None, is_back: true, worth, right: (0, 0) });
             let old = self.storage.copies.get(&place).map(|old| &old[..]);
             for (start, end) in merge::changes(old, &data) {
                 host.write_result(at + start as u64, &data[start..end]);

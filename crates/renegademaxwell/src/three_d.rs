@@ -76,6 +76,7 @@ mod storage;
 mod vertices;
 mod wanted;
 mod windows;
+mod worth;
 
 /// The last one is for compute jobs.
 const STAGES: usize = 6;

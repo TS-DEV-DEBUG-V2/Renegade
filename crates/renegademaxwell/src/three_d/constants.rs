@@ -38,8 +38,7 @@ struct Entry {
     data: Arc<Kept>,
     /// Tells of writes to where it comes from.
     watch: Option<u64>,
-    /// How often in a row something wrote there. Then comparing is cheaper than watching.
-    writes: u32,
+    worth: worth::Worth,
     last_use: u64,
     /// The list of commands when it was right, and the writes of the GPU until then.
     right: (u64, u64),
@@ -57,16 +56,13 @@ impl Constants {
     /// `length` bytes from an address, followed by zeros up to `size`.
     pub fn get(&mut self, host: &mut dyn Host, list: u64, at: u64, length: u32, size: u32) -> Arc<Kept> {
         const SWEEP: u64 = 1 << 15;
-        /// Writes in a row until it is no longer watched, and until it is again.
-        const PATIENCE: u32 = 4;
-        const PAUSE: u32 = 256;
         self.clock += 1;
         if self.clock % SWEEP == 0 {
             let clock = self.clock;
             self.known.retain(|_, e| clock - e.last_use < SWEEP);
         }
         let key = (at, length, size);
-        let known = self.known.get_mut(&key);
+        let mut known = self.known.get_mut(&key);
         let right = (list, host.writes());
         if let Some(entry) = &known {
             if entry.right.0 == list && host.unwritten(at, length as usize, entry.right.1) {
@@ -77,24 +73,25 @@ impl Constants {
             }
             if host.unchanged(at, length as usize, entry.watch) {
                 let entry = known.unwrap();
-                (entry.writes, entry.last_use, entry.right) = (0, self.clock, right);
+                (entry.last_use, entry.right) = (self.clock, right);
+                entry.worth.saved(length as usize);
                 entry.data.again();
                 return entry.data.clone();
             }
         }
-        let writes = known.as_ref().map_or(0, |e| (e.writes + 1) % PAUSE);
+        let is_worth_it = known.as_mut().is_none_or(|e| e.worth.again());
         // Before reading, so that nothing gets lost in between.
         renegadelog::count!("read constants", length);
-        if writes < PATIENCE {
+        if is_worth_it {
             renegadelog::count!("watch constants", length);
         }
-        let watch = if writes < PATIENCE { host.watch(at, length as usize) } else { None };
+        let watch = if is_worth_it { host.watch(at, length as usize) } else { None };
         self.scratch.resize(length as usize, 0);
         if !host.read(at, &mut self.scratch) {
             self.scratch.fill(0);
         }
         if let Some(entry) = known {
-            (entry.watch, entry.writes, entry.last_use, entry.right) = (watch, writes, self.clock, right);
+            (entry.watch, entry.last_use, entry.right) = (watch, self.clock, right);
             if entry.data[..length as usize] == self.scratch[..] {
                 entry.data.again();
             } else {
@@ -103,7 +100,7 @@ impl Constants {
             return entry.data.clone();
         }
         let data = padded(&self.scratch, size);
-        self.known.insert(key, Entry { data: data.clone(), watch, writes, last_use: self.clock, right });
+        self.known.insert(key, Entry { data: data.clone(), watch, worth: worth::Worth::default(), last_use: self.clock, right });
         data
     }
 }
