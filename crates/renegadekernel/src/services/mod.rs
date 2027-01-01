@@ -40,6 +40,7 @@ mod cloud;
 mod commands;
 mod controllers;
 mod device;
+pub mod dock;
 mod effects;
 mod error_text;
 mod extra;
@@ -49,6 +50,7 @@ pub mod keyboard;
 mod library;
 mod modules;
 pub mod motion;
+pub mod npads;
 pub mod display;
 mod font;
 mod fs;
@@ -104,6 +106,8 @@ pub struct System {
     pub controller: hid::Controller,
     attitude: motion::Attitude,
     motors: vibration::Motors,
+    pub npads: npads::Npads,
+    pub dock: dock::Dock,
     pub samples: u64,
     pub font: Option<font::Fonts>,
     pub display: display::Display,
@@ -136,6 +140,8 @@ impl System {
             controller: Default::default(),
             attitude: Default::default(),
             motors: Default::default(),
+            npads: Default::default(),
+            dock: Default::default(),
             samples: 0,
             font: None,
             display: Default::default(),

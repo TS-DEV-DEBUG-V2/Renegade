@@ -43,7 +43,6 @@ const NOT_SUPPORTED: u32 = 128 | 509 << 9;
 const NO_MESSAGES: u32 = 128 | 3 << 9;
 const FOCUS_CHANGED: u32 = 15;
 const IN_FOCUS: u8 = 1;
-const HANDHELD: u8 = 0;
 const LAYER: u64 = 1;
 const SAVE_SIZE: u64 = 64 << 20;
 const RESOURCE_USER_ID: u64 = 1;
@@ -61,6 +60,7 @@ pub fn proxy(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<()
         0 => {
             // The program waits for the message that gives it the focus.
             let event = p.new_event(true);
+            p.system.dock.hear(event);
             reply.service(CommonState { event, messages: VecDeque::from([FOCUS_CHANGED]) });
         }
         1 => reply.service(Simple { name: "applet self controller", run: self_controller }),
@@ -133,14 +133,14 @@ impl Service for CommonState {
         match request.command {
             0 => reply.copy(self.event),
             1 => {
-                let message = self.messages.pop_front();
+                let message = self.messages.pop_front().or_else(|| p.system.dock.message());
                 if let Object::Event(i) = self.event {
-                    p.events[i] = !self.messages.is_empty();
+                    p.events[i] = !self.messages.is_empty() || p.system.dock.has_message();
                 }
                 reply.u32(message.ok_or(NO_MESSAGES)?);
             }
-            5 => reply.u8(HANDHELD),
-            6 => reply.u32(0),
+            5 => reply.u8(p.system.dock.is_docked as u8),
+            6 => reply.u32(p.system.dock.is_docked as u32),
             9 => reply.u8(IN_FOCUS),
             // Virtual reality, the backlight and boosting the processor.
             50 | 55 => reply.u8(0),
@@ -154,10 +154,16 @@ impl Service for CommonState {
                 reply.copy(event);
             }
             60 => {
-                reply.u32(1280);
-                reply.u32(720);
+                let (width, height) = p.system.dock.size();
+                reply.u32(width);
+                reply.u32(height);
             }
-            14 | 61 | 63 => {
+            61 => {
+                let event = p.new_event(false);
+                p.system.dock.hear_size(event);
+                reply.copy(event);
+            }
+            14 | 63 => {
                 let event = p.new_event(false);
                 reply.copy(event);
             }

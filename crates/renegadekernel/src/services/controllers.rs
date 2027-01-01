@@ -72,14 +72,12 @@ pub(super) fn read(private: &[u8], settings: &[u8]) -> Wanted {
     }
 }
 
-pub(super) fn answer(wanted: &Wanted, choice: &Choice) -> Vec<u8> {
-    /// One player, with the console in their hands.
-    const HANDHELD: u32 = 0x20;
-    const PLAYERS: u32 = 1;
+/// `players` is how many there are, and `first` who the first one is.
+pub(super) fn answer(wanted: &Wanted, choice: &Choice, (players, first): (u32, u32)) -> Vec<u8> {
     const CANCELLED: u32 = 3;
     // Somebody who goes back where a player is needed gets told so.
     let code = if *choice == Choice::Closed && !wanted.is_other { CANCELLED } else { 0 };
-    [PLAYERS, HANDHELD, code].iter().flat_map(|v| v.to_le_bytes()).collect()
+    [players, first, code].iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
 #[cfg(test)]
@@ -95,6 +93,6 @@ mod tests {
         let wanted = read(&[0; 0x14], &settings);
         assert_eq!((wanted.least, wanted.most, wanted.takes_handheld, wanted.is_other), (1, 2, true, false));
         assert_eq!((&wanted.texts[0][..], &wanted.texts[1][..]), ("Cap", ""));
-        assert_eq!(answer(&wanted, &Choice::Fine), [1, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(answer(&wanted, &Choice::Fine, (1, 0x20)), [1, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0]);
     }
 }

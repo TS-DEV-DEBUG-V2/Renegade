@@ -38,7 +38,7 @@ use crate::settings::Settings;
 use crate::states::Step;
 use crate::ui::controls::{Controls, Held};
 use crate::ui::logo::Logo;
-use crate::ui::{debug, looks, rows};
+use crate::ui::{debug, looks, rows, seats};
 use crate::ui::theme::{self, DIM, LINE, PANEL, RED};
 
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
@@ -312,6 +312,7 @@ pub fn while_playing(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     changed |= rows::switch(ui, "Show notices", note, &mut settings.shows_notices);
     let note = "How strongly gamepads shake. You can feel it when you change this.";
     changed |= rows::slider(ui, "Vibration", note, &mut settings.rumble, 100);
+    changed |= seats::show(ui, settings);
     let note = "Clicks touch the console's screen. A real touchscreen always does.";
     changed |= rows::switch(ui, "Mouse as a finger", note, &mut settings.mouse_touches);
     changed

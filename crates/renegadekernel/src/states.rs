@@ -55,6 +55,7 @@ pub struct State {
     placed: u64,
     hid: Option<usize>,
     user_told: bool,
+    is_docked: bool,
     nv: nv::kept::Kept,
     display: display::kept::Kept,
     audio: audio::kept::Kept,
@@ -115,6 +116,7 @@ impl Process {
             placed: self.placed,
             hid: self.system.hid,
             user_told: self.system.user_told,
+            is_docked: self.system.dock.is_docked,
             nv,
             display: self.system.display.keep(),
             audio: self.system.audio.keep(),
@@ -145,6 +147,8 @@ impl Process {
         self.shared = state.shared.clone();
         (self.next_handle, self.heap_size, self.placed) = (state.next_handle, state.heap_size, state.placed);
         (self.system.hid, self.system.user_told) = (state.hid, state.user_told);
+        self.system.dock.is_docked = state.is_docked;
+        self.system.npads.forget();
         (self.current, self.retry, self.clock_changed) = (0, false, true);
         renegadelog::info!(Kernel, "Loaded a state in {} ms, with {} MB that changed", began.elapsed().as_millis(), changed >> 8);
         Ok(())

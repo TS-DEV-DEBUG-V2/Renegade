@@ -50,6 +50,7 @@ pub mod notices;
 mod picture;
 mod progress;
 mod rows;
+mod seats;
 pub mod scene;
 pub mod shaders;
 pub mod shell;

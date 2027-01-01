@@ -40,7 +40,7 @@ use crate::settings::Settings;
 pub type Own = Map<String, Value>;
 
 /// What a game can have for itself. The others belong to the user or to the computer.
-const NAMES: [&str; 21] = [
+const NAMES: [&str; 23] = [
     "resolution",
     "filter",
     "sharpness",
@@ -59,6 +59,8 @@ const NAMES: [&str; 21] = [
     "fast",
     "language",
     "region",
+    "docked",
+    "hold",
     "showsSpeed",
     "showsShaders",
     "mouseTouches",

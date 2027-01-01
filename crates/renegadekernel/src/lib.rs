@@ -60,6 +60,8 @@ pub use services::{Choosing, Trouble, Wanted};
 pub use services::motion::Motion;
 pub use services::net::Access as NetworkAccess;
 pub use services::pace::{set_slow, Slow};
+pub use services::dock::set_docked;
+pub use services::npads::{set_hold, Hold, MOST_PLAYERS};
 pub use services::region::{set_language, set_region, LANGUAGES, REGIONS};
 pub use services::vibration::Vibration;
 pub use speed::set_speed;

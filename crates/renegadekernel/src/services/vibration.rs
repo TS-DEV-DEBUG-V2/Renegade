@@ -69,7 +69,7 @@ impl Motors {
     }
 
     /// Both sides together, as most gamepads have a motor for each part, not for each side.
-    fn felt(&self) -> Vibration {
+    pub(super) fn felt(&self) -> Vibration {
         let most = |part: usize| {
             // What is not a number is no strength.
             self.0.iter().map(|v| v.0[part]).filter(|v| v.is_finite()).fold(0.0, f32::max).min(1.0)
@@ -81,7 +81,7 @@ impl Motors {
 /// `SendVibrationValue`.
 pub(super) fn send(p: &mut Process, request: &Request) -> Result<(), u32> {
     let bytes = request.data.get(4..4 + VALUE_SIZE).ok_or(result::INVALID_ADDRESS)?;
-    p.system.motors.set(request.u32(0), bytes);
+    p.motors(request.u32(0)).set(request.u32(0), bytes);
     Ok(())
 }
 
@@ -96,14 +96,15 @@ pub(super) fn send_all(p: &mut Process, request: &Request) -> Result<(), u32> {
     p.mem.read_bytes(handles, &mut handle_bytes).map_err(|_| result::INVALID_ADDRESS)?;
     p.mem.read_bytes(values, &mut value_bytes).map_err(|_| result::INVALID_ADDRESS)?;
     for (handle, value) in handle_bytes.chunks_exact(4).zip(value_bytes.chunks_exact(VALUE_SIZE)) {
-        p.system.motors.set(u32::from_le_bytes([handle[0], handle[1], handle[2], handle[3]]), value);
+        let handle = u32::from_le_bytes([handle[0], handle[1], handle[2], handle[3]]);
+        p.motors(handle).set(handle, value);
     }
     Ok(())
 }
 
 /// `GetActualVibrationValue`.
-pub(super) fn actual(p: &Process, request: &Request, reply: &mut Reply) {
-    for v in p.system.motors.0[side(request.u32(0))].0 {
+pub(super) fn actual(p: &mut Process, request: &Request, reply: &mut Reply) {
+    for v in p.motors(request.u32(0)).0[side(request.u32(0))].0 {
         reply.u32(v.to_bits());
     }
 }

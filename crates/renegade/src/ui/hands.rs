@@ -37,17 +37,19 @@ use super::dialog::{fit_row, start_here};
 use super::icons;
 use super::theme::{self, DIM, LINE, PANEL, RAISED, RED, TEXT};
 use crate::input::Pad;
+use crate::players;
 
 const CARD: f32 = 210.0;
 const GAP: f32 = 10.0;
 
 pub struct Hands {
     wanted: Wanted,
+    is_new: bool,
 }
 
 impl Hands {
     pub fn new(wanted: Wanted) -> Hands {
-        Hands { wanted }
+        Hands { wanted, is_new: true }
     }
 
     fn place(ui: &mut Ui, i: usize, held: Option<&str>, text: Option<&String>) {
@@ -73,17 +75,22 @@ impl Hands {
         ui.painter().galley(middle + vec2(-galley.size().x / 2.0, 24.0), galley, DIM);
     }
 
-    pub fn show(&mut self, ui: &mut Ui, pad: &Pad) -> Option<Choice> {
+    pub fn show(&mut self, ui: &mut Ui, pads: &[Pad], count: &mut u32) -> Option<Choice> {
         let mut choice = None;
-        let shown = (self.wanted.most as usize).clamp(1, 4);
+        let (least, most) = (self.wanted.least.max(1) as u32, self.wanted.most.max(1) as u32);
+        if std::mem::take(&mut self.is_new) && !self.wanted.is_other && *count < least {
+            // Everybody that the game needs, if there is something to play with.
+            *count = least.min(players::most(pads.len())).max(*count);
+        }
+        let shown = (most as usize).clamp(1, 4);
+        let seats = players::seats(*count, pads.len());
         let start = fit_row(ui, shown, CARD, GAP);
-        let held = pad.name.clone().unwrap_or("Keyboard".into());
         ui.vertical_centered(|ui| {
             let title = if self.wanted.is_other { "Controllers" } else { "Who holds which controller?" };
             ui.label(RichText::new(title).font(theme::title(25.0)));
-            let (least, most) = (self.wanted.least.max(1), self.wanted.most);
-            let players = if least >= most { format!("{most}") } else { format!("{least} to {most}") };
-            ui.label(RichText::new(format!("The game is for {players} players here")).color(DIM));
+            let people = if least >= most { format!("{most}") } else { format!("{least} to {most}") };
+            let word = if most == 1 { "player" } else { "players" };
+            ui.label(RichText::new(format!("The game is for {people} {word} here")).color(DIM));
             ui.add_space(8.0);
         });
         if !self.wanted.is_other {
@@ -91,19 +98,25 @@ impl Hands {
                 ui.spacing_mut().item_spacing.x = GAP;
                 ui.add_space(start);
                 for i in 0..shown {
-                    Hands::place(ui, i, (i == 0).then_some(&held[..]), self.wanted.texts.get(i));
+                    let held = seats.get(i).map(|&seat| players::name(seat, pads).unwrap_or("Needs a gamepad".into()));
+                    Hands::place(ui, i, held.as_deref(), self.wanted.texts.get(i));
                 }
             });
             ui.add_space(6.0);
         }
         ui.vertical_centered(|ui| {
-            if self.wanted.least > 1 {
-                ui.label(RichText::new("Renegade has one player so far").color(DIM).size(13.0));
-            }
             let done = theme::button(ui, "Ready", theme::STRONG);
             start_here(&done);
             if done.clicked() {
                 choice = Some(Choice::Fine);
+            }
+            if most > 1 && !self.wanted.is_other {
+                ui.add_space(4.0);
+                let can_grow = *count < most;
+                let text = if can_grow { "One more player" } else { "Play alone" };
+                if theme::button(ui, text, theme::PLAIN).clicked() {
+                    *count = if can_grow { *count + 1 } else { 1 };
+                }
             }
         });
         choice

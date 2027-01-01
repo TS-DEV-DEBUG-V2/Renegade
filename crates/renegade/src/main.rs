@@ -51,6 +51,7 @@ mod own;
 mod png;
 mod processor;
 mod remote;
+mod players;
 mod rumble;
 mod sensors;
 mod settings;
@@ -103,6 +104,8 @@ Without a file, the launcher opens. Games have to be decrypted already. A game f
                            can be repeated, and 2@30 changes it after 30 seconds
   --behind <slow|auto|lag> what games do that are too slow: slow down, or lag, which leaves pictures out but keeps their
                            speed
+  --docked                 as if the console was in its dock, where games draw at 1080p
+  --players <1 to 8>       how many people play here
   --fullscreen             start without a window frame
   --log-file <file.txt>    also write that to a file
   --api <name>             what WebGPU runs on: auto, vulkan, dx12, metal or opengl
@@ -158,6 +161,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
     let mut log_file = None;
     let mut fullscreen = false;
     let mut behind = None;
+    let (mut docked, mut players) = (false, None);
     let mut length = Duration::from_secs(5);
     let mut presses = Vec::new();
     let (mut every, mut states) = (None, Vec::new());
@@ -189,6 +193,11 @@ fn run() -> Result<bool, Box<dyn Error>> {
             Some("--resolution") => resolutions.push(resolution(&text(value()?)?)?),
             Some("--fullscreen") => fullscreen = true,
             Some("--api") => api = Some(apis::named(&text(value()?)?).ok_or(USAGE)?),
+            Some("--docked") => docked = true,
+            Some("--players") => {
+                let count = text(value()?)?.parse().ok().filter(|n| (1..=8).contains(n)).ok_or(USAGE)?;
+                players = Some(count);
+            }
             Some("--behind") => behind = Some(Behind::named(&text(value()?)?).ok_or(USAGE)?),
             Some("--log-file") => log_file = Some(PathBuf::from(value()?)),
             Some("--cores") => {
@@ -220,6 +229,7 @@ fn run() -> Result<bool, Box<dyn Error>> {
         greet(engine);
         sound::VOLUME.store(volume.unwrap_or(100), Ordering::Relaxed);
         renegadekernel::set_slow(behind.unwrap_or_default().slow());
+        renegadekernel::set_docked(docked);
         let sound = sound.map(|path| open_sound(&path)).transpose()?;
         let network = network.unwrap_or(Network::Off).access();
         renegaderender::choose(api.unwrap_or_default(), None);
@@ -248,6 +258,8 @@ fn run() -> Result<bool, Box<dyn Error>> {
         settings.fullscreen |= fullscreen;
         settings.api = api.unwrap_or(settings.api);
         settings.behind = behind.unwrap_or(settings.behind);
+        settings.docked |= docked;
+        settings.players = players.unwrap_or(settings.players);
     });
     renegadelog::set_level(saved.settings.log.level());
     save_log(log_file.or(prepared.is_ok().then(data::last_log)))?;

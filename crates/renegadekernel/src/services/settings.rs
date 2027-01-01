@@ -90,20 +90,19 @@ pub fn system(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(
     Ok(())
 }
 
-pub fn performance(_: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
+pub fn performance(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
         0 => reply.service(Simple { name: "apm session", run: performance_session }),
-        1 => reply.u32(0),
+        1 => reply.u32(p.system.dock.is_docked as u32),
         _ => return Err(UNKNOWN_COMMAND),
     }
     Ok(())
 }
 
-fn performance_session(_: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
-    const DEFAULT_CONFIGURATION: u32 = 0x0002_0003;
+fn performance_session(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(), u32> {
     match request.command {
         0 => {}
-        1 => reply.u32(DEFAULT_CONFIGURATION),
+        1 => reply.u32(p.system.dock.speeds()),
         _ => return Err(UNKNOWN_COMMAND),
     }
     Ok(())

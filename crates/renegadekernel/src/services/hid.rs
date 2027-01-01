@@ -32,7 +32,7 @@
 use renegadecpu::mem::Shared;
 
 use super::motion::Motion;
-use super::{vibration, Simple};
+use super::{npads, vibration, Simple};
 use crate::ipc::{Reply, Request, Service, UNKNOWN_COMMAND};
 use crate::{Object, Process};
 
@@ -108,41 +108,36 @@ pub fn names(buttons: u64) -> String {
     names.iter().filter(|n| buttons & n.0 != 0).map(|n| n.1).collect::<Vec<_>>().join(" ")
 }
 
-impl Process {
-    /// Reports the controller in shared memory, as the console does for each frame.
-    pub(crate) fn update_controllers(&mut self) {
-        /// The controller built into the console.
-        const HANDHELD: usize = 0x9a00 + 8 * 0x5000;
-        const STYLE_HANDHELD: u32 = 2;
-        /// The history of handheld states follows the one for full controllers.
-        const HISTORY: usize = HANDHELD + 0x28 + 0x350;
+impl Controller {
+    /// Writes this state into the history at `history`.
+    pub(super) fn report(&self, shared: &Shared, history: usize, sample: u64, attributes: u32) {
         const ENTRIES: u64 = 17;
         const ENTRY_SIZE: usize = 0x30;
-        /// Connected and wired, for the console and both sides.
-        const ATTRIBUTES: u32 = 0x3f;
-        /// The console with both sides attached.
-        const DEVICE_TYPE: u32 = 0x4;
-
-        let Some(shared) = self.system.hid.map(|i| &self.shared[i]) else { return };
-        self.system.samples += 1;
-        let (sample, c) = (self.system.samples, self.system.controller);
-        shared.write(HANDHELD, &STYLE_HANDHELD.to_le_bytes());
-        shared.write(HANDHELD + 0x4188, &DEVICE_TYPE.to_le_bytes());
         let slot = sample % ENTRIES;
         let mut entry = Vec::with_capacity(ENTRY_SIZE);
-        for v in [sample, sample, c.buttons] {
+        for v in [sample, sample, self.buttons] {
             entry.extend_from_slice(&v.to_le_bytes());
         }
-        for v in [c.left.0, c.left.1, c.right.0, c.right.1, ATTRIBUTES as i32, 0] {
+        for v in [self.left.0, self.left.1, self.right.0, self.right.1, attributes as i32, 0] {
             entry.extend_from_slice(&v.to_le_bytes());
         }
-        shared.write(HISTORY + 0x20 + slot as usize * ENTRY_SIZE, &entry);
+        shared.write(history + 0x20 + slot as usize * ENTRY_SIZE, &entry);
         for (i, v) in [0, ENTRIES, slot, sample.min(ENTRIES - 1)].into_iter().enumerate() {
-            shared.write(HISTORY + i * 8, &v.to_le_bytes());
+            shared.write(history + i * 8, &v.to_le_bytes());
         }
-        /// The sensors come after the buttons, and those of handhelds after those of full controllers.
-        const MOTION: usize = HANDHELD + 0x1758 + 0x708;
-        self.update_motion(MOTION, sample);
+    }
+}
+
+impl Process {
+    /// Reports controllers and touches in shared memory, as the console does for each frame.
+    pub(crate) fn update_controllers(&mut self) {
+        self.follow_dock();
+        if self.system.hid.is_none() {
+            return;
+        }
+        self.system.samples += 1;
+        let sample = self.system.samples;
+        self.update_npads(sample);
         self.update_touchscreen(sample);
     }
 
@@ -189,8 +184,8 @@ impl Service for Hid {
         match request.command {
             0 => reply.service(AppletResource),
             // Switching devices on and off, and setting how controllers are held and reported.
-            1 | 11 | 21 | 26 | 31 | 32 | 41 | 51 | 66 | 67 | 69 | 70 | 72 | 74 | 76..=79 | 81 | 84 | 86 | 89 | 91 | 100
-            | 102..=104 | 107 | 109 | 120 | 122..=128 | 130 | 132 | 134 | 136 | 204 | 207 | 209 | 210 | 212
+            1 | 11 | 21 | 26 | 31 | 32 | 41 | 51 | 66 | 67 | 69 | 70 | 72 | 74 | 76..=79 | 81 | 84 | 86 | 89 | 91
+            | 103 | 104 | 107 | 109 | 120 | 122..=128 | 130 | 132 | 134 | 136 | 204 | 207 | 209 | 210 | 212
             | 300..=308 | 310 | 401 | 407 | 522 | 1000 | 1002 | 1004 | 2000 | 2001 => {}
             // Whether motion is corrected, and whether controllers may vibrate and can do so.
             68 | 205 | 211 => reply.u8(1),
@@ -205,7 +200,7 @@ impl Service for Hid {
             80 => reply.u32(1),
             309 => reply.u32(1f32.to_bits()),
             // The light of the first player, how the console is held, and how it talks to controllers.
-            108 => reply.u64(1),
+            108 => reply.u64(npads::Npads::lights(request.u32(0))),
             129 | 208 | 1001 => reply.u64(0),
             // Splitting a pair of controllers does not make another one here.
             133 => {
@@ -215,8 +210,11 @@ impl Service for Hid {
             201 => vibration::send(p, request)?,
             202 => vibration::actual(p, request, reply),
             206 => vibration::send_all(p, request)?,
-            101 => reply.u32(0x1f),
-            40 | 106 => {
+            100 => npads::set_styles(p, request),
+            101 => npads::styles(p, reply),
+            102 => npads::set_ids(p, request)?,
+            106 => npads::style_event(p, request, reply),
+            40 => {
                 let event = p.new_event(true);
                 reply.copy(event);
             }

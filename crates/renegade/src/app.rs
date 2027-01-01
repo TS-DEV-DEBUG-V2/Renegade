@@ -49,6 +49,7 @@ mod dialogs;
 use crate::awake;
 use crate::imports;
 use crate::input::{Control, Pads};
+use crate::players::{self, Still};
 use crate::rumble::{Quiet, STRENGTH};
 use crate::launch::{describe, fetch, report, Launcher, Monitor, Speed};
 use crate::library::{self, Program};
@@ -117,6 +118,8 @@ enum Event {
 struct Link {
     frame: Mutex<Option<Frame>>,
     controller: Mutex<Controller>,
+    /// Of the players after the first one.
+    others: Mutex<Vec<Controller>>,
     speed: Mutex<Speed>,
     /// How many shaders of how many are ready, before it starts.
     shaders: Mutex<(usize, usize)>,
@@ -197,6 +200,7 @@ fn run_console(
     let mut seen = None;
     let mut monitor = Monitor::default();
     let rumble = Quiet(pads.rumble);
+    let crowd = Still(pads.crowd);
     let mut slot = Slot::default();
     loop {
         if link.quit.load(Ordering::Relaxed) {
@@ -211,6 +215,7 @@ fn run_console(
         }
         if link.paused.load(Ordering::Relaxed) {
             rumble.0.set(Vibration::default());
+            crowd.0.shake(&[]);
             std::thread::sleep(SLICE);
             monitor.pause();
             continue;
@@ -229,11 +234,18 @@ fn run_console(
                 controller.motion = motion;
             }
             p.set_controller(controller);
+            let others = link.others.lock().unwrap().clone();
+            p.set_others(&others);
             p.show_keyboard(true);
             if let Some(text) = link.answer.lock().unwrap().take() {
                 p.answer_keyboard(text.as_deref());
             }
-            rumble.0.set(p.vibration());
+            if others.is_empty() {
+                rumble.0.set(p.vibration());
+            } else {
+                let rest = (0..others.len()).map(|i| p.vibration_of(i));
+                crowd.0.shake(&std::iter::once(p.vibration()).chain(rest).collect::<Vec<_>>());
+            }
             let question = p.question().map(|q| q.number);
             if question != asked {
                 asked = question;
@@ -741,10 +753,18 @@ impl App {
     /// Hands what is held to the console.
     fn update_controller(&mut self) {
         let (Some(game), Some(screen)) = (&mut self.game, &self.screen) else { return };
-        let mut controller = self.saved.settings.bindings.controller(&self.keys, &self.pads.now());
+        let settings = &self.saved.settings;
+        let mut others = Vec::new();
+        let mut controller = if settings.players > 1 {
+            others = players::controllers(settings.players, &settings.bindings, &self.keys, &self.pads.crowd.now());
+            others.remove(0)
+        } else {
+            settings.bindings.controller(&self.keys, &self.pads.now())
+        };
         game.is_hushed &= controller.buttons != 0;
         if game.has_menu || game.is_hushed || game.keyboard.is_some() || game.open.is_there() {
             controller = Controller::default();
+            others.fill(controller);
         } else if let (Some(from), Motion::Posture { turns, .. }) = (self.tilt, &mut controller.motion) {
             // Across the whole window is half a turn.
             let far = |now: f64, from: f64, size: u32| ((now - from) / size.max(1) as f64 * 0.5).clamp(-0.25, 0.25) as f32;
@@ -763,6 +783,7 @@ impl App {
             }
         }
         *game.link.controller.lock().unwrap() = controller;
+        *game.link.others.lock().unwrap() = others;
     }
 
     /// The keyboard on the screen, if it is open and nothing is over it.
@@ -1012,7 +1033,12 @@ impl App {
                         keyboard.show(context, &saved.settings.bindings.for_menus(&pad), &pad);
                     }
                     if let Some(dialog) = dialog.as_mut().filter(|_| !game.has_menu) {
-                        dialog.show(context, &pad);
+                        let people = &mut saved.settings.players;
+                        let before = *people;
+                        dialog.show(context, &self.pads.crowd.now(), people);
+                        if *people != before {
+                            wishes.push(Wish::Save);
+                        }
                     }
                     if game.has_menu {
                         wishes.extend(menu.show(context, logo, &game.title, has_library, &mut saved.settings, &held));

@@ -128,7 +128,7 @@ fn pictures_of_all_screens() {
     ];
     for (name, screen) in screens {
         let mut dialog = Dialog::new(screen).unwrap();
-        draw(&gpu, name, |context| dialog.show(context, &Pad::default()));
+        draw(&gpu, name, |context| dialog.show(context, &[Pad { name: Some("Xbox 360 Controller for Windows".into()), ..Pad::default() }], &mut 1));
     }
     let mut notices = Notices::default();
     let face = image::load_from_memory(&picture).unwrap().thumbnail(128, 128).to_rgba8();

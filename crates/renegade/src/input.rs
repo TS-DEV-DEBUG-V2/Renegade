@@ -38,6 +38,7 @@ use renegadekernel::{button, Controller, Motion};
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
+use crate::players::Crowd;
 use crate::rumble::Rumble;
 use crate::sensors::Sensors;
 
@@ -349,6 +350,8 @@ pub struct Pads {
     now: Arc<Mutex<Pad>>,
     pub rumble: Rumble,
     pub sensors: Sensors,
+    /// All of them, for more than one player.
+    pub crowd: Crowd,
 }
 
 impl Pads {
@@ -411,24 +414,26 @@ fn listen(shared: &Pads, changed: impl Fn(Option<Button>) -> bool) {
                 shared.sensors.look(pad.vendor_id());
             }
         }
-        let state = current.and_then(|id| gilrs.connected_gamepad(id)).map(|pad| {
-            let all = [
-                Button::South, Button::East, Button::North, Button::West, Button::C, Button::Z, Button::LeftTrigger,
-                Button::LeftTrigger2, Button::RightTrigger, Button::RightTrigger2, Button::Select, Button::Start,
-                Button::Mode, Button::LeftThumb, Button::RightThumb, Button::DPadUp, Button::DPadDown,
-                Button::DPadLeft, Button::DPadRight,
-            ];
-            Pad {
-                name: Some(pad.name().to_string()),
-                buttons: all.into_iter().filter(|&b| pad.is_pressed(b)).collect(),
-                axes: [Axis::LeftStickX, Axis::LeftStickY, Axis::RightStickX, Axis::RightStickY].map(|a| pad.value(a)),
-            }
-        });
+        shared.crowd.look(&mut gilrs, read);
+        let state = current.and_then(|id| gilrs.connected_gamepad(id)).map(read);
         *shared.now.lock().unwrap_or_else(PoisonError::into_inner) = state.unwrap_or_default();
         if !changed(pressed) {
             // The window is gone.
             return;
         }
+    }
+}
+
+fn read(pad: gilrs::Gamepad) -> Pad {
+    let all = [
+        Button::South, Button::East, Button::North, Button::West, Button::C, Button::Z, Button::LeftTrigger,
+        Button::LeftTrigger2, Button::RightTrigger, Button::RightTrigger2, Button::Select, Button::Start, Button::Mode,
+        Button::LeftThumb, Button::RightThumb, Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight,
+    ];
+    Pad {
+        name: Some(pad.name().to_string()),
+        buttons: all.into_iter().filter(|&b| pad.is_pressed(b)).collect(),
+        axes: [Axis::LeftStickX, Axis::LeftStickY, Axis::RightStickX, Axis::RightStickY].map(|a| pad.value(a)),
     }
 }
 

@@ -74,7 +74,8 @@ impl Dialog {
         self.choice.take()
     }
 
-    pub fn show(&mut self, context: &Context, pad: &Pad) {
+    /// `players` is how many play, which the screen for controllers changes.
+    pub fn show(&mut self, context: &Context, pads: &[Pad], players: &mut u32) {
         let shown = theme::ease_out(self.since.elapsed().as_secs_f32() / 0.28);
         if shown < 1.0 {
             context.request_repaint();
@@ -89,17 +90,17 @@ impl Dialog {
             let frame = Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)).corner_radius(22);
             frame.inner_margin(Margin::symmetric(34, 28)).show(ui, |ui| {
                 ui.set_max_width(screen.width() - 80.0);
-                let choice = self.fill(ui, pad);
+                let choice = self.fill(ui, pads, players);
                 self.choice = self.choice.take().or(choice);
             });
         });
     }
 
-    fn fill(&mut self, ui: &mut Ui, pad: &Pad) -> Option<Choice> {
+    fn fill(&mut self, ui: &mut Ui, pads: &[Pad], players: &mut u32) -> Option<Choice> {
         match &mut self.kind {
             Kind::Players(choose) => choose.show(ui),
             Kind::Trouble(what, shown) => trouble::show(ui, what, shown),
-            Kind::Controllers(hands) => hands.show(ui, pad),
+            Kind::Controllers(hands) => hands.show(ui, pads, players),
         }
     }
 }

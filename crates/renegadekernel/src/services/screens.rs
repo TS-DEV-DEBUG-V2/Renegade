@@ -69,11 +69,11 @@ pub enum Choice {
 
 impl Screen {
     /// What the program gets.
-    fn answer(&self, choice: &Choice) -> Option<Vec<u8>> {
+    fn answer(&self, choice: &Choice, players: (u32, u32)) -> Option<Vec<u8>> {
         match self {
             Screen::Players(_) => Some(players::answer(choice)),
             Screen::Trouble(_) => None,
-            Screen::Controllers(wanted) => Some(controllers::answer(wanted, choice)),
+            Screen::Controllers(wanted) => Some(controllers::answer(wanted, choice, players)),
             Screen::Page(wish) => {
                 let closed = Ending::Closed;
                 Some(pages::answer(wish, if let Choice::Page(ending) = choice { ending } else { &closed }))
@@ -145,7 +145,7 @@ impl Process {
     pub fn answer_screen(&mut self, choice: Choice) {
         let Some(open) = self.system.screens.open.take() else { return };
         let mut answers = open.answers.borrow_mut();
-        if let Some(answer) = open.screen.answer(&choice) {
+        if let Some(answer) = open.screen.answer(&choice, (self.system.npads.players(), self.system.npads.first())) {
             answers.outputs.push_back(answer);
             signal(self, open.events.output);
         }

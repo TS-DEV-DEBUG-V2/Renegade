@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::Accounts;
 use crate::data;
 use crate::input::Bindings;
+use crate::players::Hold;
 use crate::own::{self, Own};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -213,6 +214,10 @@ pub struct Settings {
     pub mouse_touches: bool,
     /// How strongly gamepads vibrate, in percent.
     pub rumble: u32,
+    /// Whether the console is in its dock, what somebody who plays alone holds, and how many play.
+    pub docked: bool,
+    pub hold: Hold,
+    pub players: u32,
     pub animations: bool,
     pub bindings: Bindings,
     pub accounts: Accounts,
@@ -233,6 +238,8 @@ impl Settings {
         renegadekernel::set_slow(self.behind.slow());
         renegadekernel::set_language(&self.language);
         renegadekernel::set_region(self.region);
+        renegadekernel::set_docked(self.docked);
+        renegadekernel::set_hold(self.hold.kind());
     }
 }
 
@@ -271,6 +278,9 @@ impl Default for Settings {
             shows_notices: true,
             mouse_touches: true,
             rumble: 100,
+            docked: false,
+            hold: Hold::Console,
+            players: 1,
             animations: true,
             bindings: Bindings::default(),
             accounts: Accounts::default(),
@@ -387,6 +397,9 @@ impl Saved {
             now.log = if now.log == given.log { before.log } else { now.log };
             now.api = if now.api == given.api { before.api } else { now.api };
             now.fullscreen = if now.fullscreen == given.fullscreen { before.fullscreen } else { now.fullscreen };
+            now.behind = if now.behind == given.behind { before.behind } else { now.behind };
+            now.docked = if now.docked == given.docked { before.docked } else { now.docked };
+            now.players = if now.players == given.players { before.players } else { now.players };
         }
         now
     }

@@ -33,6 +33,8 @@
 
 use std::f32::consts::TAU;
 
+use renegadecpu::mem::Shared;
+
 use crate::Process;
 
 /// What the frontend knows about how the player moves the controller.
@@ -192,17 +194,17 @@ impl Process {
     pub(crate) fn is_still(&self) -> bool {
         self.system.attitude.is_still
     }
+}
 
-    /// Reports the movement of the handheld console at `state`, where its history starts.
-    pub(super) fn update_motion(&mut self, state: usize, sample: u64) {
-        const ENTRIES: u64 = 17;
-        const ENTRY_SIZE: usize = 0x68;
+const ENTRY_SIZE: usize = 0x68;
+
+impl Attitude {
+    /// The next movement, as programs read it.
+    pub(super) fn report(&mut self, motion: Motion, sample: u64) -> Vec<u8> {
         /// Between two pictures.
         const SECONDS: f32 = 1.0 / 60.0;
         const CONNECTED: u32 = 1;
-        let motion = self.system.controller.motion;
-        let report = self.system.attitude.step(motion, SECONDS);
-        let Some(shared) = self.system.hid.map(|i| &self.shared[i]) else { return };
+        let report = self.step(motion, SECONDS);
         let mut entry = Vec::with_capacity(ENTRY_SIZE);
         for v in [sample, (SECONDS * 1e9) as u64, sample] {
             entry.extend_from_slice(&v.to_le_bytes());
@@ -213,11 +215,17 @@ impl Process {
         }
         entry.extend_from_slice(&CONNECTED.to_le_bytes());
         entry.resize(ENTRY_SIZE, 0);
-        let slot = sample % ENTRIES;
-        shared.write(state + 0x20 + slot as usize * ENTRY_SIZE, &entry);
-        for (i, v) in [0, ENTRIES, slot, sample.min(ENTRIES - 1)].into_iter().enumerate() {
-            shared.write(state + i * 8, &v.to_le_bytes());
-        }
+        entry
+    }
+}
+
+/// Puts a movement into the history at `state`.
+pub(super) fn write(shared: &Shared, state: usize, entry: &[u8], sample: u64) {
+    const ENTRIES: u64 = 17;
+    let slot = sample % ENTRIES;
+    shared.write(state + 0x20 + slot as usize * ENTRY_SIZE, entry);
+    for (i, v) in [0, ENTRIES, slot, sample.min(ENTRIES - 1)].into_iter().enumerate() {
+        shared.write(state + i * 8, &v.to_le_bytes());
     }
 }
 
