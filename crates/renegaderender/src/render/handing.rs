@@ -42,6 +42,7 @@ impl GpuRenderer {
         let Some(target) = self.screen(at) else { return then(None) };
         self.flush();
         self.groups.next_picture();
+        self.copies.next_picture();
         self.patience.next_picture();
         let texture = self.targets[&at].texture.clone();
         let image = self.free_image(&texture);

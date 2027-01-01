@@ -257,6 +257,10 @@ impl GpuRenderer {
     /// How many times larger a surface is here.
     pub(super) fn ratio(&self, at: u64) -> f32 {
         let of = |texture: &wgpu::Texture, width: u32| texture.width() as f32 / width.max(1) as f32;
+        // Nothing has another size then.
+        if !self.resizer.is_used {
+            return 1.0;
+        }
         match (self.targets.get(&at), self.depth_at(at)) {
             (Some(s), _) => of(&s.texture, s.target.width),
             (_, Some(key)) => of(&self.depths[&key].texture, key.1[0]),

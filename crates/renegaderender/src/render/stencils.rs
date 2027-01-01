@@ -46,12 +46,10 @@ const COPY: &str = "
 }
 ";
 
-/// The copies by the address of their depth buffer, and what makes them once they are needed.
+/// What makes the copies once they are needed.
 #[derive(Default)]
 pub(super) struct Stencils {
     pipeline: Option<wgpu::RenderPipeline>,
-    /// With the version of the depth buffer that each one is of.
-    copies: HashMap<u64, (u64, Loaded)>,
 }
 
 fn pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
@@ -117,26 +115,15 @@ impl GpuRenderer {
     pub(super) fn stencil_view(&mut self, at: u64, shape: Shape) -> Option<wgpu::TextureView> {
         let surface = &self.depths[&self.depth_at(at)?];
         let (texture, version) = (surface.texture.clone(), surface.version);
-        let known = self.stencils.copies.get(&at).is_some_and(|c| c.0 == version && c.1.texture.size() == texture.size());
-        if !known {
-            let copy = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("stencil"),
-                size: texture.size(),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
+        let copied = (at, texture.size(), FORMAT);
+        if let Some(copy) = self.copy_again(copied, version, wgpu::TextureUsages::RENDER_ATTACHMENT) {
             self.record(|this, encoder| {
                 let device = &this.device;
                 let pipeline = this.stencils.pipeline.get_or_insert_with(|| pipeline(device));
                 self::copy(device, encoder, pipeline, &texture, &copy);
             });
-            self.stencils.copies.insert(at, (version, Loaded::new(copy)));
         }
-        self.stencils.copies.get_mut(&at)?.1.view(shape)
+        self.copies.view(&copied, shape)
     }
 }
 

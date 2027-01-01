@@ -47,6 +47,7 @@ mod compiled;
 mod compute;
 #[cfg(test)]
 mod costs;
+mod copied;
 mod counted;
 mod counts;
 mod contents;
@@ -234,7 +235,7 @@ pub struct GpuRenderer {
     depths: HashMap<(u64, [u32; 2]), DepthSurface>,
     textures: HashMap<TextureKey, Loaded>,
     /// Copies of surfaces that are drawn on while shaders look at them, and which version they have.
-    copies: HashMap<u64, (u64, Loaded)>,
+    copies: copied::Copies,
     resizer: scaled::Resizer,
     /// Counts what was drawn.
     versions: u64,
@@ -390,7 +391,7 @@ impl GpuRenderer {
             targets: HashMap::default(),
             depths: HashMap::default(),
             textures: HashMap::default(),
-            copies: HashMap::default(),
+            copies: Default::default(),
             resizer: Default::default(),
             versions: 0,
             batch: Batch::default(),
@@ -710,29 +711,16 @@ impl GpuRenderer {
             Some(f) if f == key.format || sibling(f) == Some(key.format) => host_format(key.format),
             _ => texture.format(),
         };
-        let fits = |c: &(u64, Loaded)| c.0 == version && c.1.texture.size() == size && c.1.texture.format() == format;
-        let known = self.copies.get(&key.at).is_some_and(fits);
-        if !known {
-            let copy = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("copy"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | if is_depth { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::COPY_DST },
-                view_formats: &[],
-            });
+        let copied = (key.at, size, format);
+        let usage = if is_depth { wgpu::TextureUsages::RENDER_ATTACHMENT } else { wgpu::TextureUsages::COPY_DST };
+        if let Some(copy) = self.copy_again(copied, version, usage) {
             if is_depth {
                 self.record(|this, encoder| this.copier.copy(&this.device, encoder, &texture, &copy, (0, 0)));
             } else {
-                let to = copy.clone();
-                self.step(1, move |encoder| encoder.copy_texture_to_texture(texture.as_image_copy(), to.as_image_copy(), size));
+                self.step(1, move |encoder| encoder.copy_texture_to_texture(texture.as_image_copy(), copy.as_image_copy(), size));
             }
-            self.copies.insert(key.at, (version, Loaded::new(copy)));
         }
-        self.copies.get_mut(&key.at)?.1.view(shape)
+        self.copies.view(&copied, shape)
     }
 
     fn sampler(&mut self, mut s: Sampler, compares: bool) -> wgpu::Sampler {
