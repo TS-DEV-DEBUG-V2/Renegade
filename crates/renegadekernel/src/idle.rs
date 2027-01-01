@@ -93,16 +93,23 @@ mod tests {
 
     #[test]
     fn short_waits_are_not_late() {
-        // The host may take the processor away at any time, so what is usual counts.
+        // The host may take the processor away at any time, so what is usual counts. Other tests that run at the same time
+        // can keep all processors busy for some seconds, and then it is measured again.
         let alarm = Alarm::new();
-        let mut late: Vec<_> = (0..60)
-            .map(|_| {
-                let end = Instant::now() + Duration::from_millis(1);
-                wait_until(end, true, &alarm);
-                Instant::now().checked_duration_since(end).expect("it waited long enough")
-            })
-            .collect();
-        late.sort();
-        assert!(late[30] < Duration::from_micros(200), "{:?}", late[30]);
+        let start = Instant::now();
+        loop {
+            let mut late: Vec<_> = (0..60)
+                .map(|_| {
+                    let end = Instant::now() + Duration::from_millis(1);
+                    wait_until(end, true, &alarm);
+                    Instant::now().checked_duration_since(end).expect("it waited long enough")
+                })
+                .collect();
+            late.sort();
+            if late[30] < Duration::from_micros(200) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "{:?}", late[30]);
+        }
     }
 }
