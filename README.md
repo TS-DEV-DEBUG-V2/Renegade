@@ -85,9 +85,9 @@ runs, and all graphics go through WebGPU.**
 
 ## What is Renegade?
 
-![JIT](https://img.shields.io/badge/JIT-x86--64-7b2ff7?style=for-the-badge)
-![keys and firmware](https://img.shields.io/badge/keys_and_firmware-not_needed-00a67e?style=for-the-badge)
-![piracy](https://img.shields.io/badge/piracy-no-d7263d?style=for-the-badge)
+![JIT](https://img.shields.io/badge/JIT-x86--64-7b2ff7?style=flat)
+![keys and firmware](https://img.shields.io/badge/keys_and_firmware-not_needed-00a67e?style=flat)
+![piracy](https://img.shields.io/badge/piracy-no-d7263d?style=flat)
 [![Project status: active](https://www.repostatus.org/badges/latest/active.svg)](https://www.repostatus.org/#active)
 
 Renegade is a new Nintendo Switch emulator. It is not a fork of another emulator and not a static recompiler. The CPU, the
@@ -195,11 +195,11 @@ Every game that newly starts in Renegade gets its place here.
 
 ## Features
 
-![video](https://img.shields.io/badge/video-H.264_HEVC_VP9_VP8-e91e63?style=for-the-badge)
-![frame generation](https://img.shields.io/badge/frame_generation-yes-00bcd4?style=for-the-badge)
-![Miis](https://img.shields.io/badge/Miis-in_3D-ff9800?style=for-the-badge)
-![saves](https://img.shields.io/badge/saves-import_yours-3f51b5?style=for-the-badge)
-![web pages](https://img.shields.io/badge/web_pages-Edge_WebView2-0a84ff?style=for-the-badge)
+![video](https://img.shields.io/badge/video-H.264_HEVC_VP9_VP8-e91e63?style=flat)
+![frame generation](https://img.shields.io/badge/frame_generation-yes-00bcd4?style=flat)
+![Miis](https://img.shields.io/badge/Miis-in_3D-ff9800?style=flat)
+![saves](https://img.shields.io/badge/saves-import_yours-3f51b5?style=flat)
+![web pages](https://img.shields.io/badge/web_pages-Edge_WebView2-0a84ff?style=flat)
 
 ### CPU
 
@@ -302,9 +302,9 @@ More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, als
 ## Requirements
 
 [![Windows](https://badgen.net/badge/icon/Windows%2010%20and%2011?icon=windows&label&color=blue)](#requirements)
-![NVIDIA](https://img.shields.io/badge/NVIDIA-GTX_1660_tested-76b900?style=for-the-badge&logo=nvidia&logoColor=white)
-![Linux](https://img.shields.io/badge/Linux-planned-fcc624?style=for-the-badge&logo=linux&logoColor=black)
-![Android](https://img.shields.io/badge/Android-maybe_later-3ddc84?style=for-the-badge&logo=android&logoColor=white)
+![NVIDIA](https://img.shields.io/badge/NVIDIA-GTX_1660_tested-76b900?style=flat&logo=nvidia&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-planned-fcc624?style=flat&logo=linux&logoColor=black)
+![Android](https://img.shields.io/badge/Android-maybe_later-3ddc84?style=flat&logo=android&logoColor=white)
 
 | | Needed |
 | --- | --- |
@@ -319,8 +319,8 @@ Renegade is developed on an 8-thread CPU with an NVIDIA GeForce GTX 1660. Other 
 ## Quick start
 
 [![Release](https://badgen.net/github/release/TS-DEV-DEBUG-V2/Renegade?icon=github&color=pink)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases/latest)
-[![Latest downloads](https://img.shields.io/github/downloads/TS-DEV-DEBUG-V2/Renegade/latest/total?style=for-the-badge&color=8a2be2&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases/latest)
-[![Release date](https://img.shields.io/github/release-date/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=009688&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases)
+[![Latest downloads](https://img.shields.io/github/downloads/TS-DEV-DEBUG-V2/Renegade/latest/total?style=flat&color=8a2be2&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases/latest)
+[![Release date](https://img.shields.io/github/release-date/TS-DEV-DEBUG-V2/Renegade?style=flat&color=009688&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases)
 
 1. Download the ZIP from the [releases](https://github.com/TS-DEV-DEBUG-V2/Renegade/releases), and unpack it anywhere.
 2. Start `renegade.exe`. A terminal with the log opens next to the launcher.
@@ -613,8 +613,8 @@ the icon, and the release script.
 
 ## Project layout
 
-[![Top language](https://img.shields.io/github/languages/top/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=ce422b&logo=rust&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/)
-[![Code size](https://img.shields.io/github/languages/code-size/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=673ab7&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/)
+[![Top language](https://img.shields.io/github/languages/top/TS-DEV-DEBUG-V2/Renegade?style=flat&color=ce422b&logo=rust&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/)
+[![Code size](https://img.shields.io/github/languages/code-size/TS-DEV-DEBUG-V2/Renegade?style=flat&color=673ab7&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/)
 
 | Path | Contents |
 | --- | --- |
@@ -676,8 +676,8 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
 
 ## Known problems
 
-[![Issues](https://img.shields.io/github/issues/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=ff5722&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues)
-[![Closed issues](https://img.shields.io/github/issues-closed/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=4caf50&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues?q=is%3Aclosed)
+[![Issues](https://img.shields.io/github/issues/TS-DEV-DEBUG-V2/Renegade?style=flat&color=ff5722&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues)
+[![Closed issues](https://img.shields.io/github/issues-closed/TS-DEV-DEBUG-V2/Renegade?style=flat&color=4caf50&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/issues?q=is%3Aclosed)
 
 - Most commercial games do not start, as parts of the GPU and some services are missing.
 - Films for the console's video chip are checked with test films, but no game that uses them was tried yet. Pokémon Violet decodes
@@ -765,10 +765,10 @@ Maybe later. Windows first, then Linux, then ARM64.
 
 ## Contributing
 
-[![PRs](https://img.shields.io/badge/PRs-welcome-2ea44f?style=for-the-badge&logo=git&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/pulls)
-[![Pull requests](https://img.shields.io/github/issues-pr/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=2196f3&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/pulls)
-[![Forks](https://img.shields.io/github/forks/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=ff9800&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/forks)
-[![Contributors](https://img.shields.io/github/contributors/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=e91e63&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/graphs/contributors)
+[![PRs](https://img.shields.io/badge/PRs-welcome-2ea44f?style=flat&logo=git&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/pulls)
+[![Pull requests](https://img.shields.io/github/issues-pr/TS-DEV-DEBUG-V2/Renegade?style=flat&color=2196f3&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/pulls)
+[![Forks](https://img.shields.io/github/forks/TS-DEV-DEBUG-V2/Renegade?style=flat&color=ff9800&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/forks)
+[![Contributors](https://img.shields.io/github/contributors/TS-DEV-DEBUG-V2/Renegade?style=flat&color=e91e63&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/graphs/contributors)
 
 Help is very welcome: code, reports, tests on other hardware, documentation. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 Everyone follows the [code of conduct](CODE_OF_CONDUCT.md).
@@ -793,8 +793,8 @@ may do with your own games depends on where you live, and is your responsibility
 ## License
 
 [![License](https://badgen.net/github/license/TS-DEV-DEBUG-V2/Renegade?color=red)](LICENSE)
-[![GNU](https://img.shields.io/badge/GNU-free_software-a42e2b?style=for-the-badge&logo=gnu&logoColor=white)](https://www.gnu.org/licenses/agpl-3.0.html)
-![open source](https://img.shields.io/badge/open_source-yes-3da639?style=for-the-badge&logo=opensourceinitiative&logoColor=white)
+[![GNU](https://img.shields.io/badge/GNU-free_software-a42e2b?style=flat&logo=gnu&logoColor=white)](https://www.gnu.org/licenses/agpl-3.0.html)
+![open source](https://img.shields.io/badge/open_source-yes-3da639?style=flat&logo=opensourceinitiative&logoColor=white)
 
 <a href="LICENSE"><img src="https://www.gnu.org/graphics/agplv3-with-text-162x68.png" alt="GNU AGPLv3: Free as in Freedom" width="162"></a>
 
@@ -824,11 +824,11 @@ Written with the help of Claude. The full list is in [CREDITS.md](CREDITS.md).
 
 ## Activity
 
-[![Last commit](https://img.shields.io/github/last-commit/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=00bcd4&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/commits/main)
-[![Commits a month](https://img.shields.io/github/commit-activity/m/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=8bc34a&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/graphs/commit-activity)
+[![Last commit](https://img.shields.io/github/last-commit/TS-DEV-DEBUG-V2/Renegade?style=flat&color=00bcd4&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/commits/main)
+[![Commits a month](https://img.shields.io/github/commit-activity/m/TS-DEV-DEBUG-V2/Renegade?style=flat&color=8bc34a&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/graphs/commit-activity)
 [![Commits](https://badgen.net/github/commits/TS-DEV-DEBUG-V2/Renegade?color=purple&icon=github)](https://github.com/TS-DEV-DEBUG-V2/Renegade/commits/main)
-[![Watchers](https://img.shields.io/github/watchers/TS-DEV-DEBUG-V2/Renegade?style=for-the-badge&color=795548&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/watchers)
-[![website](https://img.shields.io/badge/website-online-ff2e45?style=for-the-badge&logo=githubpages&logoColor=white)](https://ts-dev-debug-v2.github.io/Renegade/)
+[![Watchers](https://img.shields.io/github/watchers/TS-DEV-DEBUG-V2/Renegade?style=flat&color=795548&logo=github&logoColor=white)](https://github.com/TS-DEV-DEBUG-V2/Renegade/watchers)
+[![website](https://img.shields.io/badge/website-online-ff2e45?style=flat&logo=githubpages&logoColor=white)](https://ts-dev-debug-v2.github.io/Renegade/)
 
 [![Contributors](https://contrib.rocks/image?repo=TS-DEV-DEBUG-V2/Renegade)](https://github.com/TS-DEV-DEBUG-V2/Renegade/graphs/contributors)
 
