@@ -37,7 +37,9 @@ mod cheats;
 mod cores;
 mod idle;
 mod ipc;
+mod places;
 mod services;
+mod small_calls;
 mod speed;
 mod standstill;
 mod states;
@@ -67,9 +69,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use renegadecpu::mem::{self, Memory, Perm, Shared};
-use renegadecpu::{interp, Cpu, Stop, SP};
+use renegadecpu::{arm32, interp, Cpu, Stop, SP};
+use places::{Places, Width};
 use renegadeloader::data::Data;
-use renegadeloader::{Module, Npdm};
+use renegadeloader::{Addresses, Module, Npdm};
 
 /// Instructions a thread runs before the next one gets its turn.
 const QUANTUM: u64 = 100_000;
@@ -92,20 +95,11 @@ fn cycles() -> u64 {
 }
 const PAGE: u64 = mem::PAGE_SIZE;
 
-const CODE_BASE: u64 = 0x71_0000_0000;
-const TLS_BASE: u64 = 0x38_0000_0000;
-/// Where a program would find out about its own faults, and leaves what is known about them. Nothing else is in this part of
-/// the first thread's page.
-const EXCEPTIONS: u64 = TLS_BASE + 0x800;
-const MAIN_STACK_TOP: u64 = 0x39_0000_0000;
+/// Homebrew always has the large places.
+const MAIN_STACK_TOP: u64 = places::LARGE.main_stack_top;
 /// Address and size of the texts in which homebrew names the program to run after it.
 const NEXT_PATH: (u64, usize) = (MAIN_STACK_TOP + PAGE, 0x200);
 const NEXT_ARGUMENTS: (u64, usize) = (NEXT_PATH.0 + 0x200, 0x800);
-/// Where homebrew returns to. Nothing is mapped there.
-const RETURN_ADDRESS: u64 = 0x7f_ffff_f000;
-const ALIAS_REGION: (u64, u64) = (0x10_0000_0000, 0x10_0000_0000);
-const HEAP_REGION: (u64, u64) = (0x20_0000_0000, 0x1_8000_0000);
-const STACK_REGION: (u64, u64) = (0x30_0000_0000, 0x8000_0000);
 /// What a retail console gives an application.
 const TOTAL_MEMORY: u64 = 0xcd50_0000;
 
@@ -279,6 +273,9 @@ pub struct Process {
     placed: u64,
     system_resource: u64,
     program_id: u64,
+    /// Where everything is, which depends on how long addresses are.
+    places: &'static Places,
+    is_32: bool,
     /// Address and size of every loaded module.
     modules: Vec<(u64, u64)>,
     end: Option<End>,
@@ -317,7 +314,7 @@ impl Process {
     /// A homebrew program. It sees the folder `sd` as its SD card. `arguments` is its command line,
     /// which starts with its own path, like `sdmc:/switch/game.nro`.
     pub fn homebrew(module: &Module, sd: PathBuf, arguments: &str, engine: EngineKind) -> std::io::Result<Process> {
-        let mut p = Process::new(engine)?;
+        let mut p = Process::new(engine, Width::Large)?;
         p.system.sd = Some(sd);
         let entry = p.load_module(module);
         let main = p.main_thread(entry, 0x10_0000, 44, 0);
@@ -354,25 +351,33 @@ impl Process {
         let cpu = &mut p.threads[0].cpu;
         cpu.x[0] = at;
         cpu.x[1] = u64::MAX;
-        cpu.x[30] = RETURN_ADDRESS;
+        cpu.x[30] = p.places.nowhere;
         Ok(p)
     }
 
     /// A retail title. `modules` are in load order, starting with `rtld`.
     pub fn application(modules: &[Module], npdm: &Npdm, engine: EngineKind) -> std::io::Result<Process> {
-        let mut p = Process::new(engine)?;
+        let width = match npdm.addresses {
+            Addresses::Large => Width::Large,
+            Addresses::Small => Width::Small,
+            Addresses::SmallWithMoreHeap => Width::SmallWithMoreHeap,
+        };
+        if width.is_small() {
+            renegadelog::info!(Loader, "The program has 32-bit code");
+        }
+        let mut p = Process::new(engine, width)?;
         p.program_id = npdm.program_id;
         p.default_core = npdm.core as u32 % CORES;
         p.system_resource = npdm.system_resource as u64;
         let entries: Vec<u64> = modules.iter().map(|m| p.load_module(m)).collect();
-        let entry = entries.first().copied().unwrap_or(CODE_BASE);
+        let entry = entries.first().copied().unwrap_or(p.places.code);
         let stack = (npdm.stack_size as u64).max(PAGE).next_multiple_of(PAGE);
         let main = p.main_thread(entry, stack, npdm.priority as u32, npdm.core as u32);
         p.threads[0].cpu.x[1] = main as u64;
         Ok(p)
     }
 
-    fn new(engine: EngineKind) -> std::io::Result<Process> {
+    fn new(engine: EngineKind, width: Width) -> std::io::Result<Process> {
         let mem = Arc::new(Memory::new());
         let workers = cores::Workers::new();
         let gpu = services::gpu::Gpu::new(Some(mem.clone()), workers.alarms[0].clone());
@@ -405,6 +410,8 @@ impl Process {
             placed: 0,
             system_resource: 0,
             program_id: 0,
+            places: width.places(),
+            is_32: width.is_small(),
             modules: Vec::new(),
             end: None,
         };
@@ -413,7 +420,7 @@ impl Process {
     }
 
     fn load_module(&mut self, module: &Module) -> u64 {
-        let base = self.modules.last().map_or(CODE_BASE, |&(at, size)| at + size);
+        let base = self.modules.last().map_or(self.places.code, |&(at, size)| at + size);
         let size = (module.image.len() as u64).max(PAGE);
         self.mem.map(base, size, Perm::RW, state::CODE_DATA).expect("module space is free");
         self.mem.write_bytes(base, &module.image).expect("just mapped");
@@ -431,20 +438,22 @@ impl Process {
     }
 
     fn main_thread(&mut self, entry: u64, stack: u64, priority: u32, core: u32) -> u32 {
-        self.mem.map(MAIN_STACK_TOP - stack, stack, Perm::RW, state::STACK).expect("stack space is free");
-        let handle = self.create_thread(entry, 0, MAIN_STACK_TOP, priority, core);
+        let top = self.places.main_stack_top;
+        self.mem.map(top - stack, stack, Perm::RW, state::STACK).expect("stack space is free");
+        let handle = self.create_thread(entry, 0, top, priority, core);
         self.threads[0].state = State::Ready;
         handle
     }
 
     fn create_thread(&mut self, entry: u64, arg: u64, stack_top: u64, priority: u32, core: u32) -> u32 {
         let index = self.threads.len();
-        let tls = TLS_BASE + index as u64 * PAGE;
+        let tls = self.places.threads + index as u64 * PAGE;
         self.mem.map(tls, PAGE, Perm::RW, state::THREAD_LOCAL).expect("thread-local space is free");
         let mut cpu = Box::new(Cpu::new(ticks));
-        cpu.pc = entry;
+        cpu.is_32 = self.is_32;
+        cpu.pc = if self.is_32 { arm32::place(entry as u32) } else { entry };
         cpu.x[0] = arg;
-        cpu.x[SP] = stack_top;
+        cpu.x[if self.is_32 { 13 } else { SP }] = stack_top;
         cpu.tpidrro = tls;
         // Negative numbers stand for the usual core.
         let core = if core < CORES { core } else { self.default_core };
@@ -553,14 +562,14 @@ impl Process {
         match stop {
             None => self.slice_is_over(),
             Some(Stop::Svc(number)) => self.supervisor_call(number),
-            Some(Stop::Fault(_)) if cpu.pc == RETURN_ADDRESS => self.end = Some(End::Exited),
-            Some(stop) => self.end = Some(End::Crashed { stop, pc: cpu.pc, lr: cpu.x[30] }),
+            Some(Stop::Fault(_)) if cpu.guest_pc() == self.places.nowhere => self.end = Some(End::Exited),
+            Some(stop) => self.end = Some(End::Crashed { stop, pc: cpu.guest_pc(), lr: cpu.x[if self.is_32 { 14 } else { 30 }] }),
         }
     }
 
     /// What every thread does now.
     pub fn threads(&self) -> Vec<String> {
-        let line = |(i, t): (usize, &Thread)| format!("Thread {i}: {:x?} at {}", t.state, self.locate(t.cpu.pc));
+        let line = |(i, t): (usize, &Thread)| format!("Thread {i}: {:x?} at {}", t.state, self.locate(t.cpu.guest_pc()));
         self.threads.iter().enumerate().map(line).collect()
     }
 
@@ -569,13 +578,14 @@ impl Process {
         const MOST_CALLS: usize = 24;
         let thread = &self.threads[self.current];
         let cpu = &thread.cpu;
-        let mut lines = vec![format!("Thread {} of {}, SP {:#x}", self.current, self.threads.len(), cpu.x[SP as usize])];
-        for (i, values) in cpu.x[..31].chunks(4).enumerate() {
-            let values = values.iter().enumerate().map(|(j, v)| format!("{:<4}{v:016x}", format!("X{}", i * 4 + j)));
+        let link = if self.is_32 { 14 } else { 30 };
+        let mut lines = vec![format!("Thread {} of {}, SP {:#x}", self.current, self.threads.len(), cpu.x[if self.is_32 { 13 } else { SP }])];
+        for (i, values) in cpu.x[..if self.is_32 { 15 } else { 31 }].chunks(4).enumerate() {
+            let values = values.iter().enumerate().map(|(j, v)| format!("{:<4}{v:016x}", format!("{}{}", if self.is_32 { "R" } else { "X" }, i * 4 + j)));
             lines.push(values.collect::<Vec<_>>().join("  "));
         }
-        lines.push(format!("at   {}", self.locate(cpu.pc)));
-        lines.push(format!("from {}", self.locate(cpu.x[30])));
+        lines.push(format!("at   {}", self.locate(cpu.guest_pc())));
+        lines.push(format!("from {}", self.locate(cpu.x[link])));
         lines.extend(self.callers(cpu).skip(1).take(MOST_CALLS).map(|caller| format!("from {}", self.locate(caller))));
         lines
     }
@@ -583,7 +593,7 @@ impl Process {
     /// Where a thread returns to, the innermost function first.
     fn callers(&self, cpu: &Cpu) -> impl Iterator<Item = u64> + '_ {
         // Functions keep a list of their callers on the stack.
-        let mut frame = Some(cpu.x[29]);
+        let mut frame = Some(cpu.x[29]).filter(|_| !cpu.is_32);
         let others = std::iter::from_fn(move || {
             let at = frame.take()?;
             let mut entry = [0; 16];
@@ -595,7 +605,7 @@ impl Process {
             frame = (next > at).then_some(next);
             (caller != 0).then_some(caller)
         });
-        std::iter::once(cpu.x[30]).chain(others)
+        std::iter::once(cpu.x[if cpu.is_32 { 14 } else { 30 }]).chain(others)
     }
 
     /// Names a code address by module, for messages.

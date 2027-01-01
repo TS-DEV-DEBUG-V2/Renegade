@@ -38,7 +38,8 @@ use machine::{Machine, World};
 pub use read::read;
 use renegadecpu::mem::Memory;
 
-use crate::{Process, ALIAS_REGION, HEAP_REGION};
+use crate::places::Places;
+use crate::Process;
 
 /// One cheat of a file.
 #[derive(Clone, Debug)]
@@ -148,6 +149,7 @@ pub(crate) struct Running {
 const EVERY: Duration = Duration::from_millis(83);
 
 struct Guest<'a> {
+    places: &'static Places,
     mem: &'a Memory,
     main: u64,
     buttons: u64,
@@ -157,8 +159,8 @@ impl World for Guest<'_> {
     fn start(&self, region: Region) -> u64 {
         match region {
             Region::Main => self.main,
-            Region::Heap => HEAP_REGION.0,
-            Region::Alias => ALIAS_REGION.0,
+            Region::Heap => self.places.heap.0,
+            Region::Alias => self.places.alias.0,
             Region::Everything => 0,
         }
     }
@@ -193,7 +195,7 @@ impl Process {
         let Some(mut running) = self.cheats.take_if(|c| c.next <= now) else { return };
         // The loader comes first, and the program itself after it.
         let main = self.modules.get(1).or(self.modules.first()).map_or(0, |m| m.0);
-        let mut guest = Guest { mem: &self.mem, main, buttons: self.system.controller.buttons };
+        let mut guest = Guest { places: self.places, mem: &self.mem, main, buttons: self.system.controller.buttons };
         let Running { cheats, machine, next } = &mut running;
         cheats.retain(|cheat| {
             let ends = machine.run(cheat, &mut guest);

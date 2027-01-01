@@ -367,7 +367,7 @@ pub fn fatal(p: &mut Process, request: &Request, _: &mut Reply) -> Answer {
         0..=2 => {
             let code = request.u32(0);
             renegadelog::error!(Service, "The program gives up: {:04}-{:04} ({code:#x})", 2000 + (code & 0x1ff), code >> 9);
-            let pc = p.threads[p.current].cpu.pc;
+            let pc = p.threads[p.current].cpu.guest_pc();
             p.end = Some(crate::End::Aborted { reason: code as u64, pc });
         }
         _ => return Err(UNKNOWN_COMMAND),

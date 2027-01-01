@@ -144,6 +144,15 @@ pub struct Npdm {
     pub stack_size: u32,
     /// Memory that the kernel keeps for the page tables of a program that places its memory itself.
     pub system_resource: u32,
+    pub addresses: Addresses,
+}
+
+/// How long the addresses of a program are, and with them its registers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Addresses {
+    Large,
+    Small,
+    SmallWithMoreHeap,
 }
 
 pub fn npdm(file: &[u8]) -> Result<Npdm, Error> {
@@ -159,6 +168,12 @@ pub fn npdm(file: &[u8]) -> Result<Npdm, Error> {
         core: header[0xf],
         stack_size: u32_at(file, 0x1c)? as u32,
         system_resource: u32_at(file, 0x14)? as u32,
+        // The lowest bit is for 64-bit code. Those after it say how much of the addresses can be used.
+        addresses: match (header[0xc] & 1, header[0xc] >> 1 & 7) {
+            (1, _) => Addresses::Large,
+            (_, 2) => Addresses::SmallWithMoreHeap,
+            _ => Addresses::Small,
+        },
     })
 }
 
@@ -263,12 +278,23 @@ mod tests {
     fn reads_npdm() {
         let mut f = vec![0; 0xa0];
         f[..4].copy_from_slice(b"META");
-        (f[0xe], f[0xf]) = (44, 1);
+        (f[0xc], f[0xe], f[0xf]) = (0b111, 44, 1);
         put(&mut f, 0x1c, 0x10_0000);
         put(&mut f, 0x70, 0x80);
         put(&mut f, 0x90, 0x1234);
-        assert_eq!(npdm(&f), Ok(Npdm { program_id: 0x1234, priority: 44, core: 1, stack_size: 0x10_0000, system_resource: 0 }));
+        let mut expected = Npdm {
+            program_id: 0x1234,
+            priority: 44,
+            core: 1,
+            stack_size: 0x10_0000,
+            system_resource: 0,
+            addresses: Addresses::Large,
+        };
+        assert_eq!(npdm(&f), Ok(expected));
         assert_eq!(npdm(&f[..0x94]), Err(Error::Truncated));
+        f[0xc] = 0;
+        expected.addresses = Addresses::Small;
+        assert_eq!(npdm(&f), Ok(expected));
     }
 
     #[test]

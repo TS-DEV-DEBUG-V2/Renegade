@@ -53,7 +53,7 @@ pub fn root(p: &mut Process, request: &Request, reply: &mut Reply) -> Result<(),
         }
         1 => {
             let at = request.u64(8);
-            let i = p.modules.iter().position(|m| m.0 == at && m.0 != crate::CODE_BASE).ok_or(BAD_ADDRESS)?;
+            let i = p.modules.iter().position(|m| m.0 == at && m.0 != p.places.code).ok_or(BAD_ADDRESS)?;
             let (at, size) = p.modules.remove(i);
             p.mem.unmap(at, size).map_err(|_| BAD_ADDRESS)?;
         }

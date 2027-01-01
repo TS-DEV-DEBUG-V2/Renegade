@@ -53,6 +53,7 @@ mod modes;
 mod more;
 mod ordered;
 mod shared;
+mod small;
 mod structures;
 mod vector;
 
@@ -145,6 +146,8 @@ struct Common {
     interpret_many: u64,
     features: vector::Features,
     direct: bool,
+    /// Where the bits of an address start that say its place in the table of jumps.
+    place_shift: u8,
 }
 
 /// The JIT for one core of the guest. The compiled code is the same for all of them.
@@ -278,10 +281,10 @@ impl Jit {
                 }
                 self.generation = generation;
             }
-            let entry = &mut self.jump_cache[(cpu.pc >> 2) as usize % JUMP_CACHE_LEN];
+            let entry = &mut self.jump_cache[(cpu.pc >> small::place_shift(cpu.is_32)) as usize % JUMP_CACHE_LEN];
             if link != 0 || entry.pc != cpu.pc || entry.code == 0 {
                 let mut code = shared.code();
-                match code.find(mem, cpu.pc) {
+                match code.find(mem, cpu.pc, cpu.is_32) {
                     Found::At(at) => {
                         if link != 0 {
                             code.arena.patch_jump(link, at);

@@ -58,7 +58,7 @@ mod tests {
     use crate::{EngineKind, Process, State};
 
     fn threads(priorities: &[u32]) -> Process {
-        let mut p = Process::new(EngineKind::Interpreter).unwrap();
+        let mut p = Process::new(EngineKind::Interpreter, crate::Width::Large).unwrap();
         for (i, &priority) in priorities.iter().enumerate() {
             p.create_thread(0, 0, 0, priority, 0);
             p.threads[i].state = State::Ready;

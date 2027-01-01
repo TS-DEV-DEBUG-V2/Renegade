@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use renegadekernel::{End, EngineKind, Process};
 use renegadeloader::data::Data;
-use renegadeloader::{Module, Npdm, Segment};
+use renegadeloader::{Addresses, Module, Npdm, Segment};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -65,7 +65,7 @@ fn titles_read_their_data() {
     image.resize(3 * PAGE, 0);
     let segment = |i: usize| Segment { offset: i * PAGE, size: PAGE };
     let module = Module { image, text: segment(0), rodata: segment(1), data: segment(2), build_id: [0; 32] };
-    let npdm = Npdm { program_id: 1, priority: 44, core: 0, stack_size: 0x1_0000, system_resource: 0 };
+    let npdm = Npdm { program_id: 1, priority: 44, core: 0, stack_size: 0x1_0000, system_resource: 0, addresses: Addresses::Large };
     let start = |with_data: bool| {
         let mut process = Process::application(std::slice::from_ref(&module), &npdm, EngineKind::Best).unwrap();
         if with_data {
@@ -77,4 +77,26 @@ fn titles_read_their_data() {
     assert_eq!(start(true), (End::Exited, TEXT.to_vec()));
     assert!(matches!(start(false).0, End::Aborted { .. }));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A title with 32-bit code: threads, locks, memory, time and a service.
+#[test]
+fn titles_can_have_32_bit_code() {
+    const PAGE: usize = 0x1000;
+    let mut image = include_bytes!("guest/small.bin").to_vec();
+    image.resize(image.len().next_multiple_of(PAGE), 0);
+    let code = image.len() - PAGE;
+    let segment = |offset, size| Segment { offset, size };
+    let (text, rodata, data) = (segment(0, code), segment(code, 0), segment(code, PAGE));
+    let module = Module { image, text, rodata, data, build_id: [0; 32] };
+    for engine in [EngineKind::Best, EngineKind::Interpreter] {
+        for addresses in [Addresses::Small, Addresses::SmallWithMoreHeap] {
+            let npdm = Npdm { program_id: 1, priority: 44, core: 0, stack_size: 0x1_0000, system_resource: 0, addresses };
+            let mut process = Process::application(std::slice::from_ref(&module), &npdm, engine).unwrap();
+            let end = process.run(LIMIT);
+            let output = String::from_utf8_lossy(&process.output);
+            let expected = (End::Exited, "Renegade says hello from 32-bit code\n");
+            assert_eq!((end, output.as_ref()), expected, "{engine:?}, {addresses:?}:\n{}", process.report().join("\n"));
+        }
+    }
 }

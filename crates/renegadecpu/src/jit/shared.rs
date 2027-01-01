@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 
 use super::arena::Arena;
 use super::grown::Grown;
+use super::small::place_shift;
 use super::{cache, emit, fault, vector, Blocks, Common, Enter, SlowPath};
 use crate::mem::Memory;
 
@@ -80,17 +81,17 @@ impl Code {
         }
     }
 
-    pub fn find(&mut self, mem: &Memory, pc: u64) -> Found {
+    pub fn find(&mut self, mem: &Memory, pc: u64, is_32: bool) -> Found {
         match self.blocks.get(&pc) {
             Some(&at) => Found::At(at),
-            None => self.compile(mem, pc),
+            None => self.compile(mem, pc, is_32),
         }
     }
 
-    fn compile(&mut self, mem: &Memory, pc: u64) -> Found {
+    fn compile(&mut self, mem: &Memory, pc: u64, is_32: bool) -> Found {
         #[cfg(feature = "profile")]
         super::profile::BLOCKS.fetch_add(1, Ordering::Relaxed);
-        let steps = emit::fetch(mem, pc);
+        let steps = emit::fetch(mem, pc, is_32);
         if steps.is_empty() {
             return Found::Nothing;
         }
@@ -103,8 +104,9 @@ impl Code {
             interpret_many: self.interpret_many,
             features: self.features,
             direct: self.direct,
+            place_shift: place_shift(is_32),
         };
-        let wanted = |pc| emit::flags_wanted(mem, pc);
+        let wanted = |pc| emit::flags_wanted(mem, pc, is_32);
         let block = emit::block(&steps, pc, at, common, &self.blocks, &wanted);
         if !self.arena.push(&block.code) {
             return Found::Full;

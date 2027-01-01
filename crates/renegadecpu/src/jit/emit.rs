@@ -33,9 +33,10 @@ use std::mem::offset_of;
 
 use super::asm::{cc, Alu, Asm, Jump, R12, R13, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
 use super::vector::Features;
+use super::small::Source;
 use super::{Blocks, Common, JumpEntry, SlowPath, JUMP_CACHE_LEN, NO_GUEST};
 use crate::host::GUARD;
-use crate::decode::{decode, Addr, Binary, Field, Inst, Kind, Logic, Operand, Shift, Unary, Wide};
+use crate::decode::{Addr, Binary, Field, Inst, Kind, Logic, Operand, Shift, Unary, Wide};
 use crate::mem::{Memory, ADDR_BITS, L2_BITS, PAGE_BITS, PAGE_SIZE};
 use super::loops::{self, Pause, Used};
 use crate::interp::{NZCV, TPIDR, TPIDRRO};
@@ -81,14 +82,13 @@ pub struct Step {
 ///
 /// A block follows jumps, calls and their returns, and conditional branches that go forward, as if not taken.
 /// It ends at branches that go back, which are loops, and wherever the next instruction is not known.
-pub fn fetch(mem: &Memory, pc: u64) -> Vec<Step> {
+pub fn fetch(mem: &Memory, pc: u64, is_32: bool) -> Vec<Step> {
+    let mut source = Source::new(mem, is_32);
     let mut steps: Vec<Step> = Vec::with_capacity(MAX_BLOCK);
     let mut returns = Vec::new();
     let mut here = pc;
     while steps.len() < MAX_BLOCK {
-        let Ok(bytes) = mem.read(here) else { break };
-        let word = u32::from_le_bytes(bytes);
-        let inst = decode(word);
+        let Some((inst, word)) = source.at(here) else { break };
         let next = here.wrapping_add(4);
         let onward = match inst {
             Inst::Branch { link, offset } => {
@@ -104,7 +104,7 @@ pub fn fetch(mem: &Memory, pc: u64) -> Vec<Step> {
             }
             Inst::BranchReg { link: false, rn: 30 } => returns.pop(),
             // Whether floating point follows the usual rules is only looked at when a block starts.
-            Inst::WriteSystem { .. } => None,
+            Inst::WriteSystem { reg, .. } if reg != NZCV => None,
             Inst::BranchReg { .. } | Inst::Svc(_) | Inst::Brk(_) | Inst::Undefined(_) => None,
             _ => Some(next),
         };
@@ -391,7 +391,7 @@ fn pass(
                 let fast = match *inst {
                     Inst::Float(w) => b.vector(w, here),
                     Inst::ZeroCacheLine { rt } => b.clear_line(rt, word, here),
-                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here) || b.ordered(inst, word, here) || b.swapped_parts(inst),
+                    _ => b.simple(inst, here, live) || b.memory(inst, word, here) || b.exclusive(inst, word, here) || b.ordered(inst, word, here) || b.swapped_parts(inst) || b.status(inst),
                 };
                 if !fast {
                     b.fallback(word, here);
@@ -429,12 +429,12 @@ fn pass(
 }
 
 /// Whether code at `pc` may use the flags it starts with. Looks at a few instructions only.
-pub fn flags_wanted(mem: &Memory, pc: u64) -> bool {
+pub fn flags_wanted(mem: &Memory, pc: u64, is_32: bool) -> bool {
     const LOOK: u64 = 12;
+    let mut source = Source::new(mem, is_32);
     let steps = (0..LOOK).map_while(|i| {
         let pc = pc.wrapping_add(i * 4);
-        let word = u32::from_le_bytes(mem.read(pc).ok()?);
-        let inst = decode(word);
+        let (inst, word) = source.at(pc)?;
         Some(Step { pc, word, inst, follow: !matches!(inst, Inst::Branch { .. } | Inst::BranchReg { .. }) })
     });
     // The host holds nothing useful there, so readers come from memory.
@@ -483,6 +483,7 @@ fn flags_live_from(
             Inst::LoadExclusive { .. } | Inst::StoreExclusive { .. } => *chained = false,
             Inst::StoreRelease { .. } | Inst::Barrier => *chained = false,
             Inst::ReadSystem { reg, .. } if reg != NZCV => *chained = false,
+            Inst::WriteSystem { reg: NZCV, .. } => return false,
             Inst::BranchZero { offset, .. } | Inst::BranchBit { offset, .. } => {
                 *chained = false;
                 if wanted(target(offset)) {
@@ -644,7 +645,7 @@ impl Block {
     fn exit_indirect(&mut self) {
         const _: () = assert!(size_of::<JumpEntry>() == 16 && offset_of!(JumpEntry, code) == 8);
         self.a.mov(true, RCX, RAX);
-        self.a.shift_imm(false, 5, RCX, 2);
+        self.a.shift_imm(self.common.place_shift > 2, 5, RCX, self.common.place_shift);
         self.a.alu_imm(false, Alu::And, RCX, JUMP_CACHE_LEN as i32 - 1);
         self.a.shift_imm(false, 4, RCX, 4);
         self.a.load(RDX, RBX, JUMP_CACHE);
@@ -742,6 +743,11 @@ impl Block {
         }
         self.flags = kind;
         self.flags_saved = live;
+    }
+
+    /// Notes that the flags in memory are the newest.
+    pub(super) fn flags_written(&mut self) {
+        self.flags_saved = true;
     }
 
     fn store_flags(&mut self, kind: HostFlags) {

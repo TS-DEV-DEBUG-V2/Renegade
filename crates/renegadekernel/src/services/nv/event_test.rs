@@ -40,7 +40,7 @@ fn asked(p: &mut Process, fd: u32, number: u32) -> (Object, bool) {
 
 #[test]
 fn a_slot_has_one_event_for_all_syncpoints() {
-    let mut p = Process::new(crate::EngineKind::Interpreter).unwrap();
+    let mut p = Process::new(crate::EngineKind::Interpreter, crate::Width::Large).unwrap();
     let fd = p.system.nv.open("/dev/nvhost-ctrl").unwrap();
     let wait = |p: &mut Process, id: u32| {
         let mut a = Arguments([id, 1, 1000, 0].iter().flat_map(|v: &u32| v.to_le_bytes()).collect());
@@ -65,7 +65,7 @@ fn a_slot_has_one_event_for_all_syncpoints() {
 
 #[test]
 fn an_event_that_is_asked_for_late_is_on() {
-    let mut p = Process::new(crate::EngineKind::Interpreter).unwrap();
+    let mut p = Process::new(crate::EngineKind::Interpreter, crate::Width::Large).unwrap();
     let fd = p.system.nv.open("/dev/nvhost-ctrl").unwrap();
     let mut a = Arguments([5u32, 1, 1000, 0].iter().flat_map(|v| v.to_le_bytes()).collect());
     assert_eq!(p.system.nv.control_command(0x1d, &mut a), TIMEOUT);

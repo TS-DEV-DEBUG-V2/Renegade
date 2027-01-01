@@ -31,7 +31,7 @@
 
 use renegadecpu::mem::{self, Perm};
 
-use crate::{services, state, End, Object, Process, State, CORES, ALIAS_REGION, HEAP_REGION, STACK_REGION, TOTAL_MEMORY};
+use crate::{services, state, End, Object, Process, State, CORES, TOTAL_MEMORY};
 
 pub mod result {
     pub const OK: u32 = 0;
@@ -55,6 +55,7 @@ pub mod result {
 }
 
 use crate::calls::WAIT_IF_EQUAL_WIDE;
+use crate::small_calls;
 use result::*;
 
 /// Nanoseconds in which any thread gets to the end of its turn.
@@ -85,14 +86,27 @@ fn code(outcome: Result<(), mem::Error>) -> u32 {
 impl Process {
     pub(crate) fn supervisor_call(&mut self, number: u16) {
         let me = self.current;
-        let x: [u64; 8] = self.threads[me].cpu.x[..8].try_into().unwrap();
+        let mut x: [u64; 8] = self.threads[me].cpu.x[..8].try_into().unwrap();
+        if self.is_32 {
+            x = small_calls::arguments(number, x.map(|v| v as u32));
+            if self.call(number, x) {
+                small_calls::split_results(number, &mut self.threads[me].cpu);
+            }
+        } else {
+            self.call(number, x);
+        }
+    }
+
+    /// Returns whether the call is done and its results are in the registers.
+    fn call(&mut self, number: u16, x: [u64; 8]) -> bool {
+        let me = self.current;
         let w = x.map(|v| v as u32);
         // Calls that return a value pass it here for X1.
         let mut out = None;
         let status = match number {
             0x01 => {
                 let status = self.set_heap_size(x[1]);
-                out = Some(HEAP_REGION.0);
+                out = Some(self.places.heap.0);
                 status
             }
             0x02 => match w[2] {
@@ -109,7 +123,7 @@ impl Process {
             }
             0x07 => {
                 self.end = Some(End::Exited);
-                return;
+                return false;
             }
             0x08 => {
                 renegadelog::info!(Kernel, "New thread {} at {}, priority {}", self.threads.len(), self.locate(x[1]), w[4]);
@@ -129,7 +143,7 @@ impl Process {
                 renegadelog::info!(Kernel, "Thread {me} ended");
                 self.threads[me].state = State::Dead;
                 self.notify(Object::Thread(me));
-                return;
+                return false;
             }
             0x0b => {
                 self.sleep(x[0] as i64);
@@ -155,7 +169,7 @@ impl Process {
             }),
             0x10 => {
                 self.threads[me].cpu.x[0] = self.threads[me].core as u64;
-                return;
+                return true;
             }
             0x11 => self.event(w[0]).map_or(INVALID_HANDLE, |i| {
                 self.events[i] = true;
@@ -222,7 +236,10 @@ impl Process {
                 };
                 match self.handles.get(&handle) {
                     Some(&Object::Session(i)) => match self.request(i, at) {
-                        RETRY => return self.call_again(),
+                        RETRY => {
+                            self.call_again();
+                            return false;
+                        }
                         OK if number == 0x23 => {
                             let event = self.new_event(true);
                             out = Some(self.add_handle(event) as u64);
@@ -235,7 +252,7 @@ impl Process {
             }
             0x1e => {
                 self.threads[me].cpu.x[0] = crate::ticks();
-                return;
+                return true;
             }
             0x24 => {
                 out = Some(PROCESS_ID);
@@ -247,8 +264,8 @@ impl Process {
             }),
             0x26 if x[0] & BREAK_NOTIFY != 0 => OK,
             0x26 => {
-                self.end = Some(End::Aborted { reason: x[0], pc: self.threads[me].cpu.pc - 4 });
-                return;
+                self.end = Some(End::Aborted { reason: x[0], pc: self.place_of_call() });
+                return false;
             }
             0x27 => self.output_debug_string(x[0], x[1]),
             // Flushing caches, and telling the kernel that it may switch threads again.
@@ -280,7 +297,8 @@ impl Process {
                 // Whoever stops a thread counts on it doing nothing from then on, so it has to be off its core.
                 Some(i) if self.threads[i].stopper == Some(me) => {
                     if self.threads[i].running {
-                        return self.call_again_after(SHORT_WAIT);
+                        self.call_again_after(SHORT_WAIT);
+                        return false;
                     }
                     self.threads[i].stopper = None;
                     OK
@@ -290,7 +308,8 @@ impl Process {
                     self.threads[i].paused = w[1] == 1;
                     if self.threads[i].paused && self.threads[i].running {
                         self.threads[i].stopper = Some(me);
-                        return self.call_again_after(SHORT_WAIT);
+                        self.call_again_after(SHORT_WAIT);
+                        return false;
                     }
                     OK
                 }
@@ -367,8 +386,8 @@ impl Process {
             _ => match self.rare_call(number, &x) {
                 Some(status) => status,
                 None => {
-                    self.end = Some(End::MissingCall { number, pc: self.threads[me].cpu.pc - 4 });
-                    return;
+                    self.end = Some(End::MissingCall { number, pc: self.place_of_call() });
+                    return false;
                 }
             },
         };
@@ -377,7 +396,15 @@ impl Process {
         if let Some(value) = out.filter(|_| status == OK) {
             cpu.x[1] = value;
         }
+        true
     }
+
+    /// Where the running thread made its call.
+    fn place_of_call(&self) -> u64 {
+        let cpu = &self.threads[self.current].cpu;
+        if self.is_32 { cpu.guest_pc() } else { cpu.pc - 4 }
+    }
+
 
     fn close_handle(&mut self, handle: u32) -> u32 {
         let Some(object) = self.handles.remove(&handle) else {
@@ -414,7 +441,7 @@ impl Process {
     }
 
     fn set_heap_size(&mut self, size: u64) -> u32 {
-        let (base, max) = HEAP_REGION;
+        let (base, max) = self.places.heap;
         if size % HEAP_ALIGN != 0 || size > max {
             return INVALID_SIZE;
         }
@@ -515,7 +542,8 @@ impl Process {
         if size == 0 || size % mem::PAGE_SIZE != 0 {
             return INVALID_SIZE;
         }
-        if at < ALIAS_REGION.0 || end < at || end > ALIAS_REGION.0 + ALIAS_REGION.1 {
+        let (first, room) = self.places.alias;
+        if at < first || end < at || end > first + room {
             return INVALID_RANGE;
         }
         let mut parts = Vec::new();
@@ -572,7 +600,12 @@ impl Process {
         let cpu = &self.threads[thread].cpu;
         let mut data = Vec::with_capacity(SIZE);
         // X0 to X30 and SP are in the same order.
-        for v in cpu.x.iter().chain([&cpu.pc]) {
+        let (mut x, pc) = (cpu.x, cpu.guest_pc());
+        if cpu.is_32 {
+            // What comes after its registers are notes of the translator.
+            x[15..].fill(0);
+        }
+        for v in x.iter().chain([&pc]) {
             data.extend_from_slice(&v.to_le_bytes());
         }
         let f = &cpu.flags;
@@ -603,10 +636,10 @@ impl Process {
         match id {
             0 => own(CORE_MASK),
             1 => own(PRIORITY_MASK),
-            2 => own(ALIAS_REGION.0),
-            3 => own(ALIAS_REGION.1),
-            4 => own(HEAP_REGION.0),
-            5 => own(HEAP_REGION.1),
+            2 => own(self.places.alias.0),
+            3 => own(self.places.alias.1),
+            4 => own(self.places.heap.0),
+            5 => own(self.places.heap.1),
             6 | 21 => own(TOTAL_MEMORY),
             7 | 22 => own(used),
             // No debugger is attached.
@@ -614,14 +647,14 @@ impl Process {
             // Entropy. Fixed, so that runs can be repeated.
             11 if sub < 4 => Ok(0x5265_6e65_6761_6465u64.rotate_left(sub as u32 * 16)),
             11 => Err(INVALID_COMBINATION),
-            12 => own(0x800_0000),
-            13 => own((1 << mem::ADDR_BITS) - 0x800_0000),
-            14 => own(STACK_REGION.0),
-            15 => own(STACK_REGION.1),
+            12 => own(self.places.whole.0),
+            13 => own(self.places.whole.1),
+            14 => own(self.places.stacks.0),
+            15 => own(self.places.stacks.1),
             // None of the system resource is used.
             16 => own(self.system_resource),
             17 | 28 => own(0),
-            20 => own(crate::EXCEPTIONS),
+            20 => own(self.places.exceptions()),
             // Time that nothing ran, and that a thread ran. Nobody counts.
             10 => Ok(0),
             25 | 0xf000_0002 => self.thread(handle).map(|_| crate::ticks()).ok_or(INVALID_HANDLE),

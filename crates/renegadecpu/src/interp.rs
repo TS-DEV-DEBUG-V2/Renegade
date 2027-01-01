@@ -36,14 +36,14 @@ use crate::mem::{Fault, Memory};
 use crate::{Cpu, Exclusive, Flags, Stop, SP};
 
 pub(crate) const NZCV: u16 = 0xda10;
-const FPCR: u16 = 0xda20;
-const FPSR: u16 = 0xda21;
+pub(crate) const FPCR: u16 = 0xda20;
+pub(crate) const FPSR: u16 = 0xda21;
 pub(crate) const TPIDR: u16 = 0xde82;
 pub(crate) const TPIDRRO: u16 = 0xde83;
 const CTR: u16 = 0xd801;
 const DCZID: u16 = 0xd807;
-const CNTFRQ: u16 = 0xdf00;
-const CNTPCT: u16 = 0xdf01;
+pub(crate) const CNTFRQ: u16 = 0xdf00;
+pub(crate) const CNTPCT: u16 = 0xdf01;
 const CNTVCT: u16 = 0xdf02;
 
 const COUNTER_HZ: u64 = 19_200_000;
@@ -57,6 +57,9 @@ impl From<Fault> for Stop {
 
 /// Runs up to `limit` instructions. `None` means that the limit was reached.
 pub fn run(cpu: &mut Cpu, mem: &Memory, limit: u64) -> Option<Stop> {
+    if cpu.is_32 {
+        return crate::arm32::run(cpu, mem, limit);
+    }
     for _ in 0..limit {
         let word = match mem.read(cpu.pc) {
             Ok(bytes) => u32::from_le_bytes(bytes),
@@ -487,6 +490,7 @@ pub fn execute(cpu: &mut Cpu, mem: &Memory, inst: Inst) -> Result<(), Stop> {
             }
         }
         Inst::Float(w) => crate::float::execute(cpu, mem, w)?,
+        Inst::Undefined(w) if cpu.is_32 => crate::arm32::execute_rare(cpu, mem, w)?,
         Inst::Undefined(w) => return Err(Stop::Undefined(w)),
     }
     cpu.pc = next;

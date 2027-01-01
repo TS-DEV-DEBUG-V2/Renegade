@@ -29,6 +29,7 @@
 
 //! Guest memory and ARM64 execution.
 
+pub mod arm32;
 pub mod decode;
 mod float;
 mod host;
@@ -106,6 +107,10 @@ pub struct Cpu {
     pub v: [u128; 32],
     pub tpidr: u64,
     pub tpidrro: u64,
+    /// Whether it runs 32-bit code. `pc` is then as `arm32` has it.
+    pub is_32: bool,
+    /// What 32-bit code calls the GE flags: one for each byte of a register.
+    pub bytes: u8,
     /// The kernel clears it on a thread switch.
     pub exclusive: Exclusive,
     /// Reads the 19.2 MHz system counter.
@@ -135,6 +140,8 @@ impl Cpu {
             v: [0; 32],
             tpidr: 0,
             tpidrro: 0,
+            is_32: false,
+            bytes: 0,
             exclusive: Exclusive::default(),
             counter,
             budget: 0,
@@ -144,5 +151,10 @@ impl Cpu {
             jump_cache: 0,
             code_version: 0,
         }
+    }
+
+    /// Where the guest is.
+    pub fn guest_pc(&self) -> u64 {
+        if self.is_32 { arm32::address(self.pc) as u64 } else { self.pc }
     }
 }
