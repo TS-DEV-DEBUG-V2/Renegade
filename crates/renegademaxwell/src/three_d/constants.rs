@@ -37,7 +37,7 @@ use super::*;
 struct Entry {
     data: Arc<Kept>,
     /// Tells of writes to where it comes from.
-    watch: Option<u64>,
+    watch: Option<Watch>,
     worth: worth::Worth,
     last_use: u64,
     /// The list of commands when it was right, and the writes of the GPU until then.

@@ -28,3 +28,6 @@ profile = ["renegadecpu/profile"]
 
 [target.'cfg(windows)'.dependencies]
 wry = { version = "0.58.3", default-features = false }
+# The same ones that wry uses, for what it has no function for.
+webview2-com = "0.39"
+windows-core = "0.62"

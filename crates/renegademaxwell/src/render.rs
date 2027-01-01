@@ -38,7 +38,7 @@ use crate::shader::Program;
 
 mod jobs;
 mod kept;
-pub use jobs::{Contents, Job, Storage};
+pub use jobs::{Contents, Job, Patch, Storage};
 pub use kept::{numbers, Kept, Shared};
 
 /// A picture that stays with the host's GPU, and only means something to who made it and to who shows it.

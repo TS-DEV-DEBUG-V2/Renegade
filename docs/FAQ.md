@@ -42,7 +42,11 @@ Yes. The options of a game in the library (**F10** or **+**) list the saves that
 it, and also take folders and ZIP files. The save that was there before is copied first, so you can go back.
 
 **Do games with 32-bit code run?**
-The CPU and the kernel can do it, but so far only programs of our own were tried. Please tell how yours goes.
+New Super Mario Bros. U Deluxe does, as far as it was tried. Please tell how yours goes.
+
+**Why do games not show my Mii?**
+The Mii creator of Renegade is our own, and so are its drawings. Games get the name and a number for each part, but they draw faces with
+graphics that belong to Nintendo. Those are not included, as Renegade has nothing of Nintendo's in it.
 
 **How do several people play?**
 Connect a gamepad for each, and choose the number of players in the settings. If there is one gamepad too few, the first player has the

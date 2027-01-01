@@ -40,7 +40,7 @@ struct Known {
     size: u32,
     hash: u64,
     /// What tells of writes since then. `None` if it is not watched.
-    watch: Option<u64>,
+    watch: Option<Watch>,
     /// Whether the contents came from the renderer, and nobody could have written there since.
     is_back: bool,
     worth: worth::Worth,
@@ -58,7 +58,7 @@ pub(super) struct Buffers {
     /// The buffers of the last draw or job.
     last: Vec<(u64, u32, u64)>,
     /// What the renderer got, or gave back, last.
-    copies: HashMap<u64, Vec<u8>>,
+    pub(super) copies: HashMap<u64, Vec<u8>>,
     pub later: later::Later,
     pub made: shared::Made,
     mixed: mixed::Mixed,
@@ -162,16 +162,20 @@ impl ThreeD {
             if let Some(place) = place.filter(|_| found.is_some()) {
                 self.storage.last.push((place, size, at));
             }
-            all.push(found.unwrap_or(Storage { at: 0, size: 0, data: None, kept: None, parts: Vec::new() }));
+            all.push(found.unwrap_or(Storage { at: 0, size: 0, data: None, kept: None, parts: Vec::new(), patch: None }));
         }
         all
     }
 
     pub(super) fn buffer(&mut self, host: &mut dyn Host, at: u64, place: u64, size: u32, writes: bool) -> Option<Storage> {
-        let mut have = Storage { at: place, size, data: None, kept: None, parts: Vec::new() };
+        let mut have = Storage { at: place, size, data: None, kept: None, parts: Vec::new(), patch: None };
         if self.storage.changed.has(place, size) || self.storage.later.has(place, size) {
             // The program may have written to another part of it since then.
             if self.storage.is_right(host, place, at, size) {
+                return Some(have);
+            }
+            have.patch = self.patch(host, at, place, size);
+            if have.patch.is_some() {
                 return Some(have);
             }
         }
@@ -231,7 +235,7 @@ impl ThreeD {
         // Nothing of what was there stays.
         self.storage.copies.remove(&place);
         self.storage.mixed.forget(place);
-        Some(Storage { at: place, size, data: None, kept: None, parts: Vec::new() })
+        Some(Storage { at: place, size, data: None, kept: None, parts: Vec::new(), patch: None })
     }
 
     /// Remembers what the last draw or job may have changed.

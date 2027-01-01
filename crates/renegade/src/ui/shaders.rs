@@ -48,6 +48,11 @@ fn told(b: &Building) -> (String, bool) {
     }
 }
 
+/// The same for places where only text can be.
+pub fn text() -> String {
+    told(&renegaderender::building()).0
+}
+
 pub fn show(context: &Context, building: Building) {
     let (text, is_busy) = told(&building);
     let lit = context.animate_bool_with_time(egui::Id::new("shaders busy"), is_busy, 0.2);

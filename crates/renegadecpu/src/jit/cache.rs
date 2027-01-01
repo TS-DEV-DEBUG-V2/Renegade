@@ -39,7 +39,7 @@ use std::time::Instant;
 
 use super::*;
 
-const MAGIC: u64 = u64::from_le_bytes(*b"RENJIT02");
+const MAGIC: u64 = u64::from_le_bytes(*b"RENJIT03");
 /// Magic, key, bytes of code, blocks, sites, slow paths, sum of the rest.
 const HEADER: usize = 7 * 8;
 const BLOCK: usize = 12;

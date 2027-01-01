@@ -68,7 +68,7 @@ use crate::ui::shaders;
 use crate::ui::shell::{Action, Page, Shell};
 use crate::ui::steer::Steer;
 use crate::ui::Gui;
-use crate::{data, extras, mods, png};
+use crate::{data, extras, figures, mods, png};
 
 /// How often the console looks at the controller and hands over frames.
 const SLICE: Duration = Duration::from_millis(4);
@@ -496,11 +496,13 @@ impl App {
         let link = Arc::new(Link::default());
         let (console, proxy, at) = (link.clone(), self.proxy.clone(), path.clone());
         let (accounts, pads) = (settings.accounts.clone(), self.pads.clone());
+        let miis = figures::miis(&settings.figures);
         let started = std::thread::Builder::new().name("console".into()).spawn(move || {
             let tell = |event: fn(u32) -> Event| drop(proxy.send_event(event(number)));
             let end = Launcher::new(at, card, engine, sound, network, Some(gpu));
             let end = end.and_then(|mut launcher| {
                 launcher.users = accounts.users();
+                launcher.miis = miis;
                 run_console(launcher, &console, pads, tell)
             }).map_err(|e| e.to_string());
             let _ = proxy.send_event(Event::Ended(number, end));
@@ -994,7 +996,11 @@ impl App {
         }
         let has_picture = self.game.as_ref().is_some_and(|g| g.frame.is_some());
         let animated = self.saved.settings.animations;
-        if has_picture {
+        // Pages come up from white, and have white around them.
+        let has_page = self.game.as_ref().is_some_and(|g| !g.has_menu && g.open.has_page());
+        if has_page {
+            clear_white(&mut encoder, &view);
+        } else if has_picture {
             let shown = screen.frames.show(device, &mut encoder, Instant::now());
             screen.due = shown.as_ref().and_then(|s| s.1);
             made = shown.as_ref().map(|_| screen.frames.rate());
@@ -1068,6 +1074,10 @@ impl App {
         }
         actions.into_iter().for_each(|a| self.act(a));
         wishes.into_iter().for_each(|w| self.wish(w));
+        if has_page {
+            self.open_page();
+            self.tell_page(made);
+        }
     }
 
     fn key(&mut self, key: KeyCode, is_down: bool, repeats: bool) {
@@ -1386,6 +1396,15 @@ impl ApplicationHandler<Event> for App {
             None => ControlFlow::Wait,
         });
     }
+}
+
+fn clear_white(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    let ops = wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store };
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("white"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops })],
+        ..Default::default()
+    });
 }
 
 /// Saves a picture in the folder for them, and returns its name.

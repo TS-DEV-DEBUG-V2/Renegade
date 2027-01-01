@@ -108,6 +108,16 @@ impl Message {
     }
 }
 
+/// The speed as a single line.
+pub fn speed_text(speed: Speed, made: Option<f32>) -> String {
+    // Programs wait while a page is open.
+    if speed.rate < 1.0 {
+        return "Game waits".into();
+    }
+    let made = made.map(|m| format!("   shown as {m:.0}")).unwrap_or_default();
+    format!("{:.0} FPS{made}   {} % speed", speed.rate, speed.percent)
+}
+
 /// `made` is how many pictures are shown in a second if some are made between those of the program.
 pub fn show_speed(context: &egui::Context, speed: Speed, made: Option<f32>) {
     let color = match speed.rate {

@@ -92,3 +92,32 @@ fn signals_come_after_results() {
     channel.complete_until(&mut watcher, &|| false);
     assert_eq!(watcher.told.last(), Some(&(8, 1)));
 }
+
+/// A program that writes next to results which are on their way is not waited for, and loses nothing.
+#[test]
+fn writes_go_over_results_on_their_way() {
+    let Some(mut m) = machine() else { return };
+    let mut channel = Channel::default();
+    let mut code = start();
+    code.extend([0xeedc_2000_0007_0000 | 2 << 8 | 8, EXIT]);
+    m.write(BUFFER, &[9; 0x100]);
+    launch_on(&mut channel, &mut m, &code, [1, 1, 1], &[], false);
+    channel.end(&mut Watcher { machine: &mut m, told: Vec::new() }, 5);
+    for turn in 1..4u8 {
+        // One next to the result, and one that the shader wrote before and will write again.
+        m.write(BUFFER + 16 * turn as u64, &[turn; 8]);
+        m.write(BUFFER + 4, &[3; 4]);
+        launch_on(&mut channel, &mut m, &code, [1, 1, 1], &[], false);
+        assert!(channel.is_waiting(), "nobody waited in turn {turn}");
+        channel.end(&mut Watcher { machine: &mut m, told: Vec::new() }, 5 + turn as u32);
+    }
+    channel.complete(&mut Watcher { machine: &mut m, told: Vec::new() });
+    let memory = m.memory[BUFFER as usize..][..0x100].to_vec();
+    assert_eq!(memory[4..8], [1, 0, 0, 0]);
+    for turn in 1..4u8 {
+        assert_eq!(memory[16 * turn as usize..][..12], [turn, turn, turn, turn, turn, turn, turn, turn, 9, 9, 9, 9]);
+    }
+    // The renderer has the same.
+    let back = m.renderer.storage(&[(m.locate(BUFFER).unwrap(), 0x100)]);
+    assert_eq!(back[0].as_deref(), Some(&memory[..]));
+}

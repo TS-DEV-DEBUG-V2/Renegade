@@ -126,6 +126,13 @@ impl Space {
         self.mappings.insert(at, mapping);
     }
 
+    #[cfg(test)]
+    pub(super) fn with(mappings: &[(u64, u64, u64)]) -> Space {
+        let mut space = Space::default();
+        mappings.iter().for_each(|&(at, size, address)| space.map(at, Mapping { size, address }));
+        space
+    }
+
     /// The mapping that has an address in it: from where to where, and the guest address of its start.
     pub fn mapping(&self, at: u64) -> Option<(u64, u64, u64)> {
         let (&start, m) = self.mappings.range(..=at).next_back()?;

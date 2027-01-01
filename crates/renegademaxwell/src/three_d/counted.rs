@@ -43,7 +43,7 @@ pub(super) struct Counted {
 impl Counted {
     /// For each draw of the host. Only the first one has to bring new contents.
     pub fn take(&mut self) -> Option<(Storage, u64)> {
-        let next = self.at.as_ref().map(|(buffer, from)| (Storage { data: None, parts: Vec::new(), ..buffer.clone() }, *from));
+        let next = self.at.as_ref().map(|(buffer, from)| (Storage { data: None, parts: Vec::new(), patch: None, ..buffer.clone() }, *from));
         std::mem::replace(&mut self.at, next)
     }
 

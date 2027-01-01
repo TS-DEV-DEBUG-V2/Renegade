@@ -74,6 +74,9 @@ impl GpuRenderer {
         if !storage.parts.is_empty() {
             self.mix(storage.at, storage.size, &storage.parts, old);
         }
+        if let Some(patch) = storage.patch.filter(|p| !p.parts.is_empty()) {
+            self.mix(storage.at, storage.size, &patch.parts, Some(make(&patch.data)));
+        }
         let known = self.jobs.buffers.get(&storage.at).cloned();
         Resource::Storage(known.unwrap_or_else(|| make(&vec![0; storage.size as usize])))
     }

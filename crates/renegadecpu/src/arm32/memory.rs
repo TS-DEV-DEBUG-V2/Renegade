@@ -77,8 +77,19 @@ impl Builder {
         }
     }
 
-    fn write_back(&mut self, rn: u8, offset: Offset, index: Index) {
+    /// Whether a load changes the register that its own base moves by afterwards. The old value counts, so the new base is
+    /// made before, in T0.
+    fn is_early(&mut self, rn: u8, offset: Offset, index: Index, loads: &[u8]) -> bool {
+        let is_early = index == Index::After && matches!(offset, Offset::Reg { rm, .. } if loads.contains(&rm));
+        if is_early {
+            self.moved(T0, rn, offset);
+        }
+        is_early
+    }
+
+    fn write_back(&mut self, rn: u8, offset: Offset, index: Index, is_early: bool) {
         match index {
+            Index::After if is_early => self.w(words::mov(rn, T0)),
             Index::Offset => {}
             Index::Before => self.w(words::mov(rn, T0)),
             Index::After => self.moved(rn, rn, offset),
@@ -110,8 +121,9 @@ impl Builder {
                     }
                 }
                 let (at, more) = self.address(rn, offset, index);
+                let is_early = way != Way::Store && self.is_early(rn, offset, index, &[rt]);
                 self.transfer(way, size, to, at, more);
-                self.write_back(rn, offset, index);
+                self.write_back(rn, offset, index, is_early);
                 if rt == PC && way != Way::Store {
                     self.jump_reg(T1);
                 }
@@ -124,8 +136,9 @@ impl Builder {
                     self.add_const(T0, at, more as u32);
                     (T0, 0)
                 };
+                let is_early = load && self.is_early(rn, offset, index, &[rt, rt2]);
                 self.w(words::pair(load, rt, rt2, at, more).unwrap());
-                self.write_back(rn, offset, index);
+                self.write_back(rn, offset, index, is_early);
             }
             Op::Many { load, rn, list, start, after } => self.many(load, rn, list, start, after),
             _ => unreachable!(),

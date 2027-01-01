@@ -48,6 +48,8 @@ struct Round {
     places: Ranges,
     answer: Receiver<Vec<Option<Vec<u8>>>>,
     signals: Vec<Signal>,
+    /// What the program wrote since they were asked for.
+    newer: Vec<patched::Newer>,
     /// Everything that the signals write is between these addresses.
     written: (u64, u64),
     /// Whether the program could see that they are missing, so that it must not be told anything yet.
@@ -99,6 +101,11 @@ impl Later {
         let end = at + size;
         let is_there = |s: &Signal| matches!(s, Signal::Write(to, data) if *to < end && at < to + data.len() as u64);
         self.rounds.iter().any(|r| r.written.0 < end && at < r.written.1 && r.signals.iter().any(is_there))
+    }
+
+    /// The program wrote to a buffer, which counts more than all results that are on their way.
+    pub fn newer(&mut self, place: u64, what: impl Fn() -> patched::Newer) {
+        self.rounds.iter_mut().filter(|r| r.places.get(place).is_some()).for_each(|r| r.newer.push(what()));
     }
 
     fn add(&mut self, round: Round) {
@@ -179,7 +186,7 @@ impl ThreeD {
         let wanted: Vec<_> = changed.iter().map(|&(place, (size, _))| (place, size)).collect();
         match host.renderer().and_then(|r| r.storage_later(&wanted)) {
             Some(answer) => {
-                let round = Round { places, answer, signals: Vec::new(), written: (u64::MAX, 0), is_open };
+                let round = Round { places, answer, signals: Vec::new(), newer: Vec::new(), written: (u64::MAX, 0), is_open };
                 self.storage.later.add(round);
             }
             None => {
@@ -212,13 +219,19 @@ impl ThreeD {
             }
         }
         while let Some(round) = self.storage.later.rounds.front() {
-            let data = match round.answer.try_recv() {
+            let mut data = match round.answer.try_recv() {
                 Err(TryRecvError::Empty) if !all => return,
                 Err(TryRecvError::Empty) => renegadelog::waits::wait("later results", || round.answer.recv()).unwrap_or_default(),
                 data => data.unwrap_or_default(),
             };
             let Some(mut round) = self.storage.later.remove() else { return };
-            self.put_back(host, round.places.take(), data);
+            let places = round.places.take();
+            if !round.newer.is_empty() {
+                for (place, data) in places.iter().zip(&mut data) {
+                    data.iter_mut().for_each(|d| patched::put_over(&round.newer, place.0, d));
+                }
+            }
+            self.put_back(host, places, data);
             for signal in round.signals {
                 match signal {
                     Signal::Write(at, data) => {

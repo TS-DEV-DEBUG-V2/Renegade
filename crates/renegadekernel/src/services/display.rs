@@ -306,7 +306,7 @@ impl Process {
         let display = &mut self.system.display;
         display.queued.pop_front();
         display.passed += 1;
-        let lost = display.schedule.passed(display.interval, pace::catches_up(display.interval));
+        let lost = display.schedule.passed(display.interval, pace::catches_up());
         for slot in display.slots.iter_mut().filter(|s| s.state == SlotState::Shown) {
             slot.state = SlotState::Free;
         }

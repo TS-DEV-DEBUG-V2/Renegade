@@ -241,8 +241,9 @@ fn application_functions(p: &mut Process, request: &Request, reply: &mut Reply) 
             reply.u64(SAVE_SIZE);
         }
         21 => reply.bytes(&super::region::language()),
+        22 => renegadelog::info!(Service, "The program would end with result {:#x}", request.u32(0)),
         // Rules for the home button, recording, crashes, copyright notices and what to tell the next program.
-        22 | 30..=33 | 60 | 66..=68 | 90 | 100..=102 | 121 | 122 | 124 | 131 | 170 | 181 | 190 => {}
+        30..=33 | 60 | 66..=68 | 90 | 100..=102 | 121 | 122 | 124 | 131 | 170 | 181 | 190 => {}
         23 => reply.bytes(b"1.0.0\0\0\0\0\0\0\0\0\0\0\0"),
         27 => {
             // Where the cache is, and how much room is missing for it.

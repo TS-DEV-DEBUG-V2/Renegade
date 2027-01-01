@@ -37,6 +37,7 @@ mod cheats;
 mod clock;
 mod data;
 mod extras;
+mod figures;
 mod filters;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod heap;

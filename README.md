@@ -135,6 +135,12 @@ Every game that newly starts in Renegade gets its place here.
 
 <sub>Mario in the Cap Kingdom, at about 50 FPS.</sub>
 
+### New Super Mario Bros. U Deluxe
+
+<img src="docs/media/mario-u.png" alt="An airship with a huge mechanical arm in front of the castle" width="85%">
+
+<sub>The story at the start, at 60 FPS. The first game with 32-bit code.</sub>
+
 ### Balatro
 
 <sub>The FIRST commercial game to boot in Renegade.</sub>
@@ -176,7 +182,7 @@ Every game that newly starts in Renegade gets its place here.
 ### CPU
 
 - JIT from ARM64 to x86-64, with native fast paths for whole numbers, floating point and vectors
-- Programs with 32-bit code, ARM and Thumb, through the same JIT. Only tried with programs of our own so far
+- Programs with 32-bit code, ARM and Thumb, through the same JIT. New Super Mario Bros. U Deluxe uses it
 - Vector registers that stay in those of your computer between instructions
 - Portable interpreter as the reference, for anything that the JIT does not know and for tests
 - Guest memory appears at its guest addresses in the host's address space, so most accesses are a single host instruction
@@ -192,6 +198,7 @@ Every game that newly starts in Renegade gets its place here.
 - More than 100 service names, from `appletOE` and `fsp-srv` to `nvdrv`, `vi`, `hid`, `audren` and `bsd`
 - An SD card that is a folder on your computer, which guest paths cannot leave
 - Accounts with a name, a picture and saves of their own
+- A **Mii creator** in the launcher, with drawings of our own
 - A keyboard on the screen when a game asks for text
 - Web pages that games open, such as manuals, shown by the browser that is part of Windows
 - The question who plays, error messages, and the screen for controllers
@@ -265,7 +272,8 @@ Every game that newly starts in Renegade gets its place here.
 | **NX-Shell, Checkpoint, Moonlight, pNES** | 🟡 Menus | They start and show their menus |
 | **DevilutionX, ftpd-classic, ftpsrv** | 🟡 Starts | They show their first screen |
 | **Super Mario Bros. Wonder** | 🟡 In game | Title, choosing a character, and the first level, at 60 FPS. What comes later is not tested |
-| **Super Mario Odyssey** | 🟡 In game | Title, films, and the start of the Cap Kingdom, at about 50 FPS in an open field. The Switch has 60. The mode for two players works. What comes later is not tested |
+| **Super Mario Odyssey** | 🟡 In game | Title, films, and the start of the Cap Kingdom, at 48 to 59 FPS. The Switch has 60. The mode for two players works. What comes later is not tested |
+| **New Super Mario Bros. U Deluxe** | 🟡 Starts | Menus and the story at the start, at 60 FPS. The first commercial game with 32-bit code. Levels are not tested yet |
 
 More in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md). Reports are welcome, also about things that do **not** run.
 
@@ -394,6 +402,9 @@ where an Xbox gamepad has its B. Only in menus of Renegade itself the printed le
 - **Library:** your programs, the ones played last first. Type in the search field to find one. Double-click starts it.
 - **Controls:** a controller that lights up with whatever you press, the dead zone, and a list of all keys and buttons.
   At the top of it you can try out vibration and see how the gamepad is tilted. Click one to change it. Hold B on a gamepad, or press Esc, to leave.
+- **Miis:** make figures: face, hair, eyes, glasses and more, or let it surprise you. One can be the picture of your account. Games can
+  read the names and looks, but they draw faces with graphics of the console. Renegade does not have those, so most games show none.
+  <br><img src="docs/media/miis.png" alt="The Mii creator, with four Miis and the parts of one" width="85%">
 - **At the top right:** Renegade's page on GitHub, who plays, and full screen.
 - **Settings:** accounts and game folders, and below them
   - **Graphics:** WebGPU renderer, graphics card, 3D resolution, upscaling with AMD FSR, sharpness, textures, colors, vertical sync
@@ -526,14 +537,15 @@ flowchart LR
 
 ## Performance
 
-Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.1:
+Measured on the development computer (GeForce GTX 1660), with versions 0.4.0 to 1.0.2:
 
 | | Speed |
 | --- | --- |
 | Pokémon Violet, village of Cabo Poco | 30 FPS, which is the game's limit. About 38 without it |
 | Pokémon Violet, open world near the start, 1,850 draws a frame | 28 to 30 FPS, with little room for more. Less for moments when something new appears |
 | Pokémon Violet, the same with DirectX 12 | 30 FPS in the village, 25 to 29 in the open world |
-| Super Mario Odyssey, in an open field | about 50 FPS. The Switch has 60 |
+| Super Mario Odyssey, walking through the Cap Kingdom | 48 FPS in the open field, up to 59 elsewhere. The Switch has 60 |
+| New Super Mario Bros. U Deluxe, story | 60 FPS |
 | Pokémon Violet, bedroom, 366 draws a frame | about 40 FPS, about 33 at 2x resolution. The Switch has 30 |
 | Super Mario Bros. Wonder, first level | 60 FPS, with short stops while it loads |
 | Pokémon Violet, films | 45 to 50 FPS |
@@ -613,6 +625,8 @@ game.
 - [x] Vector registers kept in host registers
 - [x] Programs with 32-bit code
 - [x] Super Mario Odyssey in its first kingdom
+- [x] First commercial game with 32-bit code: New Super Mario Bros. U Deluxe
+- [x] Mii creator
 - [ ] Super Mario Odyssey at 60 FPS
 - [ ] Linux
 - [ ] Super Mario Bros. Wonder from start to end
@@ -629,8 +643,10 @@ No dates, as this is a hobby. [ROADMAP.md](ROADMAP.md) has the long version, [CH
   the video chip are not there.
 - **Renegade 1.0.0** can make the graphics driver restart with early saves of Pokémon Violet, and the game stands still then. That is
   fixed since 1.0.1.
-- No game with 32-bit code was tried yet.
-- Sometimes Pokémon Violet runs slower from its start on. Starting it again helps. The reason is not found yet.
+- Only one game with 32-bit code was tried, and only its beginning.
+- Games do not show the faces of Miis.
+- Pokémon Violet sometimes ran slower from its start on in 1.0.1. It did not happen in 14 starts with 1.0.2, but the reason was never
+  found. If you see it, starting again helps.
 - Pokémon Violet gets slower where many people stand together, and stutters when it sees something for the first time.
 - With DirectX 12, the very first start of a large game takes about a minute, as its shaders are compiled. Later ones take seconds.
   Keep `dxcompiler.dll`

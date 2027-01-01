@@ -68,6 +68,7 @@ pub struct Launcher {
     network: NetworkAccess,
     /// Who can play, the one who does first.
     pub users: Vec<User>,
+    pub miis: Vec<renegadekernel::Mii>,
 }
 
 impl Launcher {
@@ -88,7 +89,7 @@ impl Launcher {
         let parts: Vec<_> = inside.iter().map(|p| p.to_string_lossy()).collect();
         let home = format!("{CARD}{}", parts.join("/"));
         let builder = gpu.as_ref().map(|g| Builder::open(g.device.clone(), &data::cache("shaders", &path)));
-        Ok(Launcher { engine, path, card, home, at_home: true, gpu, builder, sound, network, users: Accounts::default().users() })
+        Ok(Launcher { engine, path, card, home, at_home: true, gpu, builder, sound, network, users: Accounts::default().users(), miis: Vec::new() })
     }
 
     /// Makes ready what is known from earlier. Tells how many shaders of how many are done, and stops on `false`.
@@ -164,6 +165,7 @@ impl Launcher {
             });
         }
         process.set_users(self.users.clone());
+        process.set_miis(self.miis.clone());
         process.set_network(self.network);
         if let Some(sound) = &self.sound {
             process.set_speaker(sound.speaker());

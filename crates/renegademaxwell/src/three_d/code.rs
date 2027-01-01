@@ -34,7 +34,7 @@ use super::*;
 pub(super) struct Code {
     bytes: Vec<u8>,
     /// Tells of writes since the last look.
-    watch: Option<u64>,
+    watch: Option<Watch>,
 }
 
 impl From<Vec<u8>> for Code {

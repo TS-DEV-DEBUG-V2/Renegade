@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use renegadecpu::mem::Memory;
 use renegademaxwell::render::{Image, Renderer};
-use renegademaxwell::{Channel, Host, Orders, Past, Reader};
+use renegademaxwell::{Channel, Host, Orders, Past, Reader, Watch};
 
 use super::commands;
 use super::near::Near;
@@ -427,6 +427,15 @@ fn complete(
     }
 }
 
+/// The rest of the system for a test that only looks at memory.
+#[cfg(test)]
+pub(super) fn with_bus<T>(memory: &Memory, space: &Arc<Space>, test: impl FnOnce(&mut dyn Host) -> T) -> T {
+    let gpu = Gpu::new(None, Arc::new(Alarm::new()));
+    let near = Near::default();
+    let (progress, near) = (&gpu.progress, near.of(space));
+    test(&mut Bus { memory, space, progress, clock: gpu.clock, renderer: &mut None, picture: (0, false), near })
+}
+
 /// The rest of the system during a submission.
 struct Bus<'a> {
     memory: &'a Memory,
@@ -529,12 +538,14 @@ impl Host for Bus<'_> {
         found
     }
 
-    fn watch(&mut self, at: u64, size: usize) -> Option<u64> {
-        self.memory.watch(self.piece(at, size)?, size as u64)
+    fn watch(&mut self, at: u64, size: usize) -> Option<Watch> {
+        let from = self.piece(at, size)?;
+        Some((from, self.memory.watch(from, size as u64)?))
     }
 
-    fn unchanged(&self, at: u64, size: usize, watch: Option<u64>) -> bool {
-        watch.is_some_and(|watch| self.piece(at, size).is_some_and(|from| self.memory.unchanged(from, size as u64, watch)))
+    fn unchanged(&self, at: u64, size: usize, watch: Option<Watch>) -> bool {
+        let Some((place, number)) = watch else { return false };
+        self.piece(at, size) == Some(place) && self.memory.unchanged(place, size as u64, number)
     }
 
     fn writes(&self) -> u64 {

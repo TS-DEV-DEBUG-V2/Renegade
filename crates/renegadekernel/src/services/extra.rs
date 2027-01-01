@@ -303,47 +303,6 @@ pub fn server_names(p: &mut Process, request: &Request, reply: &mut Reply) -> An
     Ok(())
 }
 
-/// `mii`: the figures that users make of themselves. There is one that everybody starts with.
-pub fn miis(_: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
-    match request.command {
-        0 => reply.service(Simple { name: "mii database", run: mii_database }),
-        _ => return Err(UNKNOWN_COMMAND),
-    }
-    Ok(())
-}
-
-fn default_mii() -> [u8; 0x58] {
-    let mut mii = [0; 0x58];
-    mii[..0x10].copy_from_slice(b"Renegade Mii 001");
-    for (at, letter) in "Renegade".encode_utf16().enumerate() {
-        mii[0x10 + at * 2..][..2].copy_from_slice(&letter.to_le_bytes());
-    }
-    // Height, build, hair, eyes, eyebrows, nose, mouth, beard, glasses and a mole.
-    for (at, value) in [
-        (0x29, 64), (0x2a, 64), (0x31, 33), (0x34, 2), (0x36, 4), (0x37, 3), (0x38, 4), (0x39, 2), (0x3a, 12), (0x3b, 6),
-        (0x3d, 4), (0x3e, 3), (0x3f, 6), (0x40, 2), (0x41, 10), (0x42, 1), (0x43, 4), (0x44, 9), (0x45, 23), (0x47, 4),
-        (0x48, 3), (0x49, 13), (0x4d, 4), (0x4e, 10), (0x51, 4), (0x52, 10), (0x54, 4), (0x55, 2), (0x56, 20),
-    ] {
-        mii[at] = value;
-    }
-    mii
-}
-
-fn mii_database(p: &mut Process, request: &Request, reply: &mut Reply) -> Answer {
-    const NOT_FOUND: u32 = 126 | 4 << 9;
-    match request.command {
-        // Whether it changed, is full or is damaged, and how many there are. The user made none.
-        0 | 1 | 20 => reply.u8(0),
-        2..=4 | 8 | 9 => reply.u32(0),
-        5 | 10 | 21 | 24 | 25 => return Err(NOT_FOUND),
-        6 | 7 => reply.bytes(&default_mii()),
-        11..=19 | 22 => {}
-        _ => return Err(UNKNOWN_COMMAND),
-    }
-    let _ = p;
-    Ok(())
-}
-
 /// `fatal`: the last thing a program does when it cannot go on.
 pub fn fatal(p: &mut Process, request: &Request, _: &mut Reply) -> Answer {
     match request.command {

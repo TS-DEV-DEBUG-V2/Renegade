@@ -159,7 +159,7 @@ impl ThreeD {
         header[0] = count;
         used.iter().enumerate().for_each(|(k, &i)| header[1 + k] = self.feedback.filled[i] / 4);
         let input = self.inputs.get(header, list, &vertices);
-        storage.push(Storage { at: 0, size: input.len() as u32, data: None, kept: Some(input), parts: Vec::new() });
+        storage.push(Storage { at: 0, size: input.len() as u32, data: None, kept: Some(input), parts: Vec::new(), patch: None });
         let mut written = Vec::new();
         for (&i, shape) in used.iter().zip(&shapes) {
             let (at, size) = (address(r, PLACES + i * 8 + 1), r[PLACES + i * 8 + 3] & !3);

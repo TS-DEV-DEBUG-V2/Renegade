@@ -57,6 +57,7 @@ pub use services::keyboard::{Kind as KeyboardKind, Question};
 pub use services::pages::{Ending, PageWish};
 pub use services::screens::{Choice, Notice, Screen};
 pub use services::{Choosing, Trouble, Wanted};
+pub use services::miis::{Mii, Part as MiiPart, LONGEST_NAME as LONGEST_MII_NAME, MOST as MOST_MIIS};
 pub use services::motion::Motion;
 pub use services::net::Access as NetworkAccess;
 pub use services::pace::{set_slow, Slow};
@@ -538,6 +539,12 @@ impl Process {
         self.system.add_ons.insert(id, Arc::new(data));
     }
 
+    /// The figures that the user made.
+    pub fn set_miis(&mut self, mut miis: Vec<Mii>) {
+        miis.truncate(MOST_MIIS);
+        self.system.miis = miis;
+    }
+
     /// Who can play. The first one does.
     pub fn set_users(&mut self, users: Vec<User>) {
         self.system.users = services::users::Users::new(users);
@@ -603,14 +610,16 @@ impl Process {
     /// Where a thread returns to, the innermost function first.
     fn callers(&self, cpu: &Cpu) -> impl Iterator<Item = u64> + '_ {
         // Functions keep a list of their callers on the stack.
-        let mut frame = Some(cpu.x[29]).filter(|_| !cpu.is_32);
+        // Those of 32-bit code have the register for that, R11, and the caller in half the size.
+        let size = if cpu.is_32 { 4 } else { 8 };
+        let mut frame = Some(cpu.x[if cpu.is_32 { 11 } else { 29 }]);
         let others = std::iter::from_fn(move || {
             let at = frame.take()?;
             let mut entry = [0; 16];
-            if at % 8 != 0 || self.mem.read_bytes(at, &mut entry).is_err() {
+            if at % size as u64 != 0 || self.mem.read_bytes(at, &mut entry[..size * 2]).is_err() {
                 return None;
             }
-            let [next, caller] = [0, 8].map(|i| u64::from_le_bytes(entry[i..i + 8].try_into().unwrap()));
+            let [next, caller] = [0, size].map(|i| entry[i..i + size].iter().rev().fold(0, |all, &b| all << 8 | b as u64));
             // Callers are always further up.
             frame = (next > at).then_some(next);
             (caller != 0).then_some(caller)

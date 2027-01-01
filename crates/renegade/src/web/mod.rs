@@ -34,6 +34,8 @@
 mod runtime;
 #[cfg(windows)]
 mod page;
+#[cfg(windows)]
+mod touch;
 
 #[cfg(windows)]
 pub use page::WebPage;
@@ -43,6 +45,10 @@ pub use page::WebPage;
 pub enum Told {
     Ended(renegadekernel::Ending),
     Fullscreen,
+    /// The page is there and can be seen.
+    Ready,
+    /// It was clicked, and has no more use for the keyboard.
+    Unfocused,
     /// A key, by the name that browsers have for it.
     Key(String),
 }
@@ -67,6 +73,10 @@ impl WebPage {
     pub fn press(&self, _: &str) {}
 
     pub fn show(&self, _: bool) {}
+
+    pub fn take_keys(&self) {}
+
+    pub fn tell(&mut self, _: String, _: String) {}
 }
 
 /// The kind of a file, which browsers want to know.

@@ -210,3 +210,15 @@ fn a_program_that_checks_itself() {
         }
     }
 }
+
+/// `ldr r0, [r1], r0`: the base moves by what the register had before it was loaded.
+#[test]
+fn a_loaded_offset_counts_as_it_was() {
+    let code: Vec<u8> = [0xe691_0000u32, 0xe12f_ff1e].iter().flat_map(|w| w.to_le_bytes()).collect();
+    for jit in [false, true] {
+        let (mut cpu, mem) = machine(&code, false, [8, DATA as u32, 0], &[0x1234_5678]);
+        let stop = if jit { Jit::new().unwrap().run(&mut cpu, &mem, 1000) } else { interp::run(&mut cpu, &mem, 1000) };
+        finished(&cpu, stop, "one load");
+        assert_eq!((cpu.x[0], cpu.x[1]), (0x1234_5678, DATA + 8), "JIT {jit}");
+    }
+}

@@ -47,6 +47,8 @@ pub(super) struct Quiet {
     asleep: FxHashMap<u64, u32>,
     /// Those that the program looks at.
     wanted: wanted::Wanted,
+    /// The picture that results were asked for early in, and how many times.
+    early: (u64, u32),
     /// The sizes of those that are listened for.
     heard: FxHashMap<u64, u32>,
 }
@@ -107,10 +109,21 @@ impl ThreeD {
     }
 
     /// Before a draw, when some jobs may be done. The program often waits for their results before it goes on with the next
-    /// picture, and the sooner they are asked for, the sooner they are there.
+    /// picture, and the sooner they are asked for, the sooner they are there. Asking ends what the host gets at once, so a
+    /// few only count the first times.
     pub(super) fn ask_early(&mut self, host: &mut dyn Host) {
         const ENOUGH: usize = 64;
-        if self.storage.quiet.waited_for >= ENOUGH {
+        const FEW: u32 = 3;
+        let quiet = &mut self.storage.quiet;
+        if quiet.waited_for == 0 {
+            return;
+        }
+        let picture = host.picture().0;
+        if quiet.early.0 != picture {
+            quiet.early = (picture, 0);
+        }
+        if quiet.waited_for >= ENOUGH || quiet.early.1 < FEW {
+            quiet.early.1 += 1;
             self.settle_later(host);
         }
     }

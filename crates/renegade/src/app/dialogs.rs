@@ -33,11 +33,11 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{ColorImage, Key};
 use gilrs::Button;
-use renegadekernel::{Choice, Ending, Process, Screen as Asked};
+use renegadekernel::{Choice, Ending, PageWish, Process, Screen as Asked};
 use winit::keyboard::KeyCode;
 
 use super::{save_picture, App, Event, Game, Link};
@@ -78,11 +78,18 @@ pub(super) struct Screens {
 pub(super) struct Open {
     pub dialog: Option<Dialog>,
     page: Option<WebPage>,
+    /// A page that is opened once the window is white.
+    wanted: Option<PageWish>,
 }
 
 impl Open {
     pub fn is_there(&self) -> bool {
-        self.dialog.is_some() || self.page.is_some()
+        self.dialog.is_some() || self.has_page()
+    }
+
+    /// Whether a page is open, or will be at once.
+    pub fn has_page(&self) -> bool {
+        self.page.is_some() || self.wanted.is_some()
     }
 }
 
@@ -122,29 +129,53 @@ impl App {
 
     /// The program opened a screen, or wants none any more.
     pub(super) fn open_screen(&mut self, number: u32) {
-        let proxy = self.proxy.clone();
-        let has_network = self.saved.settings.network == Network::Open;
         let Some(game) = self.game.as_mut().filter(|g| g.number == number) else { return };
         let asked = game.link.screens.asked.lock().unwrap().take();
         game.open = Open::default();
         let Some(screen) = &mut self.screen else { return };
         match asked {
             Some(Asked::Page(wish)) => {
-                let tell = move |told| drop(proxy.send_event(Event::Web(number, told)));
-                match WebPage::open(&screen.window, &wish, has_network, tell) {
-                    Ok(page) => game.open.page = Some(page),
-                    Err(error) => {
-                        renegadelog::warn!(App, "A web page cannot be shown: {error}");
-                        screen.message.tell(format!("The game wanted to show a web page. {error}."));
-                        *game.link.screens.choice.lock().unwrap() = Some(Choice::Closed);
-                    }
-                }
+                game.open.wanted = Some(wish);
             }
             Some(other) => game.open.dialog = Dialog::new(other),
             None => {}
         }
         screen.window.request_redraw();
         self.forget_input();
+    }
+
+    /// Opens the page that waits for a white window. The browser takes a moment to start, and nothing is drawn meanwhile.
+    pub(super) fn open_page(&mut self) {
+        let proxy = self.proxy.clone();
+        let has_network = self.saved.settings.network == Network::Open;
+        let (Some(game), Some(screen)) = (&mut self.game, &mut self.screen) else { return };
+        let Some(wish) = game.open.wanted.take() else { return };
+        let number = game.number;
+        let tell = move |told| drop(proxy.send_event(Event::Web(number, told)));
+        match WebPage::open(&screen.window, &wish, has_network, tell) {
+            Ok(page) => game.open.page = Some(page),
+            Err(error) => {
+                renegadelog::warn!(App, "A web page cannot be shown: {error}");
+                screen.message.tell(format!("The game wanted to show a web page. {error}."));
+                *game.link.screens.choice.lock().unwrap() = Some(Choice::Closed);
+            }
+        }
+        screen.window.request_redraw();
+    }
+
+    /// Brings the page up to date with the corners of the window.
+    pub(super) fn tell_page(&mut self, shown: Option<f32>) {
+        let settings = &self.saved.settings;
+        let Some(game) = self.game.as_mut().filter(|g| !g.has_menu) else { return };
+        let Some(page) = &mut game.open.page else { return };
+        let left = if settings.shows_shaders { crate::ui::shaders::text() } else { String::new() };
+        let speed = *game.link.speed.lock().unwrap();
+        let right = if settings.shows_speed { crate::ui::menu::speed_text(speed, shown) } else { String::new() };
+        page.tell(left, right);
+        if let Some(screen) = &mut self.screen {
+            let next = Instant::now() + Duration::from_millis(250);
+            screen.due = Some(screen.due.map_or(next, |due| due.min(next)));
+        }
     }
 
     /// Nothing that was held before is held for what comes now.
@@ -178,6 +209,20 @@ impl App {
         }
         match told {
             Told::Ended(ending) => self.choose(Choice::Page(ending)),
+            Told::Ready => {
+                let Some(game) = &mut self.game else { return };
+                let has_menu = game.has_menu;
+                if let Some(page) = &mut game.open.page {
+                    page.ready();
+                    page.show(!has_menu);
+                }
+                self.redraw();
+            }
+            Told::Unfocused => {
+                if let Some(page) = self.game.as_ref().and_then(|g| g.open.page.as_ref()) {
+                    page.take_keys();
+                }
+            }
             Told::Fullscreen => self.wish(Wish::Fullscreen),
             Told::Key(name) => self.page_key(&name),
         }
@@ -349,7 +394,7 @@ impl App {
     /// Ends what is open when the game does.
     pub(super) fn close_screens(&mut self) {
         if let Some(game) = &mut self.game {
-            if game.open.page.is_some() {
+            if game.open.has_page() {
                 *game.link.screens.choice.lock().unwrap() = Some(Choice::Page(Ending::Closed));
             }
             game.open = Open::default();

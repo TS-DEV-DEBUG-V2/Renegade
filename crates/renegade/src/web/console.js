@@ -103,6 +103,49 @@
             else if (a) a.run();
         }
     } });
+    // Some pages turn touches off, as they are made for buttons. A tap on something that can be chosen still chooses it.
+    let tap = null;
+    addEventListener("touchstart", event => {
+        const t = event.touches[0];
+        tap = event.touches.length === 1 ? { x: t.clientX, y: t.clientY, on: event.target.closest?.(focusable) } : null;
+    }, { capture: true, passive: true });
+    addEventListener("click", () => { tap = null; }, true);
+    addEventListener("touchend", event => {
+        const now = tap, t = event.changedTouches[0], address = location.href;
+        if (!now?.on || Math.hypot(t.clientX - now.x, t.clientY - now.y) > 12) return;
+        setTimeout(() => {
+            if (tap !== now || !event.defaultPrevented || location.href !== address) return;
+            tap = null;
+            now.on.focus({ preventScroll: true });
+            now.on.click();
+        }, 60);
+    }, { capture: true, passive: true });
+    // What Renegade shows in the corners of its window.
+    let corners = null;
+    Object.defineProperty(window, "renegadeTells", { value: (left, right) => {
+        if (!corners) {
+            const host = document.createElement("div");
+            host.style.cssText = "position:fixed;inset:0;z-index:2147483647;pointer-events:none";
+            const shadow = host.attachShadow({ mode: "closed" });
+            corners = ["left", "right"].map(side => {
+                const box = document.createElement("div");
+                box.style.cssText = `position:absolute;top:14px;${side}:14px;padding:7px 12px;border-radius:9px;`
+                    + "background:#16141cd9;color:#cfcad8;font:600 15px 'Segoe UI',sans-serif;white-space:pre";
+                shadow.append(box);
+                return box;
+            });
+            document.documentElement.append(host);
+        }
+        [left, right].forEach((text, i) => {
+            corners[i].textContent = text;
+            corners[i].style.display = text ? "" : "none";
+        });
+    } });
+    // A field for text needs the keyboard. Everything else gives it back, as gamepads follow it.
+    const writes = e => e && (e.isContentEditable || e.tagName === "TEXTAREA"
+        || e.tagName === "INPUT" && !/^(button|submit|checkbox|radio|range|color|image|reset)$/.test(e.type));
+    const leave = () => setTimeout(() => { if (!writes(document.activeElement)) tell("unfocused"); }, 30);
+    for (const name of ["pointerup", "touchend", "click", "focusout"]) addEventListener(name, leave, { capture: true, passive: true });
     addEventListener("keydown", event => {
         if (!event.isTrusted) return;
         if (event.key === "Escape") { event.preventDefault(); back(); return; }

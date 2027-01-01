@@ -135,7 +135,7 @@ impl ThreeD {
         let point = Point { attribute, stride: stride as u32 / 4, bits: layout.bits, kind: layout.kind, reversed: a >> 31 != 0, instanced };
         let more = (end - start - size).min(at + whole as u64 - place - size).checked_div(stride);
         let most = if instanced { more.map_or(u32::MAX, |more| more.min(1 << 30) as u32 + 1) } else { u32::MAX };
-        Some((point, Storage { at, size: whole, data: None, kept: None, parts: Vec::new() }, first as u32 / 4, most))
+        Some((point, Storage { at, size: whole, data: None, kept: None, parts: Vec::new(), patch: None }, first as u32 / 4, most))
     }
 
     /// Settles the buffers that some attributes are read from.

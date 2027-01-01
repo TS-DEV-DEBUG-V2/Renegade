@@ -64,6 +64,11 @@ impl Places {
     pub fn exceptions(&self) -> u64 {
         self.threads + 0x800
     }
+
+    /// What a program is told that it may have in all. Some take everything that is left of it as their heap.
+    pub fn most_memory(&self) -> u64 {
+        crate::TOTAL_MEMORY.min(self.heap.1)
+    }
 }
 
 pub const LARGE: Places = Places {
@@ -130,6 +135,7 @@ mod tests {
             let end = p.whole.0 + p.whole.1;
             assert!(all.iter().all(|r| r.0 >= p.whole.0 && r.0 + r.1 <= end), "{width:?}");
             assert!(!width.is_small() || end <= 1 << 32);
+            assert!(p.most_memory() <= p.heap.1);
         }
     }
 }

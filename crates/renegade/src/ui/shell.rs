@@ -51,6 +51,7 @@ use crate::library::{Cover, Program};
 use crate::settings::{Detail, Network, Played, Saved, Settings};
 use crate::ui::accounts::{self, Pictures};
 use crate::ui::controls::{Controls, Held};
+use crate::ui::figures;
 use crate::ui::github;
 use crate::ui::logo::Logo;
 use crate::ui::menu::while_playing;
@@ -61,12 +62,14 @@ use crate::ui::theme::{self, ease_in, ease_out, DIM, LINE, PANEL, RED, TEXT};
 pub enum Page {
     Library,
     Controls,
+    Miis,
     Settings,
 }
 
 const COPYRIGHT: &str = "Copyright 2026 TS-DEV-DEBUG-V2 All rights reserved.";
 
-const PAGES: [(Page, &str); 3] = [(Page::Library, "Library"), (Page::Controls, "Controls"), (Page::Settings, "Settings")];
+const PAGES: [(Page, &str); 4] =
+    [(Page::Library, "Library"), (Page::Controls, "Controls"), (Page::Miis, "Miis"), (Page::Settings, "Settings")];
 
 /// Something that the rest of the program has to do.
 #[derive(Clone, PartialEq, Debug)]
@@ -112,6 +115,7 @@ pub struct Shell {
     since_page: Instant,
     pub controls: Controls,
     pub pictures: Pictures,
+    figures: figures::Creator,
     github: github::Mark,
     entries: Vec<Entry>,
     is_scanning: bool,
@@ -148,6 +152,7 @@ impl Shell {
             since_page: Instant::now(),
             controls: Controls::default(),
             pictures: Pictures::default(),
+            figures: figures::Creator::default(),
             github: github::Mark::default(),
             entries: Vec::new(),
             is_scanning: true,
@@ -273,6 +278,11 @@ impl Shell {
                         Page::Library => self.library(ui, saved, held, &mut actions),
                         Page::Controls => {
                             if self.controls.show(ui, &mut saved.settings.bindings, held) {
+                                actions.push(Action::Save);
+                            }
+                        }
+                        Page::Miis => {
+                            if self.figures.show(ui, &mut self.pictures, &mut saved.settings) {
                                 actions.push(Action::Save);
                             }
                         }

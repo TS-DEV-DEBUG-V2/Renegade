@@ -43,8 +43,9 @@ only then Wonder.
 - **The open world of Pokémon Violet** at 25 to 30 frames per second
 - Films for the console's video chip: H.264, H.265, VP9 and VP8, and the converter for their colors
 - Super Mario Bros. Wonder in its first level, and DirectX 12 as a second choice for all graphics
-- Super Mario Odyssey in its first kingdom, at about 50 frames per second
-- Programs with 32-bit code, tried with our own programs
+- Super Mario Odyssey in its first kingdom, at 48 to 59 frames per second
+- Programs with 32-bit code, and New Super Mario Bros. U Deluxe as the first game of that kind
+- A Mii creator with drawings of our own
 - Web pages, the choice of an account, error messages, the screen for controllers, TV mode, and up to eight players
 - Vector registers kept in host registers
 - Saved moments, AMD FSR, a choice of the graphics interface, cheats and mods, and two more kinds of frame generation
@@ -58,7 +59,7 @@ only then Wonder.
 3. **Films**: a game that uses the console's video chip, as only test films were checked. Then JPEG pictures and old codecs.
 4. **Shaders**: video instructions, and the limits of tessellation above.
 5. **Services**: sound on Linux, and what else Wonder asks for.
-6. **Real games**: one with 32-bit code, updates, add-ons and all that was only checked with small tests so far.
+6. **Real games**: the levels of New Super Mario Bros. U Deluxe, updates, add-ons and all that was only checked with small tests so far.
 
 ## Other hosts
 

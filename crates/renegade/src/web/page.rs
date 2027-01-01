@@ -38,7 +38,7 @@ use renegadeloader::pages::Pages;
 use winit::window::Window;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::http::{header, Request, Response, StatusCode};
-use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 use super::{kind, part, path_of, Told};
 use crate::data;
@@ -53,6 +53,10 @@ pub struct WebPage {
     view: WebView,
     /// Real pages get the whole window, and not only what has the shape of a console's screen.
     is_own: bool,
+    /// Whether there is anything to see yet.
+    is_ready: bool,
+    /// What its corners say.
+    corners: (String, String),
     // The browser uses it for as long as the page is there.
     _context: WebContext,
 }
@@ -106,11 +110,19 @@ impl WebPage {
         }
         let mut context = WebContext::new(Some(data::folder().join("web")));
         let callback = wish.callback.clone();
-        let (ends, hears) = (tell.clone(), tell);
+        let (ends, loads, hears) = (tell.clone(), tell.clone(), tell);
         let mut builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url(address)
             .with_initialization_script(include_str!("console.js"))
-            .with_background_color((0, 0, 0, 255))
+            .with_background_color((255, 255, 255, 255))
+            // Until the page is there the window is white, and gamepads only work for a program that has the focus.
+            .with_visible(false)
+            .with_focused(false)
+            .with_on_page_load_handler(move |event, _| {
+                if matches!(event, PageLoadEvent::Finished) {
+                    loads(Told::Ready);
+                }
+            })
             .with_autoplay(true)
             .with_hotkeys_zoom(false)
             .with_devtools(false)
@@ -136,6 +148,7 @@ impl WebPage {
                     "close" => hears(Told::Ended(Ending::Closed)),
                     "end" => hears(Told::Ended(Ending::Left)),
                     "fullscreen" => hears(Told::Fullscreen),
+                    "unfocused" => hears(Told::Unfocused),
                     "key" => hears(Told::Key(text)),
                     _ => renegadelog::debug!(App, "The web page says {what}: {text}"),
                 }
@@ -145,9 +158,9 @@ impl WebPage {
             builder = builder.with_custom_protocol(SCHEME.into(), move |_, request| answer(&pages, &request));
         }
         let view = builder.build_as_child(window).map_err(|e| e.to_string())?;
-        let page = WebPage { view, is_own, _context: context };
+        super::touch::start(&view);
+        let page = WebPage { view, is_own, is_ready: false, corners: Default::default(), _context: context };
         page.fit(window);
-        let _ = page.view.focus();
         Ok(page)
     }
 
@@ -166,9 +179,27 @@ impl WebPage {
     }
 
     pub fn show(&self, is_shown: bool) {
-        let _ = self.view.set_visible(is_shown);
-        if is_shown {
-            let _ = self.view.focus();
+        let _ = self.view.set_visible(is_shown && self.is_ready);
+        self.take_keys();
+    }
+
+    /// From now on the page is over the picture.
+    pub fn ready(&mut self) {
+        self.is_ready = true;
+        self.corners = Default::default();
+    }
+
+    /// The window has the keyboard and the gamepads again.
+    pub fn take_keys(&self) {
+        let _ = self.view.focus_parent();
+    }
+
+    /// What is in the upper corners of the window, as the page lies over it.
+    pub fn tell(&mut self, left: String, right: String) {
+        let corners = (left, right);
+        if self.is_ready && corners != self.corners {
+            let _ = self.view.evaluate_script(&format!("window.renegadeTells?.({:?},{:?})", corners.0, corners.1));
+            self.corners = corners;
         }
     }
 }

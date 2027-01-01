@@ -39,6 +39,7 @@ use renegadelog::Level;
 use serde::{Deserialize, Serialize};
 
 use crate::accounts::Accounts;
+use crate::figures::Figure;
 use crate::data;
 use crate::input::Bindings;
 use crate::players::Hold;
@@ -221,6 +222,7 @@ pub struct Settings {
     pub animations: bool,
     pub bindings: Bindings,
     pub accounts: Accounts,
+    pub figures: Vec<Figure>,
 }
 
 impl Settings {
@@ -284,6 +286,7 @@ impl Default for Settings {
             animations: true,
             bindings: Bindings::default(),
             accounts: Accounts::default(),
+            figures: Vec::new(),
         }
     }
 }

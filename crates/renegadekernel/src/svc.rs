@@ -269,7 +269,7 @@ impl Process {
             }
             0x27 => self.output_debug_string(x[0], x[1]),
             // Flushing caches, and telling the kernel that it may switch threads again.
-            0x2a | 0x2b | 0x36 => OK,
+            0x2a | 0x2b | 0x36 | 0x5c..=0x5f => OK,
             // The making of handles is the only thing that can fail, and they cannot be used up here.
             0x29 if w[1] == LIMITS => {
                 out = Some(self.add_handle(Object::Limits) as u64);
@@ -640,7 +640,7 @@ impl Process {
             3 => own(self.places.alias.1),
             4 => own(self.places.heap.0),
             5 => own(self.places.heap.1),
-            6 | 21 => own(TOTAL_MEMORY),
+            6 | 21 => own(self.places.most_memory()),
             7 | 22 => own(used),
             // No debugger is attached.
             8 => Ok(0),

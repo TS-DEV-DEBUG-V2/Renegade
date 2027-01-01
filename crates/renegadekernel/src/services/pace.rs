@@ -61,14 +61,13 @@ fn chosen() -> Slow {
     }
 }
 
-/// Whether games that want pictures to stay for so many refreshes may leave some out.
-fn may_skip(interval: u32, slow: Slow) -> bool {
-    // Games that ask for each refresh often look at the clock, and then nothing would be won.
-    slow == Slow::Skip || slow == Slow::Auto && interval >= 2
+/// Whether games may leave pictures out.
+fn may_skip(slow: Slow) -> bool {
+    slow != Slow::Down
 }
 
-pub fn catches_up(interval: u32) -> bool {
-    may_skip(interval, chosen())
+pub fn catches_up() -> bool {
+    may_skip(chosen())
 }
 
 /// When the screen takes the next picture. All times are numbers of refreshes.
@@ -80,7 +79,7 @@ pub struct Schedule {
 
 impl Schedule {
     /// As far as a game can be behind and still catch up.
-    const MOST: u64 = 6;
+    const MOST: u64 = 14;
 
     pub fn refresh(&mut self) {
         self.now += 1;
@@ -128,8 +127,8 @@ pub struct Pace {
 }
 
 impl Pace {
-    /// No more than this many in a row, or nobody could see what happens.
-    const MOST: u32 = 3;
+    /// At least one picture in so many refreshes is shown, or nobody could see what happens. That is 5 in a second.
+    const MOST: u32 = 12;
     /// So late is no game that runs, but something that loads.
     const LOADS: Duration = Duration::from_millis(400);
     const REST: Duration = Duration::from_secs(20);
@@ -145,7 +144,7 @@ impl Pace {
         let mean = if is_left_out { &mut self.left_out } else { &mut self.drawn };
         *mean = if *mean == 0.0 { took } else { *mean + (took - *mean) * 0.2 };
         self.count += is_left_out as u32;
-        if self.count >= ENOUGH && self.left_out > self.drawn * PART {
+        if self.count >= ENOUGH && self.drawn != 0.0 && self.left_out > self.drawn * PART {
             self.rests = Some(now + Pace::REST);
             (self.left_out, self.count) = (0.0, 0);
         }
@@ -161,7 +160,7 @@ impl Pace {
         let late = due.map_or(Duration::ZERO, |due| now.saturating_duration_since(due));
         // The screen waits for a picture that is a little late, and then nothing has to be left out.
         let is_late = late > REFRESH * interval / 2 && late < Pace::LOADS;
-        let skips = is_late && self.skipped < Pace::MOST && may_skip(interval, slow) && self.rests.is_none_or(|t| t <= now);
+        let skips = is_late && (self.skipped + 1) * interval.max(1) < Pace::MOST && may_skip(slow) && (slow == Slow::Skip || self.rests.is_none_or(|t| t <= now));
         self.skipped = if skips { self.skipped + 1 } else { 0 };
         skips
     }
@@ -196,7 +195,7 @@ mod tests {
                 }
                 seen += 1;
             }
-            schedule.passed(interval, !is_seen || may_skip(interval, slow));
+            schedule.passed(interval, !is_seen || may_skip(slow));
             passed += 1;
         }
         let whole = 600.0 / interval as f64;
@@ -238,14 +237,16 @@ mod tests {
         // Only as much as needed.
         let (speed, seen) = play(38.0, 15.0, 2, Slow::Auto);
         assert!(speed >= 97 && seen > 70, "{speed} {seen}");
-        let (speed, seen) = play(30.0, 5.0, 1, Slow::Auto);
-        assert!(speed < 60 && seen == 100, "may look at the clock: {speed} {seen}");
+        for (draw, skip) in [(30.0, 5.0), (60.0, 8.0), (150.0, 5.0)] {
+            let (speed, seen) = play(draw, skip, 1, Slow::Auto);
+            assert!(speed >= 95 && seen >= 5, "{draw} {speed} {seen}");
+        }
         assert!(play(30.0, 5.0, 1, Slow::Skip).0 >= 95);
         // Something else than drawing takes the time.
         let (speed, seen) = play(100.0, 90.0, 2, Slow::Auto);
         assert!(speed < 40 && seen > 88, "{speed} {seen}");
         // Too slow for everything, but some pictures are always there.
         let (speed, seen) = play(120.0, 40.0, 2, Slow::Auto);
-        assert!(speed > 50 && seen >= 24, "{speed} {seen}");
+        assert!(speed > 50 && seen >= 15, "{speed} {seen}");
     }
 }

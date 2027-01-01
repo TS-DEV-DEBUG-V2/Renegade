@@ -49,6 +49,7 @@ mod inline;
 pub mod keyboard;
 mod library;
 mod modules;
+pub mod miis;
 pub mod motion;
 pub mod npads;
 pub mod display;
@@ -59,6 +60,8 @@ pub mod hid;
 mod logger;
 pub mod names;
 mod near;
+#[cfg(test)]
+mod exchanged;
 mod written;
 pub mod net;
 pub(crate) mod nv;
@@ -101,6 +104,7 @@ pub use players::Choosing;
 pub struct System {
     pub sd: Option<PathBuf>,
     pub users: users::Users,
+    pub miis: Vec<miis::Mii>,
     files: files::Known,
     /// Index of the shared memory that controllers are reported in.
     pub hid: Option<usize>,
@@ -136,6 +140,7 @@ impl System {
         System {
             sd: None,
             users: Default::default(),
+            miis: Vec::new(),
             files: Default::default(),
             hid: None,
             controller: Default::default(),
@@ -227,7 +232,7 @@ fn open(name: &str, reply: &mut Reply) -> bool {
         "bcat:u" | "bcat:s" | "bcat:a" | "bcat:m" => reply.service(Simple { name: "bcat", run: extra::deliveries }),
         "nsd:u" | "nsd:a" => reply.service(Simple { name: "nsd", run: extra::server_names }),
         "caps:u" | "caps:su" | "caps:a" | "caps:c" => reply.service(Simple { name: "caps", run: album::run }),
-        "mii:u" | "mii:e" => reply.service(Simple { name: "mii", run: extra::miis }),
+        "mii:u" | "mii:e" => reply.service(Simple { name: "mii", run: miis::run }),
         "fatal:u" => reply.service(Simple { name: "fatal", run: extra::fatal }),
         "npns:u" | "npns:s" => reply.service(Simple { name: "npns", run: extra::notifications }),
         "nim:eca" | "nim:shp" => reply.service(Simple { name: "nim", run: extra::shop }),

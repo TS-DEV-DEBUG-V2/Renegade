@@ -41,7 +41,7 @@ use crate::etc2;
 use crate::render::{numbers as numbers_of, *};
 use crate::shader::{self, Binding, Handle, Program, Purpose, Shader, Stage};
 use crate::tiling::Layout;
-use crate::{address, Host, Registers};
+use crate::{address, Host, Registers, Watch};
 use code::Code;
 
 mod again;
@@ -55,6 +55,7 @@ mod merge;
 mod meshes;
 mod origins;
 mod mixed;
+mod patched;
 pub mod repeat;
 mod packed;
 mod spread;
@@ -119,7 +120,7 @@ pub struct ThreeD {
     feedback: feedback::Feedback,
     /// The list when textures were last looked at and the writes of the GPU until then, the hash of what they held, and what
     /// tells of writes since then.
-    textures: HashMap<TextureKey, ((u64, u64), u64, Option<u64>)>,
+    textures: HashMap<TextureKey, ((u64, u64), u64, Option<Watch>)>,
     /// Goes up with each list of commands. The program does not change what one needs while the GPU is at it.
     pub list: u64,
     /// Which instance of a draw this is.

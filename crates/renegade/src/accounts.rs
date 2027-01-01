@@ -107,11 +107,15 @@ impl Account {
 
     /// Takes the middle of any picture. The file itself is not needed afterwards.
     pub fn set_picture(&self, from: &Path) -> Result<(), String> {
-        let picture = square(open(from)?);
+        self.put_picture(&square(open(from)?))
+    }
+
+    /// A picture that has the right size already.
+    pub fn put_picture(&self, picture: &RgbImage) -> Result<(), String> {
         let file = self.file().ok_or("the settings of this account are broken")?;
         let write = || {
             std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
-            std::fs::write(&file, encode(&picture).map_err(std::io::Error::other)?)
+            std::fs::write(&file, encode(picture).map_err(std::io::Error::other)?)
         };
         write().map_err(|e| e.to_string())
     }

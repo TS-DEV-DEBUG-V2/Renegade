@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.0.2 - 2027-01-01
+
+New Super Mario Bros. U Deluxe, a Mii creator, smoother Super Mario Odyssey, and games that keep their full speed
+
+### Added
+
+- **Mii creator** in the launcher: faces, hair, eyes, glasses and more, all drawn by Renegade itself. A Mii can be the picture of your
+  account. Games can read names and looks, but do not show the faces, as the graphics for that belong to Nintendo
+- **New Super Mario Bros. U Deluxe** starts and shows its story at 60 FPS, the first commercial game here with 32-bit code
+- The mouse works as a finger on web pages, and gamepads work in them without a click first
+
+### Faster
+
+- Super Mario Odyssey no longer waits for the graphics card several times a picture where it only reads a few numbers
+
+### Fixed
+
+- Games keep their full speed when pictures take too long: fewer pictures, but no slow motion
+- Web pages fill the window in white from the start, and no longer cover the speed display and the notices
+- Programs of the graphics card, vertices and constants from an earlier scene were used again when a game put other memory at the
+  same place. Things were black or missing then
+- 32-bit code: loads that change their own offset register, and the calls that clean the cache
+
 ## 1.0.1 - 2027-01-01
 
 Super Mario Odyssey, the screens of the console, more speed, and no more restarts of the graphics driver in Pokémon Violet

@@ -51,7 +51,7 @@ pub(super) struct List {
 struct Entry<T> {
     made: T,
     /// Where it comes from, and what tells of writes to that.
-    sources: Vec<(u64, usize, Option<u64>)>,
+    sources: Vec<(u64, usize, Option<Watch>)>,
     /// The fingerprint of what was there.
     print: u64,
     worth: worth::Worth,

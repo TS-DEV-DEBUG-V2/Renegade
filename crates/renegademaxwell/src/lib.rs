@@ -54,6 +54,10 @@ pub use fingerprint::of as fingerprint;
 pub use past::Past;
 pub use reader::{Orders, Reader};
 
+/// The guest address that was behind a range of GPU addresses, and the number of the watch there. Games put other memory
+/// at the same GPU address, which may have been written long before.
+pub type Watch = (u64, u64);
+
 /// What the GPU needs from the rest of the system.
 pub trait Host {
     /// Reads GPU virtual memory. `false` if any of it is not mapped.
@@ -75,11 +79,11 @@ pub trait Host {
     }
     /// Starts to notice writes to a range, and gives the number of the watch. It stays the same until someone writes.
     /// `None` if that is not possible there.
-    fn watch(&mut self, _at: u64, _size: usize) -> Option<u64> {
+    fn watch(&mut self, _at: u64, _size: usize) -> Option<Watch> {
         None
     }
-    /// Whether nothing wrote to the range since `watch` gave this number for it.
-    fn unchanged(&self, _at: u64, _size: usize, _watch: Option<u64>) -> bool {
+    /// Whether nothing wrote to the range since `watch` gave this for it, and the same memory is still there.
+    fn unchanged(&self, _at: u64, _size: usize, _watch: Option<Watch>) -> bool {
         false
     }
     /// How many times the GPU itself wrote to memory.

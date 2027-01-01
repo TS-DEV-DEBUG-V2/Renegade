@@ -136,3 +136,28 @@ fn pictures_of_all_screens() {
     notices.tell(Notice { title: "Renegade".into(), text: "plays Super Mario Odyssey".into(), picture: Some(face), is_round: true });
     draw(&gpu, "notice", |context| notices.show(context));
 }
+
+#[test]
+#[ignore = "only for looking at what it draws"]
+fn picture_of_the_mii_creator() {
+    use crate::figures::Figure;
+    let gpu = pollster::block_on(renegaderender::Gpu::open()).expect("a GPU");
+    let (mut creator, mut pictures) = (super::figures::Creator::default(), super::accounts::Pictures::default());
+    let mut settings = crate::settings::Settings::default();
+    let looks: [(&str, &[(usize, u8)]); 4] = [
+        ("Sol", &[(6, 1), (10, 12), (11, 6), (13, 5), (14, 13), (30, 1), (0, 5)]),
+        ("Florian", &[(10, 36), (11, 1), (7, 2), (30, 2), (0, 4)]),
+        ("Ada", &[(10, 14), (11, 2), (13, 4), (40, 1), (0, 7)]),
+        ("Bo", &[(10, 35), (11, 7), (7, 4), (30, 1), (36, 3), (0, 2)]),
+    ];
+    for (name, parts) in looks {
+        let mut figure = Figure { name: name.into(), ..Figure::new() };
+        parts.iter().for_each(|&(at, value)| figure.look[at] = value);
+        settings.figures.push(figure);
+    }
+    draw(&gpu, "miis", |context| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::PANEL).inner_margin(24.0)).show(context, |ui| {
+            creator.show(ui, &mut pictures, &mut settings);
+        });
+    });
+}

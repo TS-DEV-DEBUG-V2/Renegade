@@ -47,6 +47,15 @@ pub struct Storage {
     pub kept: Option<Arc<Kept>>,
     /// What the renderer has to copy into it first, from other buffers.
     pub parts: Vec<super::Shared>,
+    /// What the program changed in it since shaders did.
+    pub patch: Option<Patch>,
+}
+
+/// Bytes that go over what a buffer has. The places of the parts name that buffer, but they start in `data`.
+#[derive(Clone, Default, Debug)]
+pub struct Patch {
+    pub data: Vec<u8>,
+    pub parts: Vec<super::Shared>,
 }
 
 /// The pixels of a surface as programs would find them in memory, but one line after the other.

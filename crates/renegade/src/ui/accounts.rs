@@ -66,7 +66,7 @@ impl Pictures {
 }
 
 /// Someone to choose, or the way to a new account. Returns whether it was clicked.
-fn card(ui: &mut Ui, name: &str, is_playing: bool, paint: impl FnOnce(&Ui, Rect)) -> bool {
+pub(super) fn card(ui: &mut Ui, name: &str, is_playing: bool, paint: impl FnOnce(&Ui, Rect)) -> bool {
     const PICTURE: f32 = 84.0;
     let (rect, response) = ui.allocate_exact_size(vec2(140.0, 156.0), Sense::click());
     let face = theme::paint_button(ui, &response, if is_playing { theme::CHOSEN } else { theme::PLAIN });
