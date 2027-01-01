@@ -1,5 +1,6 @@
 <div align="center">
   <img src="docs/media/banner.png" alt="Renegade" width="100%">
+  <img src="docs/media/githubcat.png" alt="GitHub Cat" width="200">
 </div>
 
 <h1 align="left">
