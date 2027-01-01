@@ -39,6 +39,8 @@ use super::*;
 const MOST: usize = 4096;
 /// Bytes of a result.
 const SIZE: u64 = 8;
+/// What is there for results that never come. It counts as seen, as drawing too much is better than too little.
+const MISSING: u8 = 0xff;
 
 /// The counts of some passes, or groups that ended without one.
 struct Pass {
@@ -55,11 +57,19 @@ struct Open {
     ended: Vec<u64>,
 }
 
+#[derive(Clone)]
+struct Place {
+    set: wgpu::QuerySet,
+    results: wgpu::Buffer,
+    /// As many missing results, to start with.
+    missing: wgpu::Buffer,
+}
+
 #[derive(Default)]
 pub(super) struct Counts {
     /// Where the host counts, and a buffer that it can write the results to. All passes share them, as the host has the
     /// results of the ones before by the time that it starts over.
-    place: Option<(wgpu::QuerySet, wgpu::Buffer)>,
+    place: Option<Place>,
     open: Open,
     waiting: VecDeque<Pass>,
     /// When the host was asked for news.
@@ -97,10 +107,11 @@ impl GpuRenderer {
             self.fetch_counts();
         }
         let device = &self.device;
-        let (set, _) = self.counts.place.get_or_insert_with(|| {
+        let Place { set, .. } = self.counts.place.get_or_insert_with(|| {
             let kind = wgpu::QueryType::Occlusion;
             let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("counts"), ty: kind, count: MOST as u32 });
-            (set, count_buffer(device, MOST, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC))
+            let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+            Place { set, results: count_buffer(device, MOST, usage), missing: missing(device) }
         });
         Some((set.clone(), number(draws.iter().map(|d| d.group), &mut self.counts.open.groups)))
     }
@@ -109,11 +120,12 @@ impl GpuRenderer {
     pub(super) fn fetch_counts(&mut self) {
         let Open { groups, ended } = std::mem::take(&mut self.counts.open);
         let mut results = None;
-        if let Some((set, inside)) = self.counts.place.clone().filter(|_| !groups.is_empty()) {
+        if let Some(Place { set, results: inside, missing }) = self.counts.place.clone().filter(|_| !groups.is_empty()) {
             let count = groups.len() as u32;
             let outside = count_buffer(&self.device, groups.len(), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
             let to = outside.clone();
             self.step(1, move |encoder| {
+                encoder.copy_buffer_to_buffer(&missing, 0, &inside, 0, to.size());
                 encoder.resolve_query_set(&set, 0..count, &inside, 0);
                 encoder.copy_buffer_to_buffer(&inside, 0, &to, 0, to.size());
             });
@@ -162,6 +174,10 @@ impl GpuRenderer {
                     break;
                 }
                 let data = buffer.slice(..).get_mapped_range();
+                let lost = data.chunks_exact(SIZE as usize).filter(|c| c.iter().all(|&b| b == MISSING)).count();
+                if lost != 0 {
+                    renegadelog::debug!(Gpu, "The host never counted {lost} of {} groups of draws", pass.groups.len());
+                }
                 let counts = data.chunks_exact(SIZE as usize).map(|c| c.iter().any(|&b| b != 0));
                 let seen = pass.groups.iter().zip(counts).filter(|(_, seen)| *seen).map(|(group, _)| *group);
                 self.counts.seen.extend(seen);
@@ -179,6 +195,16 @@ impl GpuRenderer {
         self.counts.known.extend(new);
         self.counts.known.remove(&group)
     }
+}
+
+/// Results that never came.
+fn missing(device: &wgpu::Device) -> wgpu::Buffer {
+    let (label, size) = (Some("missing counts"), MOST as u64 * SIZE);
+    let usage = wgpu::BufferUsages::COPY_SRC;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor { label, size, usage, mapped_at_creation: true });
+    buffer.slice(..).get_mapped_range_mut().fill(MISSING);
+    buffer.unmap();
+    buffer
 }
 
 /// A buffer for results.

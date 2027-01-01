@@ -415,7 +415,9 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 buffer.raw,
                 offset,
                 stride.get(),
-                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                // Renegade: waiting here stops the whole graphics card if one result never comes. Nothing is written for
+                // such a one now, so what was in the buffer before stays.
+                vk::QueryResultFlags::TYPE_64,
             )
         };
     }
