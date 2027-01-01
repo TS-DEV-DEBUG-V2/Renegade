@@ -2,7 +2,7 @@
 
 <img src="docs/media/banner.png" alt="Renegade" width="100%">
 
-<img src="https://cdn.simpleicons.org/webgpu" width="300" align="right">
+<img src="https://cdn.simpleicons.org/webgpu" width="200" align="right">
 
 # Renegade
 
