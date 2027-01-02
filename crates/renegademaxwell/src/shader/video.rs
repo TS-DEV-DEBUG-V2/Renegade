@@ -82,15 +82,13 @@ impl Translator<'_> {
                     way @ (5 | 6) => limit(&first, &z, way == 6, bit(w, 54)),
                     _ => return None,
                 };
-                self.set(dst, &value);
-                self.flags_of(bit(w, 47), &super::value_of(dst));
+                self.set_integer(dst, &value, bit(w, 47));
             }
             // A product and a sum, without moving it.
             0x5f00..=0x5fff if bits(w, 51, 2) == 0 && !bit(w, 55) => {
                 let z = self.reg(bits(w, 39, 8));
                 let (product, z) = (opposite(format!("({x} * {y})"), bit(w, 54)), opposite(z, bit(w, 53)));
-                self.set(dst, &format!("({product} + {z})"));
-                self.flags_of(bit(w, 47), &super::value_of(dst));
+                self.set_integer(dst, &format!("({product} + {z})"), bit(w, 47));
             }
             0x50f0..=0x50f7 => {
                 let sign = ["", "<", "==", "<=", ">", "!=", ">=", ""][bits(w, 43, 3) as usize];

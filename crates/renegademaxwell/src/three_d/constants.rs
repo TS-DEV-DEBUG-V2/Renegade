@@ -118,7 +118,8 @@ impl ThreeD {
         let mut all = Vec::new();
         for binding in &program.bindings {
             if let Binding::Constants { stage, buffer, size } = *binding {
-                all.push(self.constant(host, stage, buffer, size));
+                let data = self.constant(host, stage, buffer, size);
+                all.push(if stage == Stage::Vertex && buffer == 0 { self.counted.driver_constants(data) } else { data });
             }
         }
         all

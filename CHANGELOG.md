@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.5 - 2027-01-02
+
+The opening at Lumiose Station in **Pokémon Legends: Z-A** is playable. In 1.0.4 the player's bag appeared on its
+own. The player is now visible while walking and talking to passengers.
+
+### Fixed
+
+- Restored missing station walls, arches, lamps and benches in Pokémon Legends: Z-A. The GPU now uses the correct
+  starting instance for indirect draws. Integer shader instructions keep their condition flags even when the
+  destination is the zero register.
+- Renegade now draws the rest of a model when a shader asks for a cube map and the game supplies a 2D texture.
+  The shader reads zero from that binding. Real cube maps still use all six faces.
+
+### Performance
+
+- Draws with a single step now pass their buffers straight to the renderer. This avoids copying texture lists,
+  shader settings and other data for each draw.
+- Empty texture slots skip the sampler lookup. Missing cube maps share one small texture.
+
 ## 1.0.4 - 2027-01-01
 
 Miis in games, and in 3D in the launcher

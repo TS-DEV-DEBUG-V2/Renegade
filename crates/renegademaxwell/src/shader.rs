@@ -1264,6 +1264,19 @@ impl Translator<'_> {
         }
     }
 
+    /// Writing to the zero register discards the result, but the flags still
+    /// describe the calculation. Reading the destination back would give zero.
+    fn set_integer(&mut self, dst: u32, value: &str, flags: bool) {
+        if flags {
+            self.emit(format_args!("{{ let v = {value};"));
+            self.set(dst, "v");
+            self.flags_of(true, "v");
+            self.emit(format_args!("}}"));
+        } else {
+            self.set(dst, value);
+        }
+    }
+
     /// Keeps what programs may ask about a result, if they said that they would.
     fn flags_of(&mut self, wanted: bool, value: &str) {
         if wanted {
@@ -1426,8 +1439,7 @@ impl Translator<'_> {
             }
             _ => return None,
         };
-        self.set(dst, &value);
-        self.flags_of(bit(w, 47), &value_of(dst));
+        self.set_integer(dst, &value, bit(w, 47));
         Some(())
     }
 
@@ -1831,11 +1843,6 @@ const EXIT: &str = "@exit@";
 fn integer(w: u64) -> u32 {
     let v = bits(w, 20, 19) | bits(w, 56, 1) << 19;
     ((v << 12) as i32 >> 12) as u32
-}
-
-/// The name of a register that was just set.
-fn value_of(r: u32) -> String {
-    if r as u8 == ZERO { "0u".into() } else { format!("r{r}") }
 }
 
 /// The shape of a texture by its number in instructions, and how many numbers give a place in it.

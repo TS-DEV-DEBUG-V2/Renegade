@@ -42,8 +42,7 @@ impl Translator<'_> {
             // A shifted number and an immediate of 32 bits.
             0x1400..=0x17ff => {
                 let x = self.reg(a);
-                self.set(dst, &format!("(({x} << {}u) + {:#x}u)", bits(w, 53, 5), bits(w, 20, 32)));
-                self.flags_of(bit(w, 52), &super::value_of(dst));
+                self.set_integer(dst, &format!("(({x} << {}u) + {:#x}u)", bits(w, 53, 5), bits(w, 20, 32)), bit(w, 52));
             }
             // Two predicates, or the flags, joined with another predicate into a register.
             0x5088..=0x508f => {

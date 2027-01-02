@@ -145,6 +145,16 @@ Every game that newly starts in Renegade gets its place here.
 | **Down to the sea** | **Paused** |
 | <img src="docs/media/violet-sea.png" alt="Running toward the sea, with a lit house on the coast"> | <img src="docs/media/menu.png" alt="The menu of Renegade over the game"> |
 
+### Pokémon Legends: Z-A
+
+<img src="docs/media/za-face.png" alt="The player running along the platform beside the train in Lumiose City" width="85%">
+
+<sub>The opening at Lumiose Station is playable in Renegade 1.0.5. The player used to arrive with only a bag visible.</sub>
+
+| On the platform | Talking to a passenger |
+| :---: | :---: |
+| <img src="docs/media/za-walking.png" alt="Running past the stone arches and benches on the platform"> | <img src="docs/media/za-dialogue.png" alt="A passenger describes the view from the train near the station gates"> |
+
 ### Super Mario Bros. Wonder
 
 <img src="docs/media/wonder.gif" alt="Toad jumping through the first level in the window of Renegade, paused and continued" width="85%">
@@ -297,6 +307,7 @@ Every game that newly starts in Renegade gets its place here.
 | Program | State | Notes |
 | --- | --- | --- |
 | **Pokémon Violet** | 🟡 In game | The star. Title, character, story, films, home, the village of Cabo Poco at 30 FPS, and the open world at 28 to 30. The Switch has 30. Slower where many people stand together. The whole game was not played yet |
+| **Pokémon Legends: Z-A** | 🟡 In game | The station opening is playable in 1.0.5. The player, walls and roof supports now appear as you move around the platform. Walking, camera controls and conversations work. Later areas and battles are untested |
 | **Balatro** | 🟡 Starts | The first commercial game to boot. Intro and main menu work, mostly at 60 FPS. Busy moments of the intro drop to about 30. And ingame works |
 | **FlappyBirdNX** | 🟢 Playable | 60 FPS. B flaps, which is Z on the keyboard |
 | **Super Haxagon** | 🟢 Playable | 60 FPS |
@@ -797,7 +808,7 @@ privately as [SECURITY.md](SECURITY.md) describes.
 Renegade is an independent project. It is not affiliated with, sponsored by or endorsed by Nintendo, NVIDIA or any game
 publisher. Nintendo Switch is a trademark of Nintendo. Names, pictures and trademarks of games belong to their owners, and
 are only shown to tell what runs. Balatro is by LocalThunk and published by Playstack.
-Pokémon Violet is by Game Freak and published by Nintendo and The Pokémon Company.
+Pokémon Violet and Pokémon Legends: Z-A are by Game Freak and published by Nintendo and The Pokémon Company.
 
 Renegade contains no copyrighted material of Nintendo. It is made for homebrew, and for playing games that you own. What you
 may do with your own games depends on where you live, and is your responsibility.

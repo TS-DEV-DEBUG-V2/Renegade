@@ -1,6 +1,6 @@
 # Compatibility
 
-Tested with Renegade 1.0.4 on Windows 10, with a GeForce GTX 1660.
+Unless a row names another version, these results are from Renegade 1.0.4 on Windows 10 with a GeForce GTX 1660.
 
 🟢 playable or does its job · 🟡 starts, but is incomplete, slow or not tested further · 🔴 does not start · ⚪ not tried yet
 
@@ -8,6 +8,7 @@ Tested with Renegade 1.0.4 on Windows 10, with a GeForce GTX 1660.
 
 | Game | State | Notes |
 | --- | --- | --- |
+| [Pokémon Legends: Z-A](../README.md#pokémon-legends-z-a) | 🟡 | The opening at Lumiose Station is playable in 1.0.5. Tested from a save on Windows with Vulkan and a GeForce GTX 1660. Around 30 FPS on the platform after shaders compiled, with occasional dips. The player, walls, arches and benches stayed visible while running, rotating the camera and talking to a passenger. Battles and later areas are untested |
 | Pokémon Violet | 🟡 | Title, making a character, the story, films, home, the village of Cabo Poco at 30 FPS, and the start of the open world at 28 to 30. Slower where many people stand together. Saving works. What comes later is not tested |
 | Balatro | 🟡 | The first commercial game to boot. Loads in about 15 seconds. Intro and main menu are drawn correctly, mostly at 60 FPS. Ingame works, too |
 | Super Mario Bros. Wonder | 🟡 | Title, choosing a character, and the first level, at 60 FPS with short stops while it loads. What comes later is not tested |

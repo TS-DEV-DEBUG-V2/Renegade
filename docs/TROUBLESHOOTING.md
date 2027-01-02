@@ -12,6 +12,7 @@ until the next start. *Terminal: All* in the settings tells more, and makes game
 | "has no romfs" | The folder of the game needs `romfs/` or `romfs.bin` next to `exefs/` |
 | The game stops, and the launcher comes back | Please report it, with the log |
 | Parts of the picture are missing | Lines such as "Cannot draw something" tell why. Please report them |
+| Only the player's bag appears in Pokémon Legends: Z-A | Use Renegade 1.0.5 or later. If the player still disappears, please include the location, camera angle, graphics backend and log in your report |
 | Gamepad does nothing | The Controls page shows what arrives. Try another USB port, or without other mapping software |
 | The mouse presses things in a game | Switch off *Mouse as a finger* |
 | No sound | Check the volume in the menu, and that Windows has an output |

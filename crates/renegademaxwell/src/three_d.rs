@@ -292,8 +292,10 @@ impl ThreeD {
             Some(sprite) => stages::Middle::Geometry(sprite),
             None => self.middle(r, host)?,
         };
-        let mut stages = vec![(Stage::Vertex, &*vertex.1)];
-        stages.extend(middle.stages());
+        let middle_stages = middle.stages();
+        let mut stages = Vec::with_capacity(2 + middle_stages.len());
+        stages.push((Stage::Vertex, &*vertex.1));
+        stages.extend(middle_stages);
         stages.push((Stage::Fragment, &*fragment.1));
         self.settle_constants(r, host, &stages);
         if feedback::is_on(r) {
@@ -315,7 +317,8 @@ impl ThreeD {
         // The last stage before pixels chooses the layer.
         let layers = if stages[stages.len() - 2].1.writes_layer() { spread::layers(r, &order) } else { 1 };
         let mut steps = self.steps(r, host, &order, layers, fallback)?;
-        let area_of = |size: [u32; 2]| intersect(intersect([0, 0, size[0], size[1]], scissor(r)), viewport_area(r));
+        let clip = scissor(r);
+        let area_of = |size: [u32; 2]| intersect(intersect([0, 0, size[0], size[1]], clip), [x, y, w, h]);
         steps.retain(|s| area_of(s.size)[2..].iter().all(|&side| side != 0));
         if steps.is_empty() {
             return Ok(());
@@ -330,7 +333,7 @@ impl ThreeD {
         let kinds: Vec<Option<Format>> = (0..steps[0].targets.len())
             .map(|i| steps.iter().find_map(|s| s.targets[i]).map(|t| t.format))
             .collect();
-        let mut found = Vec::new();
+        let mut found = Vec::with_capacity(stages.iter().map(|(_, shader)| shader.textures.len()).sum());
         let mut images = Vec::new();
         for &(stage, shader) in &stages {
             for texture in &shader.textures {
@@ -391,7 +394,7 @@ impl ThreeD {
         let mut vertices = if kept.is_none() { fetch(r, host, &each, numbers, instance)? } else { Vec::new() };
         let rows = rows::row(r, host, &once, instance)?;
 
-        let mut own = setup(r, steps[0].size, ids, 0);
+        let mut own = setup(r, steps[0].size, ids, steps[0].layer);
         let constants = self.constants_for(host, &program);
         // Where the components of each texture come from is part of the first buffer.
         for source in found.iter().flat_map(|f| f.sources) {
@@ -465,41 +468,56 @@ impl ThreeD {
         // Targets that nobody has at the end only keep passes from going on.
         let used = kinds.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
         state.colors.truncate(used);
+        // Move the buffers directly into the common single-step draw.
+        let mut steps = steps.into_iter();
+        let mut first = steps.next().unwrap();
+        first.targets.truncate(used);
+        let mut draw = Draw {
+            program,
+            state,
+            targets: first.targets,
+            size: first.size,
+            depth: depth_at(first.depth),
+            area: area_of(first.size),
+            blend_constant,
+            setup: own,
+            constants,
+            textures,
+            storage,
+            images,
+            vertices,
+            instanced,
+            rows,
+            instances: 1,
+            counted: self.counted.take(),
+            indices,
+            group: self.counters.group(),
+        };
+        let mut submit = |draw| {
+            if is_simple {
+                held.push(draw);
+            } else if let Some(renderer) = host.renderer() {
+                renderer.draw(draw);
+            }
+        };
         for mut step in steps {
             step.targets.truncate(used);
-            let draw_setup = setup(r, step.size, ids, step.layer);
-            own[..draw_setup.len()].copy_from_slice(&draw_setup);
-            let draw = Draw {
-                program: program.clone(),
-                state: state.clone(),
+            let mut next = Draw {
                 targets: step.targets,
                 size: step.size,
                 depth: depth_at(step.depth),
                 area: area_of(step.size),
-                blend_constant,
-                setup: own.clone(),
-                constants: constants.clone(),
-                textures: textures.clone(),
-                storage: storage.clone(),
-                images: images.clone(),
-                vertices: vertices.clone(),
-                instanced,
-                rows: rows.clone(),
-                instances: 1,
-                counted: self.counted.take(),
-                indices: indices.clone(),
-                group: self.counters.group(),
+                counted: None,
+                ..draw.clone()
             };
-            // The renderer has what is in them from now on.
-            storage.iter_mut().for_each(|s| s.data = None);
-            if is_simple {
-                held.push(draw);
-                continue;
-            }
-            if let Some(renderer) = host.renderer() {
-                renderer.draw(draw);
-            }
+            // Only the first draw needs to upload storage.
+            next.storage.iter_mut().for_each(|s| s.data = None);
+            let header = setup(r, step.size, ids, step.layer);
+            next.setup[..header.len()].copy_from_slice(&header);
+            submit(draw);
+            draw = next;
         }
+        submit(draw);
         if !held.is_empty() {
             self.hold(r, host, held, once, indexed, points.most);
         }
@@ -584,7 +602,8 @@ impl ThreeD {
         const FACES: u32 = 6;
         let layers = if is_volume { 1 } else { FACES };
         let key = TextureKey { at: 0, width: 1, height: 1, format: Format::Rgba8, levels: 1, layers, is_volume };
-        if self.textures.insert(key, ((0, 0), 0, None)).is_none() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.textures.entry(key) {
+            entry.insert(((0, 0), 0, None));
             if let Some(renderer) = host.renderer() {
                 renderer.upload(key, &[0; 4 * FACES as usize][..4 * layers as usize]);
             }
@@ -603,11 +622,19 @@ impl ThreeD {
             known.then_some(words).ok_or("a texture without a description")
         };
         let t = words(address(r, 0x55d) + image as u64 * 32)?;
-        let s = words(address(r, 0x557) + sampler_number as u64 * 32)?;
+        // A 2D placeholder cannot supply six cube faces. Keep the draw and
+        // bind the shared zero cube without reading past the single image.
+        const TWO_D: u32 = 1;
+        let kind = t[4] >> 23 & 15;
+        if kind == TWO_D && shape.is_cube() {
+            renegadelog::once!(Debug, Gpu, "Using an empty cube for a 2D texture bound to a cube sampler");
+            return Ok(self.empty(host, false));
+        }
         // An empty place in the table reads as zero everywhere. Programs leave such textures in shaders that do not use them.
         if t[0] & 0x7f == 0 {
             return Ok(self.empty(host, shape == Shape::Volume));
         }
+        let s = words(address(r, 0x557) + sampler_number as u64 * 32)?;
         let description = (t, s, shape);
         if let Some(found) = self.looked(host, &description) {
             return Ok(found);
@@ -636,7 +663,6 @@ impl ThreeD {
         /// Without smaller sizes.
         const SINGLE: u32 = 7;
         const CUBES: u32 = 8;
-        let kind = t[4] >> 23 & 15;
         if kind > CUBES {
             return Err(format!("a texture of kind {kind}"));
         }
@@ -1522,6 +1548,48 @@ fn blend(r: &Registers, index: usize) -> Result<Option<(BlendPart, BlendPart)>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_placeholder_uses_one_shared_cube() {
+        struct Descriptor(u32);
+        impl Host for Descriptor {
+            fn read(&self, at: u64, out: &mut [u8]) -> bool {
+                out.fill(0);
+                if at == 0x1000 {
+                    assert_eq!(out.len(), 32 * 8 * 6);
+                    return true;
+                }
+                assert_eq!(at, 0);
+                out[..4].copy_from_slice(&(0x08u32 | 2 << 7).to_le_bytes());
+                out[4..8].copy_from_slice(&0x1000u32.to_le_bytes());
+                out[8..12].copy_from_slice(&(1u32 << 21).to_le_bytes());
+                out[12..16].copy_from_slice(&1u32.to_le_bytes());
+                out[16..20].copy_from_slice(&((self.0 << 23) | 7).to_le_bytes());
+                out[20..24].copy_from_slice(&7u32.to_le_bytes());
+                true
+            }
+            fn write(&mut self, _: u64, _: &[u8]) -> bool {
+                false
+            }
+            fn increment_syncpoint(&mut self, _: u32) {}
+            fn time(&self) -> u64 {
+                0
+            }
+        }
+        let mut gpu = ThreeD::default();
+        let mut r = vec![0; 0x2000];
+        r[0x558] = 32; // No sampler or pixel reads for a placeholder.
+        let cube = gpu.texture(&r, &mut Descriptor(1), 0, Shape::Cube).unwrap();
+        assert_eq!((cube.key.width, cube.key.height, cube.key.layers), (1, 1, 6));
+        assert_eq!(cube.sources, [0; 4]);
+        let array = gpu.texture(&r, &mut Descriptor(1), 0, Shape::CubeLayers).unwrap();
+        assert_eq!(array.key, cube.key);
+        assert_eq!(gpu.textures.len(), 1);
+        r[0x558] = 0;
+        assert!(gpu.texture(&r, &mut Descriptor(1), 0, Shape::Volume).is_err());
+        let real = gpu.texture(&r, &mut Descriptor(3), 0, Shape::Cube).unwrap();
+        assert_eq!((real.key.at, real.key.width, real.key.layers), (0x1000, 8, 6));
+    }
 
     #[test]
     fn primitives_become_lists() {

@@ -53,7 +53,7 @@ enum Line<'a> {
 }
 
 /// Older translators that made exactly the same as the current one. This has to be empty again when it changes what it makes.
-const SAME: &[&str] = &["732552ed3f8cc415"];
+const SAME: &[&str] = &[];
 
 pub(super) struct Cache(Mutex<Writer>);
 

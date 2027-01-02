@@ -36,11 +36,22 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Counted {
     at: Option<(Storage, u64)>,
+    /// The first instance can be written by the same job as the count.
+    first: Option<Shared>,
     /// That draw needs to know the number.
     is_needed: bool,
 }
 
 impl Counted {
+    /// The macro copied the old first instance into the driver constants before
+    /// the job ran. Overlay just that word when the renderer sends this draw.
+    pub(super) fn driver_constants(&self, base: Arc<Kept>) -> Arc<Kept> {
+        let Some(first) = self.first.filter(|p| p.to as usize + 4 <= base.len()) else { return base };
+        let mut parts = base.parts().to_vec();
+        parts.push(first);
+        Arc::new(Kept::with_parts(base.to_vec(), parts))
+    }
+
     /// For each draw of the host. Only the first one has to bring new contents.
     pub fn take(&mut self) -> Option<(Storage, u64)> {
         let next = self.at.as_ref().map(|(buffer, from)| (Storage { data: None, parts: Vec::new(), patch: None, ..buffer.clone() }, *from));
@@ -59,6 +70,15 @@ impl Counted {
     }
 }
 
+/// In the indirect command the count is word 1. The first instance is
+/// word 3, or word 4 when an indexed draw also has a base vertex.
+fn first_instance(place: u64, size: u32, count: u64, indexed: bool) -> Option<Shared> {
+    // Vertex driver constants, just after the base vertex.
+    const FIRST_INSTANCE: u32 = 0x644;
+    let from = u32::try_from(count).ok()?.checked_add(if indexed { 12 } else { 8 })?;
+    (from.checked_add(4)? <= size).then_some(Shared { place, from, to: FIRST_INSTANCE, size: 4 })
+}
+
 impl ThreeD {
     /// Draws as many instances as a word at an address says.
     pub fn draw_counted(&mut self, r: &Registers, host: &mut dyn Host, indexed: bool, at: u64) {
@@ -67,7 +87,8 @@ impl ThreeD {
         }
         self.release(host);
         if let Some(buffer) = self.with_count(host, at) {
-            self.counted = Counted { at: Some(buffer), is_needed: false };
+            let first = first_instance(buffer.0.at, buffer.0.size, buffer.1, indexed);
+            self.counted = Counted { at: Some(buffer), first, is_needed: false };
             self.draw(r, host, indexed);
             self.release(host);
             if !std::mem::take(&mut self.counted).is_needed {
@@ -95,4 +116,22 @@ impl ThreeD {
         let buffer = at.checked_sub(from).filter(|&at| host.locate(at) == Some(start))?;
         Some((self.buffer(host, buffer, start, size, false)?, from))
     }
+}
+
+#[test]
+fn indirect_draw_uses_its_own_first_instance() {
+    let first = first_instance(0x1000, 52, 36, true).unwrap();
+    assert_eq!(first, Shared { place: 0x1000, from: 48, to: 0x644, size: 4 });
+    assert_eq!(first_instance(0x1000, 48, 36, false).unwrap().from, 44);
+    assert!(first_instance(0x1000, 48, 36, true).is_none());
+    assert!(first_instance(0x1000, 52, u64::MAX, false).is_none());
+
+    let counted = Counted { first: Some(first), ..Default::default() };
+    let short = Arc::new(Kept::from(vec![0; 0x644]));
+    assert!(Arc::ptr_eq(&short, &counted.driver_constants(short.clone())));
+    let other = Shared { place: 0x2000, from: 0, to: 4, size: 8 };
+    let base = Arc::new(Kept::with_parts(vec![0; 0x648], vec![other]));
+    let draw = counted.driver_constants(base.clone());
+    assert_eq!(draw.parts(), &[other, first]);
+    assert_eq!(base.parts(), &[other]);
 }

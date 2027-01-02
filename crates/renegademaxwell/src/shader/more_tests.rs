@@ -60,6 +60,16 @@ pub(super) fn run(stage: Stage, code: &[u64]) -> Result<String, String> {
 }
 
 #[test]
+fn discarded_integer_result_still_sets_flags() {
+    // Count the bits in a register and discard the count.
+    let count = 0x5c08_8000_0000_00ff | GUARD | 2 << 20;
+    let wgsl = run(Stage::Vertex, &[count, DONE]).unwrap();
+    assert!(wgsl.contains("let v = countOneBits(r2);"));
+    assert!(wgsl.contains("none = v == 0u; negative = v >> 31u != 0u;"));
+    assert!(!wgsl.contains("none = 0u == 0u;"));
+}
+
+#[test]
 fn switches_find_their_cases() {
     const BREAK: u64 = 0xe340_0000_0007_000f;
     let number = |r: u64, v: u64| 0x0100_0000_0007_f000 | v << 20 | r;

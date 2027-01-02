@@ -448,6 +448,7 @@ pub struct Bias {
     pub most: u32,
 }
 
+#[derive(Clone)]
 pub struct Draw {
     pub program: Arc<Program>,
     pub state: State,
